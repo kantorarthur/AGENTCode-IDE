@@ -1,6 +1,7 @@
 import { formatUsd } from "../lib/models";
 import { useStore } from "../store";
 import { Glyph } from "./ui";
+import { LanguageServers } from "./LanguageServers";
 
 /** The mark: two triangles of struts and cables, drawn like the agent pipeline diagram. */
 export function Logo() {
@@ -49,6 +50,7 @@ export function TopBar() {
               ))}
         </span>
       )}
+      {projectRoot && <LanguageServers />}
       <span className="label flex items-baseline gap-2">
         Session <span className="readout text-[15px] tracking-normal">{formatUsd(spend)}</span>
       </span>

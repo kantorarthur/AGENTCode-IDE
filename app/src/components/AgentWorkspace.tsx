@@ -46,7 +46,7 @@ export function AgentWorkspace() {
           {openFiles.map((file) => {
             const selected = file.path === activeFilePath;
             const dirty = file.content !== file.savedContent;
-            const name = file.path.split("/").pop() ?? file.path;
+            const name = file.path.split(/[\\/]/).pop() ?? file.path;
             return (
               <div key={file.path} className={`relative flex min-w-32 border-r border-rule ${selected ? "bg-raised" : "hover:bg-raised/60"}`}>
                 {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-ink" />}

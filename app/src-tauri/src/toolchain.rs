@@ -73,6 +73,12 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "go" | "gofmt" => spec(Command("winget install --id GoLang.Go -e"), Command("brew install go"), Page("https://go.dev/dl")),
         "mvn" => spec(Command("winget install --id Apache.Maven -e"), Command("brew install maven"), Command("sudo apt install maven")),
         "gradle" => spec(Page("https://gradle.org/install"), Command("brew install gradle"), Page("https://gradle.org/install")),
+        // Language servers (autocomplete, live errors, go to definition).
+        "clangd" => spec(Command("winget install --id LLVM.LLVM -e"), Command("brew install llvm"), Command("sudo apt install clangd")),
+        "pyright-langserver" | "pyright" => spec(Command("npm install -g pyright"), Command("npm install -g pyright"), Command("npm install -g pyright")),
+        "rust-analyzer" => spec(Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer")),
+        "gopls" => spec(Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest")),
+        "jdtls" => spec(Page("https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation"), Command("brew install jdtls"), Page("https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation")),
         "java" | "javac" => spec(Command("winget install --id EclipseAdoptium.Temurin.21.JDK -e"), Command("brew install --cask temurin"), Command("sudo apt install openjdk-21-jdk")),
         _ => None,
     }
@@ -201,11 +207,65 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
     if tool == CXX_COMPILER {
         return find_cxx_compiler();
     }
-    let path = which::which(tool).ok()?;
-    if is_store_stub(&path) {
-        return None;
+    if let Ok(path) = which::which(tool) {
+        return (!is_store_stub(&path)).then_some(path);
     }
-    Some(path)
+    find_in(&install_locations(tool), tool)
+}
+
+/// The executable `tool` in the first of `directories` that has it.
+fn find_in(directories: &[PathBuf], tool: &str) -> Option<PathBuf> {
+    let name = if cfg!(windows) { format!("{tool}.exe") } else { tool.to_string() };
+    directories.iter().map(|directory| directory.join(&name)).find(|path| path.is_file())
+}
+
+/// Where installers put tools without adding them to PATH: the LLVM installer for Windows (winget
+/// included) leaves PATH alone unless asked, Visual Studio ships its own clangd, and Homebrew's
+/// LLVM is "keg-only".
+fn install_locations(tool: &str) -> Vec<PathBuf> {
+    let llvm_tools = ["clangd", "clang", "clang++", "clang-cl", "clang-format", "clang-tidy", "lld", "lldb"];
+    if !llvm_tools.contains(&tool) {
+        return Vec::new();
+    }
+    let mut directories = Vec::new();
+    #[cfg(windows)]
+    {
+        for variable in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Some(folder) = std::env::var_os(variable) {
+                directories.push(PathBuf::from(folder).join("LLVM\\bin"));
+            }
+        }
+        if let Some(visual_studio) = visual_studio_folder() {
+            directories.push(visual_studio.join("VC\\Tools\\Llvm\\x64\\bin"));
+            directories.push(visual_studio.join("VC\\Tools\\Llvm\\bin"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        directories.push(PathBuf::from("/opt/homebrew/opt/llvm/bin"));
+        directories.push(PathBuf::from("/usr/local/opt/llvm/bin"));
+    }
+    directories
+}
+
+/// The newest Visual Studio installation (any edition, also Build Tools), found once.
+#[cfg(windows)]
+fn visual_studio_folder() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let program_files = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Program Files (x86)"));
+            let vswhere = program_files.join("Microsoft Visual Studio\\Installer\\vswhere.exe");
+            let output = std::process::Command::new(vswhere)
+                .args(["-latest", "-products", "*", "-property", "installationPath"])
+                .creation_flags(0x0800_0000)
+                .output()
+                .ok()?;
+            let folder = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (output.status.success() && !folder.is_empty()).then(|| PathBuf::from(folder))
+        })
+        .clone()
 }
 
 /// MSVC is found the way CMake finds it, through the Visual Studio installer; otherwise any
@@ -315,6 +375,14 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
                 entry.1 &= optional;
             }
         }
+        // The language server is optional: without it the editor still works, with less help.
+        for tool in language["lsp"]["tools"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let entry = tools.entry(tool.to_string()).or_insert_with(|| (Vec::new(), true));
+            let label = format!("{name} · Language server");
+            if !entry.0.contains(&label) {
+                entry.0.push(label);
+            }
+        }
         // The Run button needs its tools too.
         let profile = language["id"].as_str().unwrap_or("");
         let folder = root.join(language["directory"].as_str().unwrap_or(""));
@@ -358,6 +426,21 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tools_outside_path_are_found_in_their_install_folder() {
+        let folder = std::env::temp_dir().join(format!("agentic_llvm_bin_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = if cfg!(windows) { "clangd.exe" } else { "clangd" };
+        std::fs::write(folder.join(name), "").unwrap();
+        let empty = folder.join("missing");
+        assert_eq!(find_in(&[empty.clone(), folder.clone()], "clangd"), Some(folder.join(name)));
+        assert_eq!(find_in(&[empty], "clangd"), None);
+        assert!(install_locations("clangd").len() >= 2);
+        assert!(install_locations("python").is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     use super::*;
 
     #[test]

@@ -1,10 +1,12 @@
 mod agents;
 mod anthropic;
 mod chatgpt;
+mod compile_db;
 mod codex_agent;
 mod core_bridge;
 mod files;
 mod git;
+mod lsp;
 mod process;
 mod run;
 mod secrets;
@@ -27,6 +29,7 @@ struct AppState {
     chatgpt: Arc<chatgpt::Store>,
     trust: Arc<trust::TrustStore>,
     runs: run::RunManager,
+    lsp: lsp::LspManager,
     /// User language profiles (*.json) that add to or replace the built-in ones.
     profiles_directory: PathBuf,
     /// One cancel switch per running verification, by tab.
@@ -223,6 +226,55 @@ fn run_targets(project_root: String, profile: String, directory: String) -> Vec<
     run::known_targets(&PathBuf::from(project_root), &profile, &directory)
 }
 
+fn lsp_context(app: &AppHandle, state: &AppState) -> Result<lsp::LspContext, String> {
+    Ok(lsp::LspContext { core: state.core()?, profiles_directory: state.profiles_directory.clone(), events: Arc::new(app.clone()) })
+}
+
+/// The language server for a document (started if needed), or why there is none.
+#[tauri::command]
+async fn lsp_open(app: AppHandle, state: State<'_, AppState>, project_root: String, path: String, language: String) -> Result<lsp::OpenOutcome, String> {
+    let context = lsp_context(&app, &state)?;
+    state.lsp.open(&context, &PathBuf::from(project_root), &path, &language).await
+}
+
+#[tauri::command]
+async fn lsp_request(state: State<'_, AppState>, server: String, method: String, params: Value) -> Result<Value, String> {
+    state.lsp.request(&server, &method, params).await
+}
+
+#[tauri::command]
+async fn lsp_notify(state: State<'_, AppState>, server: String, method: String, params: Value) -> Result<(), String> {
+    state.lsp.notify(&server, &method, params).await
+}
+
+#[tauri::command]
+async fn lsp_stop(app: AppHandle, state: State<'_, AppState>, server: String) -> Result<(), String> {
+    let context = lsp_context(&app, &state)?;
+    state.lsp.stop(&context, &server).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn lsp_stop_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let context = lsp_context(&app, &state)?;
+    state.lsp.stop_all(&context).await;
+    Ok(())
+}
+
+/// After CMakeLists.txt is saved: clangd gets CMake's include paths again.
+#[tauri::command]
+async fn lsp_refresh_compile_commands(app: AppHandle, state: State<'_, AppState>, project_root: String) -> Result<(), String> {
+    let context = lsp_context(&app, &state)?;
+    state.lsp.refresh_compile_commands(&context, &PathBuf::from(project_root)).await;
+    Ok(())
+}
+
+/// A file outside the project that go to definition points to (a system header), read-only.
+#[tauri::command]
+fn read_external_file(path: String) -> Result<String, String> {
+    lsp::read_external(&path)
+}
+
 /// Opens the installer for a missing tool in a terminal window, or returns its download page.
 #[tauri::command]
 fn install_tool(app: AppHandle, tool: String) -> Result<(), String> {
@@ -289,6 +341,7 @@ pub fn run() {
                 chatgpt: Arc::new(chatgpt::Store::new(&data_directory)),
                 trust: Arc::new(trust::TrustStore::new(&data_directory)),
                 runs: run::RunManager::default(),
+                lsp: lsp::LspManager::default(),
                 profiles_directory,
                 verifications: tokio::sync::Mutex::new(HashMap::new()),
             });
@@ -314,6 +367,13 @@ pub fn run() {
             run_stop,
             run_targets,
             install_tool,
+            lsp_open,
+            lsp_request,
+            lsp_notify,
+            lsp_stop,
+            lsp_stop_all,
+            lsp_refresh_compile_commands,
+            read_external_file,
             changed_files,
             accept_agent,
             discard_agent,
@@ -324,6 +384,12 @@ pub fn run() {
             read_project_file,
             write_project_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Agentic IDE");
+        .build(tauri::generate_context!())
+        .expect("error while running Agentic IDE")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                tauri::async_runtime::block_on(state.lsp.kill_all());
+            }
+        });
 }

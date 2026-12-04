@@ -57,6 +57,8 @@ interface RunState {
   setOutputOpen: (open: boolean) => void;
   setOutputHeight: (height: number) => void;
   openDiagnostic: (diagnostic: RunDiagnostic) => Promise<void>;
+  /** Shows a line of an open file (go to definition into another file). */
+  revealAt: (path: string, line: number, column: number) => void;
   revealed: () => void;
   handleEvent: (name: string, payload: Record<string, unknown>) => void;
 }
@@ -258,6 +260,8 @@ export const useRunStore = create<RunState>((set, get) => ({
     await useStore.getState().openFile(diagnostic.file);
     set({ reveal: { path: diagnostic.file, line: Math.max(1, diagnostic.line), column: Math.max(1, diagnostic.column), nonce: ++nonce } });
   },
+
+  revealAt: (path, line, column) => set({ reveal: { path, line: Math.max(1, line), column: Math.max(1, column), nonce: ++nonce } }),
 
   revealed: () => set({ reveal: null }),
 

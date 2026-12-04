@@ -4,6 +4,7 @@ import { watchSystemTheme } from "./lib/theme";
 import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api";
 import { useStore } from "./store";
 import { useRunStore } from "./runStore";
+import { startLanguageClient } from "./lib/lsp";
 import { TopBar } from "./components/TopBar";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
@@ -60,6 +61,7 @@ function AppShell() {
 
   useEffect(() => {
     void useStore.getState().initialize();
+    startLanguageClient();
     const listeners = [
       listen<AgentEvent>("agent-event", (event) => useStore.getState().handleAgentEvent(event.payload)),
       listen<VerifyPlanEvent>("verify-plan", (event) => useStore.getState().handleVerifyPlan(event.payload)),

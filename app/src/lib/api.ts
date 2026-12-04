@@ -255,6 +255,28 @@ export interface OpenedFile {
   note: string | null;
 }
 
+/** A language server ready for a document (the frontend then sends didOpen). */
+export interface LspOpened {
+  kind: "ready";
+  server: string;
+  name: string;
+  rootUri: string;
+  projectUri: string;
+  uri: string;
+  capabilities: Record<string, any>;
+}
+
+/** The profile names a language server that is not installed. */
+export interface LspMissing {
+  kind: "missing";
+  tool: string;
+  hint: string;
+  installable: boolean;
+  language: string;
+}
+
+export type LspOpenOutcome = LspOpened | LspMissing | { kind: "none" };
+
 export interface ChatGPTStatus {
   connected: boolean;
   email: string | null;
@@ -321,6 +343,13 @@ export const api = {
   readFile: (projectRoot: string, path: string) => invoke<OpenedFile>("read_project_file", { projectRoot, path }),
   writeFile: (projectRoot: string, path: string, content: string, expectedModifiedMs: number | null) =>
     invoke<number>("write_project_file", { projectRoot, path, content, expectedModifiedMs }),
+  lspOpen: (projectRoot: string, path: string, language: string) => invoke<LspOpenOutcome>("lsp_open", { projectRoot, path, language }),
+  lspRequest: (server: string, method: string, params: unknown) => invoke<any>("lsp_request", { server, method, params }),
+  lspNotify: (server: string, method: string, params: unknown) => invoke<void>("lsp_notify", { server, method, params }),
+  lspStop: (server: string) => invoke<void>("lsp_stop", { server }),
+  lspStopAll: () => invoke<void>("lsp_stop_all"),
+  lspRefreshCompileCommands: (projectRoot: string) => invoke<void>("lsp_refresh_compile_commands", { projectRoot }),
+  readExternalFile: (path: string) => invoke<string>("read_external_file", { path }),
   chatgptStatus: () => invoke<ChatGPTStatus>("chatgpt_status"),
   chatgptSignIn: () => invoke<ChatGPTStatus>("chatgpt_sign_in"),
   chatgptSignOut: () => invoke<void>("chatgpt_sign_out"),

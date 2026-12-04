@@ -46,6 +46,16 @@ export interface AgentTab {
   error: string | null;
 }
 
+/** A file outside the project that go to definition opened (a system header), read-only. */
+export interface ExternalSource {
+  /** The URI the language server knows it by. */
+  uri: string;
+  /** The URI of its Monaco model. */
+  modelUri: string;
+  server: string;
+  language: string;
+}
+
 /** A project file open in the editor. savedContent is what is on disk, content what the user typed. */
 export interface OpenFile {
   path: string;
@@ -55,6 +65,7 @@ export interface OpenFile {
   conflict: boolean;
   readOnly: boolean;
   note: string | null;
+  external?: ExternalSource;
 }
 
 export interface DryRun {
@@ -115,6 +126,7 @@ interface State {
   stopAgent: (tabId: string) => Promise<void>;
   selectTab: (tabId: string) => void;
   openFile: (path: string) => Promise<void>;
+  openExternalFile: (path: string, external: ExternalSource) => Promise<void>;
   closeFile: (path: string) => void;
   editFile: (path: string, content: string) => void;
   saveFile: (path: string, force?: boolean) => Promise<void>;
@@ -482,6 +494,25 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    openExternalFile: async (path, external) => {
+      if (get().openFiles.some((file) => file.path === path)) {
+        set({ activeFilePath: path });
+        return;
+      }
+      try {
+        const content = await api.readExternalFile(path);
+        set((state) => ({
+          openFiles: [
+            ...state.openFiles,
+            { path, content, savedContent: content, modifiedMs: 0, conflict: false, readOnly: true, note: "Outside the project · read-only", external },
+          ],
+          activeFilePath: path,
+        }));
+      } catch (error) {
+        set({ notice: errorText(error) });
+      }
+    },
+
     closeFile: (path) => {
       const file = get().openFiles.find((candidate) => candidate.path === path);
       if (file && file.content !== file.savedContent && !window.confirm(`${path} has unsaved changes. Close it anyway?`)) {
@@ -521,8 +552,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     reloadFile: async (path) => {
-      const { projectRoot } = get();
-      if (!projectRoot) {
+      const { projectRoot, openFiles } = get();
+      if (!projectRoot || openFiles.find((file) => file.path === path)?.external) {
         return;
       }
       try {

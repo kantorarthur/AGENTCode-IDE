@@ -20,6 +20,9 @@ export function FileEditor({ file }: { file: OpenFile }) {
   // The save shortcut must always save the file shown now, not the one open when the editor mounted.
   const pathRef = useRef(file.path);
   pathRef.current = file.path;
+  const fileRef = useRef(file);
+  fileRef.current = file;
+  const modelPath = file.external ? file.external.modelUri : file.path;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -121,11 +124,20 @@ export function FileEditor({ file }: { file: OpenFile }) {
 
       <div className="mx-6 mb-6 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-rule bg-raised">
         <Editor
-          path={file.path}
+          path={modelPath}
           value={file.content}
-          language={file.readOnly ? "plaintext" : languageForPath(file.path, profileLanguages)}
+          language={file.external ? file.external.language : file.readOnly ? "plaintext" : languageForPath(file.path, profileLanguages)}
           theme={editorTheme(theme)}
-          onChange={(value) => editFile(file.path, value ?? "")}
+          onChange={(value) => {
+            // Switching to a read-only file replaces its model's text, and the editor reports that
+            // to the change handler of the file shown before: only the file on screen may change.
+            const current = fileRef.current;
+            const model = editorRef.current?.getModel();
+            const shown = monacoRef.current && model ? model.uri.toString() === monacoRef.current.Uri.parse(current.external ? current.external.modelUri : current.path).toString() : false;
+            if (!current.readOnly && shown) {
+              editFile(current.path, value ?? "");
+            }
+          }}
           onMount={onMount}
           options={{
             readOnly: file.readOnly,
@@ -137,6 +149,9 @@ export function FileEditor({ file }: { file: OpenFile }) {
             renderLineHighlight: "line",
             tabSize: 4,
             automaticLayout: true,
+            // Hover, autocomplete and signature help may extend past the editor's rounded frame
+            // (which clips its content): for the first lines they open above it, as in VS Code.
+            fixedOverflowWidgets: true,
           }}
         />
       </div>
