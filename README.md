@@ -11,10 +11,11 @@ Languages are described by **profiles**, JSON files that say how to recognise a 
 - **Cost forecast.** Prompt tokens are counted exactly with Anthropic's token counting endpoint; total cost is shown as a range (p50 to p90) learned from your own past runs, with conservative defaults until there are five runs of the same kind.
 - **Predicted outcome.** A dry run with a small model in plan mode shows which files the agent would touch, without editing anything.
 - **Prompt suggestions.** A rule-based linter flags missing targets, missing acceptance criteria, optimizations without a metric, a missing language version and similar gaps. One click appends the fix.
-- **One-click skills (C++ for now).** "Full optimizations", "Strict sanitizers", "Low-latency rules" and "Project code style" are written to `.claude/skills/<name>/SKILL.md` and summarized in a managed block in `CLAUDE.md` and `AGENTS.md`. Skills you edit by hand are never overwritten or deleted.
+- **One-click skills (C++ for now).** "C++ optimization", "Strict sanitizers", "Low-latency rules" and "Project code style" are written to `.claude/skills/<name>/SKILL.md` and summarized in a managed block in `CLAUDE.md` and `AGENTS.md`. The icon on each skill shows exactly what the agents read. All four are written for C and C++, so they can be turned on only in C and C++ projects. Skills you edit by hand are never overwritten or deleted.
 - **Automatic verification, per language.** The steps come from the detected profiles: for example CMake build with warnings, ctest, ASan + UBSan and clang-tidy for C++; cargo build, test and clippy for Rust; pytest, Ruff and mypy for Python. Independent steps run at the same time; a repository with `backend/` in Rust and `frontend/` in TypeScript runs both. C++ projects can add a Google Benchmark comparison against a clean `HEAD` baseline.
 - **Build and Run.** One button builds and runs the file in the editor (a single `.cpp` included, through a generated CMake project, so MSVC works without a developer prompt) or the project: a CMake target, `cargo run`, `npm start` and so on. Output streams into a panel with an input line for `std::cin` or `input()`; compile errors link to their line and are underlined in the editor. F5 runs, Ctrl+Shift+B builds, Shift+F5 stops.
-- **Toolchain check.** Settings > Toolchain lists the tools the project's languages need, their versions, and how to install the missing ones.
+- **Language servers.** Autocomplete, signature help, hover, live errors while you type, go to definition (also into system headers, read-only), find references, rename across files, formatting and the outline, from clangd, pyright, rust-analyzer, gopls or jdtls as each language profile names. For C and C++ the IDE writes clangd's `compile_commands.json` itself, from CMake's File API when there is a `CMakeLists.txt` and from the folder layout otherwise. A chip in the top bar shows each server: ready, indexing, stopped working (Restart) or not installed (Install).
+- **Toolchain check.** Settings > Toolchain lists the tools the project's languages need (the C/C++ compiler included), their versions, and how to install the missing ones. An Install button opens the package manager's command (winget, brew, apt) in a terminal window, where the user answers its questions; a tool installed while the app runs is found without restarting it.
 
 ## Architecture
 
@@ -61,6 +62,7 @@ Where a technique does not pay off, it is not used: small inputs stay on one thr
 - For Claude agents: the Claude agent CLI (`npm install -g @anthropic-ai/claude-code`) and an Anthropic API key, entered in Settings and stored in the OS credential store
 - For ChatGPT agents: the Codex CLI (`npm install -g @openai/codex`) and a ChatGPT Go, Plus, Pro or Business plan
 - For verification: the tools of your project's language (Settings > Toolchain shows which)
+- For autocomplete and live errors (optional): the language's server, such as clangd (part of LLVM: `winget install LLVM.LLVM`) or pyright (`npm install -g pyright`)
 
 ## Build and run
 
@@ -112,13 +114,12 @@ Commands from this file run only after you have seen and trusted them; see [docs
 - **Claude subscription login.** Anthropic does not allow third-party apps to offer claude.ai login or subscription rate limits without prior approval (see the note in https://code.claude.com/docs/en/agent-sdk/overview). The app therefore uses API keys. Add subscription login only with Anthropic's approval.
 - **Branding.** The UI calls the provider "Claude Agent". Anthropic's guidelines do not allow presenting it as "Claude Code".
 - **Prices** in `core/include/agentcore/pricing.hpp` were checked on 2026-11-30. The app can override them at runtime (`pricing.set`).
-- **Tested so far:** the core on Linux with GCC 13 (also under ASan + UBSan) and Clang 18; the app on Windows. Verification was run end to end on Linux with passing and failing sample projects in C++, Rust, Python, TypeScript and Go. Java detection is tested, but the Maven run could not download its plugins in the test environment. Sanitizers are Linux and macOS only for now.
+- **Tested so far:** the core on Linux with GCC 13 (also under ASan + UBSan) and Clang 18; the app on Windows. Verification was run end to end on Linux with passing and failing sample projects in C++, Rust, Python, TypeScript and Go. Java detection is tested, but the Maven run could not download its plugins in the test environment. Language servers were tested on Linux with clangd 22 (completion, live errors, definitions into project and system headers, references, rename, formatting, CMake include paths) and pyright; rust-analyzer, gopls and jdtls are configured but not yet tested. Sanitizers are Linux and macOS only for now.
 
 ## Roadmap
 
-1. Language servers (LSP) for autocomplete and go-to-definition in each language.
-2. Skills for languages other than C++.
-3. Skill buttons that also set up tooling (add a Google Benchmark target and CMake presets).
-4. MSVC sanitizer support (`/fsanitize=address`).
-5. A Gemini provider (API key).
-6. Integrated terminal (xterm.js).
+1. Skills for languages other than C++.
+2. Skill buttons that also set up tooling (add a Google Benchmark target and CMake presets).
+3. MSVC sanitizer support (`/fsanitize=address`).
+4. A Gemini provider (API key).
+5. Integrated terminal (xterm.js).

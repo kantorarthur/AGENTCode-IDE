@@ -44,6 +44,7 @@ A marker is an exact file name (`Cargo.toml`) or a wildcard on the extension (`*
 | `agent_commands` | no | Programs Claude agents may run without asking, as `Bash(<name>:*)` permissions. Names with anything but letters, digits, `-`, `_`, `.` and `+` are ignored. |
 | `variants` | no | Alternative tool setups chosen by a marker file (Maven or Gradle). |
 | `run` | no | Commands for the Build and Run buttons (see below). |
+| `lsp` | no | The language server for autocomplete, live errors and go to definition (see below). |
 
 ### Version rules
 
@@ -75,7 +76,7 @@ Each step runs one program in the agent's worktree, then reads its result.
 | `report` | `stdout` (default): parse the output. `file`: the program writes a report to `{report}`. |
 | `files_extensions` | Limits `{files}` to these extensions, for example `.cpp` only for clang-tidy. |
 | `needs` | Steps that must pass first; otherwise this one is skipped. |
-| `tools` | Programs that must be installed (default: the first item of `run`). |
+| `tools` | Programs that must be installed (default: the first item of `run`). `c++ compiler` stands for any C/C++ compiler: MSVC (found through the Visual Studio installer, as CMake finds it), GCC or Clang. |
 | `optional` | Advisory: a missing tool skips the step, and a failure shows as a warning instead of failing verification. Use it for linters and type checkers. |
 | `when_files` | Run only if one of these files exists, such as `tsconfig.json`. |
 | `timeout_seconds` | Default 600. |
@@ -220,7 +221,7 @@ The Build and Run buttons above the editor use the `run` section. It has two par
 | `*_windows` | `run_windows`, `build_windows`, `configure_windows` replace the field on Windows. |
 | `extensions` (file) | Which files the rule runs. |
 | `project_markers` (file) | Use the rule only for files inside a project that has one of these files, looked for from the file's folder up to the opened folder; `{root}` is that project's folder. The Java profile uses it so that a file in a Maven project runs through Maven, with the project's dependencies, and a lone `.java` file runs with `java`. |
-| `scaffold: "cmake"` (file) | The IDE writes a small CMake project for the one file in `{scaffold_dir}`, so a single `.cpp` builds with MSVC, GCC or Clang, whichever CMake finds. |
+| `scaffold` (file) | `cmake`: the IDE writes a small CMake project in `{scaffold_dir}` with the open file and the other C/C++ sources of its folder that have no `main()` of their own, so `main.c` + `list.c` build together while a folder of exercises runs only the open one. Headers are found next to the file and in `include/`. Any compiler CMake finds works (MSVC, GCC, Clang). `javac`: for Java without Maven or Gradle, every `.java` file of the file's source root (its folder minus the package folders) is listed in `{build_dir}/sources.txt`, and `{classpath}` holds the classes folder plus the `.jar` files of `lib/` or `libs/`. |
 | `when_files` (project) | Use the rule only if one of these files exists. |
 | `targets: "cmake"` (project) | After configuring, the executable targets are read from the CMake File API and offered in the selector; `{target}` and `{executable}` name the chosen one. |
 
@@ -228,7 +229,7 @@ Placeholders: `{root}` (the file's folder, or the language's project folder; com
 `{build_dir}` (a build folder under `.agentic_ide/builds/run`, apart from verification builds),
 `{file}`, `{file_dir}`, `{file_stem}` (the program name: the file name with anything but letters,
 digits and `_` replaced), `{scaffold_dir}`, `{target}`, `{executable}`, `{main_class}` (Java: the
-file's `package` plus its name, such as `shop.ui.Main`).
+file's `package` plus its name, such as `shop.ui.Main`), `{classpath}` (with `scaffold: "javac"`).
 
 When a rule has no `build` commands, the runner compiles while starting (`java Main.java`,
 `go run`), so its errors are read from the program's output when it fails.
@@ -240,6 +241,56 @@ The Output panel is not a full terminal: programs see a pipe, not a console, so 
 full-screen programs do not work, and C or C++ output without a newline may wait in the
 program's buffer until it flushes (`std::flush`, `fflush(stdout)`). Python and Node are started
 unbuffered.
+
+## Language server: `lsp`
+
+The editor gets autocomplete, signature help, hover, live errors, go to definition (also into
+files outside the project, such as `<vector>`, shown read-only), find references, rename across
+files, formatting and the outline (Ctrl+Shift+O) from a language server. The profile names it:
+
+```json
+"lsp": {
+  "command": ["clangd", "--background-index", "--compile-commands-dir={compile_commands_dir}"],
+  "languages": ["cpp", "c"],
+  "compile_commands": true
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command` | The server and its arguments. It must speak LSP on stdin and stdout. |
+| `command_windows` | Used instead of `command` on Windows, when given. |
+| `languages` | Editor languages it serves (Monaco ids: `cpp`, `c`, `python`, `rust`, `go`, `java`). |
+| `tools` | Programs that must be installed; defaults to the command's program. Missing ones show "not installed · Install…" in the top bar and appear in Settings > Toolchain. |
+| `compile_commands` | C and C++ only: the IDE writes a `compile_commands.json` for clangd (see below). |
+| `initialization_options` | Sent as `initializationOptions` in `initialize`. |
+| `settings` | Answers to the server's `workspace/configuration` requests, by section: `{"python.analysis": {"typeCheckingMode": "standard"}}`. |
+
+Placeholders in `command`: `{root}` (the folder of the detected language), `{compile_commands_dir}`
+and `{data_dir}` (both under `.agentic_ide/lsp/`, which git ignores). A server is started when the
+first file of its language is opened and serves the folder its language was detected in; one more
+folder with the same language (a second CMake project) gets its own server. If it stops working,
+its chip in the top bar turns red with a Restart button, which also reopens your files.
+
+TypeScript, JavaScript, JSON, CSS and HTML need no `lsp`: the editor has those built in.
+
+The built-in profiles use clangd (C and C++), pyright (Python), rust-analyzer (Rust), gopls (Go)
+and jdtls (Java).
+
+### C and C++: where clangd finds your headers
+
+clangd needs each file's compile flags. With `"compile_commands": true` the IDE writes them to
+`.agentic_ide/lsp/<language>/compile_commands.json`, so nothing is added to your project:
+
+1. **Right away, from the folders:** every `.c`/`.cpp` file gets `-std=c++23` (`-std=c17` for C),
+   its own folder, its `include/` and the project's `include/` and `src/` as include paths.
+2. **For CMake projects, a moment later:** CMake configures a private build folder
+   (`.agentic_ide/lsp/<language>/cmake`) with the File API, and the file is rewritten with CMake's
+   real include paths, defines and language standard for every target. This works with every
+   generator, Visual Studio included. Saving `CMakeLists.txt` runs it again.
+
+clangd reads headers from disk: after a rename across files, save the changed headers so the
+other files see the new names.
 
 ## Project settings: `.agentic_ide/config.json`
 

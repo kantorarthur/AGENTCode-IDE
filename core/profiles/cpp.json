@@ -95,7 +95,8 @@
       ],
       "format": "gcc",
       "tools": [
-        "cmake"
+        "cmake",
+        "c++ compiler"
       ],
       "timeout_seconds": 1800
     },
@@ -183,6 +184,11 @@
       ]
     }
   ],
+  "lsp": {
+    "command": ["clangd", "--background-index", "--header-insertion=never", "--clang-tidy=false", "--log=error", "--compile-commands-dir={compile_commands_dir}"],
+    "languages": ["cpp", "c"],
+    "compile_commands": true
+  },
   "run": {
     "file": [
       {
@@ -192,7 +198,7 @@
         "build": [["cmake", "--build", "{build_dir}", "--config", "Debug"]],
         "run": ["{build_dir}/{file_stem}"],
         "format": "gcc",
-        "tools": ["cmake"]
+        "tools": ["cmake", "c++ compiler"]
       }
     ],
     "project": {
@@ -201,7 +207,7 @@
       "build": [["cmake", "--build", "{build_dir}", "--config", "Debug", "--target", "{target}"]],
       "run": ["{executable}"],
       "format": "gcc",
-      "tools": ["cmake"]
+      "tools": ["cmake", "c++ compiler"]
     }
   },
   "agent_commands": [

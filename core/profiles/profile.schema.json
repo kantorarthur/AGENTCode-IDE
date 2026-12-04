@@ -81,8 +81,12 @@
       }
     },
     "run": {
-      "description": "The Build and Run buttons: commands for the open file and for the whole project. Placeholders: {root}, {build_dir}, {file}, {file_stem}, {file_dir}, {scaffold_dir}, {target}, {executable}, {main_class}. See docs/profiles.md.",
+      "description": "The Build and Run buttons: commands for the open file and for the whole project. Placeholders: {root}, {build_dir}, {file}, {file_stem}, {file_dir}, {scaffold_dir}, {target}, {executable}, {main_class}, {classpath}. See docs/profiles.md.",
       "$ref": "#/$defs/run"
+    },
+    "lsp": {
+      "description": "The language server for autocomplete, live errors, hover and go to definition. See docs/profiles.md.",
+      "$ref": "#/$defs/lsp"
     },
     "agent_commands": {
       "description": "Programs agents may run without asking (for example pytest, cargo). Only the program name; arguments are free.",
@@ -353,9 +357,10 @@
           }
         },
         "scaffold": {
-          "description": "cmake: the IDE writes a small CMake project for the single file in {scaffold_dir}, so the file builds with whatever compiler CMake finds (MSVC, GCC, Clang).",
+          "description": "cmake: the IDE writes a small CMake project in {scaffold_dir} with the file and the other C/C++ sources of its folder that have no main() of their own, so a program split into several files builds with whatever compiler CMake finds (MSVC, GCC, Clang). javac: the IDE lists every .java file of the file's source root in {build_dir}/sources.txt and puts the classes folder and the .jar files of lib/ or libs/ on {classpath}.",
           "enum": [
-            "cmake"
+            "cmake",
+            "javac"
           ]
         },
         "build": {
@@ -492,6 +497,53 @@
         "project": {
           "description": "How to build and run the project in the folder where the language was detected.",
           "$ref": "#/$defs/runProjectRule"
+        }
+      }
+    },
+    "lsp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "languages"
+      ],
+      "properties": {
+        "command": {
+          "description": "Starts the language server; it talks LSP over stdin and stdout. Placeholders: {root} (the language's project folder), {compile_commands_dir}, {data_dir} (a private folder under .agentic_ide/lsp).",
+          "$ref": "#/$defs/command"
+        },
+        "command_windows": {
+          "description": "Replaces 'command' on Windows.",
+          "$ref": "#/$defs/command"
+        },
+        "languages": {
+          "description": "Editor (Monaco) language ids the server handles, such as cpp, c, python.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "compile_commands": {
+          "description": "C/C++: the IDE writes {compile_commands_dir}/compile_commands.json, from the CMake File API for CMake projects and from the folder layout otherwise, so the server knows include paths and flags.",
+          "type": "boolean"
+        },
+        "initialization_options": {
+          "description": "Sent as initializationOptions in the LSP initialize request.",
+          "type": "object"
+        },
+        "settings": {
+          "description": "Answers to the server's workspace/configuration requests, by section (\"python.analysis\": {...}).",
+          "type": "object"
+        },
+        "tools": {
+          "description": "Programs that must be installed. Default: the first word of the command.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     }

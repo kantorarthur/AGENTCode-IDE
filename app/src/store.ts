@@ -314,10 +314,14 @@ export const useStore = create<State>((set, get) => {
 
     openProject: async (root) => {
       const reopening = get().projectRoot === root;
-      set({ projectRoot: root, scanning: true, scan: null, toolchain: null });
-      if (!reopening) {
-        set({ tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, detection: null });
-      }
+      // One update: nothing may see the new project with the old project's files still open.
+      set({
+        projectRoot: root,
+        scanning: true,
+        scan: null,
+        toolchain: null,
+        ...(reopening ? {} : { tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, detection: null }),
+      });
       try {
         const [scan, detection, installed] = await Promise.all([
           api.scanProject(root, get().profilesDir),

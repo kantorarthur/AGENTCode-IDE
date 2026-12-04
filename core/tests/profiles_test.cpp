@@ -203,6 +203,63 @@ TEST_F(ProfileTest, PicksJavaVariant)
     EXPECT_EQ(findStep(detection.languages.front(), "build")->run.front(), "mvn");
 }
 
+TEST_F(ProfileTest, FilesWithoutABuildFileStillNameTheLanguage)
+{
+    write("list.c", "int main(void) { return 0; }\n");
+    write("list.h", "#pragma once\n");
+    write("queue/queue.cpp", "int x;\n");
+    write("queue/queue.hpp", "#pragma once\n");
+    write("stack.c", "int z;\n");
+    write("tools/plot.py", "print(1)\n");
+    write("build/generated.c", "int y;\n");
+
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 1u); // one Python script is not a Python project
+    const DetectedLanguage& cpp = detection.languages.front();
+    EXPECT_EQ(cpp.id, "cpp");
+    EXPECT_TRUE(cpp.fromFilesOnly);
+    EXPECT_EQ(cpp.variant, "no build file");
+    EXPECT_TRUE(cpp.steps.empty());
+    EXPECT_TRUE(cpp.run.is_null());
+    EXPECT_EQ(cpp.lsp["command"][0], "clangd"); // autocomplete works without a build file
+    EXPECT_EQ(toJson(detection)["languages"][0]["from_files_only"], true);
+}
+
+TEST_F(ProfileTest, LanguageServersComeWithTheLanguages)
+{
+    write("CMakeLists.txt", "project(x)\n");
+    const Detection detection = detect();
+    const json& lsp = detection.languages.front().lsp;
+    ASSERT_TRUE(lsp.is_object());
+    EXPECT_EQ(lsp["command"][0], "clangd");
+    EXPECT_EQ(lsp["compile_commands"], true);
+    EXPECT_EQ(lsp["tools"], json::array({"clangd"}));
+    EXPECT_NE(std::ranges::find(lsp["command"], "--compile-commands-dir={compile_commands_dir}"), lsp["command"].end());
+
+    // Any profile's server for an editor language, for files outside the detected languages.
+    EXPECT_EQ(detection.lspByLanguage["python"]["command"][0], "pyright-langserver");
+    EXPECT_EQ(detection.lspByLanguage["python"]["profile"], "python");
+    EXPECT_EQ(detection.lspByLanguage["c"]["profile"], "cpp");
+    EXPECT_FALSE(detection.lspByLanguage.contains("typescript")); // Monaco serves TypeScript itself
+    EXPECT_TRUE(toJson(detection).contains("lsp_by_language"));
+}
+
+TEST(Profiles, RejectsBrokenLanguageServers)
+{
+    const auto rejects = [](const json& lsp, std::string_view expected)
+    {
+        json profile = minimalProfile();
+        profile["lsp"] = lsp;
+        std::string error;
+        EXPECT_FALSE(parseProfile(profile, "bad.json", error).has_value());
+        EXPECT_NE(error.find(expected), std::string::npos) << error;
+    };
+    rejects(json::parse(R"({"languages": ["zig"]})"), "'command'");
+    rejects(json::parse(R"({"command": ["zls"]})"), "'languages'");
+    rejects(json::parse(R"({"command": ["zls"], "languages": ["zig"], "port": 4})"), "unknown field 'port'");
+    rejects(json::parse(R"({"command": ["zls"], "languages": ["zig"], "settings": []})"), "'settings'");
+}
+
 TEST_F(ProfileTest, UnknownProjectScansEveryKnownExtension)
 {
     write("notes.txt", "hello");
@@ -303,7 +360,7 @@ TEST_F(ProfileTest, CppRunsFilesThroughCmakeAndProjectsByTarget)
     ASSERT_TRUE(project.is_object());
     EXPECT_EQ(project["targets"], "cmake");
     EXPECT_EQ(project["run"][0], "{executable}");
-    EXPECT_EQ(project["tools"], json::array({"cmake"}));
+    EXPECT_EQ(project["tools"], json::array({"cmake", "c++ compiler"}));
 
     const auto cppFile = std::ranges::find_if(detection.runFiles, [](const json& rule) { return rule["profile"] == "cpp"; });
     ASSERT_NE(cppFile, detection.runFiles.end());

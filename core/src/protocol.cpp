@@ -329,7 +329,20 @@ json skillsCatalog(CoreService&, const json&)
 {
     json skills = json::array();
     for(const SkillTemplate& skill : skillCatalog)
-        skills.push_back({{"id", skill.id}, {"name", skill.name}, {"summary", skill.summary}});
+    {
+        json onlyFor = json::array();
+        if(!skill.onlyFor.empty())
+            onlyFor.push_back(skill.onlyFor);
+        // content: exactly the SKILL.md the agents read; memory_line: the line in CLAUDE.md and AGENTS.md.
+        skills.push_back({
+            {"id", skill.id},
+            {"name", skill.name},
+            {"summary", skill.summary},
+            {"content", renderSkillFile(skill)},
+            {"memory_line", skill.memoryLine},
+            {"only_for", std::move(onlyFor)},
+        });
+    }
     return {{"skills", std::move(skills)}};
 }
 

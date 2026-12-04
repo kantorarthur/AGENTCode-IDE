@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 namespace agentcore
 {
 namespace
@@ -47,4 +49,22 @@ TEST(Protocol, PricingOverrideChangesForecast)
 }
 
 } // namespace
+TEST(Protocol, SkillCatalogShowsWhatAgentsRead)
+{
+    CoreService service;
+    const json skills = service.call("skills.catalog", json::object())["skills"];
+    const auto optimization = std::ranges::find_if(skills, [](const json& skill) { return skill["id"] == "full-optimizations"; });
+    ASSERT_NE(optimization, skills.end());
+    EXPECT_EQ((*optimization)["name"], "C++ optimization");
+    EXPECT_EQ((*optimization)["only_for"], json::array({"cpp"}));
+    const std::string content = (*optimization)["content"];
+    EXPECT_TRUE(content.starts_with("---\nname: full-optimizations\ndescription: "));
+    EXPECT_NE(content.find("# C++ optimization"), std::string::npos);
+    EXPECT_FALSE((*optimization)["memory_line"].get<std::string>().empty());
+
+    // Every built-in skill is written for C and C++.
+    for(const json& skill : skills)
+        EXPECT_EQ(skill["only_for"], json::array({"cpp"})) << skill["id"];
+}
+
 } // namespace agentcore

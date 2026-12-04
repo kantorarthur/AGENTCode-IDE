@@ -79,6 +79,7 @@ struct Profile
     std::vector<std::string> agentCommands;
     std::vector<Variant> variants;
     nlohmann::json run = nullptr; // validated "run" section, or null (see docs/profiles.md)
+    nlohmann::json lsp = nullptr; // validated "lsp" section, or null
 };
 
 // A step ready to run: platform variants chosen, defaults filled in, project overrides applied.
@@ -111,6 +112,8 @@ struct DetectedLanguage
     std::string monacoLanguage;
     std::vector<ResolvedStep> steps;
     nlohmann::json run = nullptr; // the project run rule for this platform, or null
+    bool fromFilesOnly = false;   // recognised by its source files: the project has no build file
+    nlohmann::json lsp = nullptr; // the language server for this platform, or null
 };
 
 struct ProjectConfigInfo
@@ -130,6 +133,7 @@ struct Detection
     std::vector<std::string> scanIgnoreDirs;
     std::map<std::string, std::string> monacoByExtension;
     nlohmann::json runFiles = nlohmann::json::array(); // file run rules of every profile, for the file in the editor
+    nlohmann::json lspByLanguage = nlohmann::json::object(); // editor language -> language server of any profile
     ProjectConfigInfo config;
     std::vector<std::string> profileErrors;
 };
@@ -177,6 +181,12 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
 
 // Checks a "run" section (the profile's, or a project's override). Empty error = valid.
 bool validateRun(const nlohmann::json& run, std::string_view where, std::string& error);
+
+// Checks an "lsp" section. Empty error = valid.
+bool validateLsp(const nlohmann::json& lsp, std::string_view where, std::string& error);
+
+// A language server for one platform: command_windows chosen, defaults filled in.
+nlohmann::json resolveLsp(const nlohmann::json& lsp, Platform platform);
 
 // A run rule for one platform: *_windows variants chosen, defaults filled in.
 nlohmann::json resolveRunRule(const nlohmann::json& rule, Platform platform);

@@ -16,6 +16,10 @@
     { "file": "build.gradle", "pattern": "sourceCompatibility\\s*=\\s*['\"]?(?:JavaVersion\\.VERSION_)?(?:1[._])?(\\d+)", "label": "Java {1}" }
   ],
   "steps": [],
+  "lsp": {
+    "command": ["jdtls", "-data", "{data_dir}"],
+    "languages": ["java"]
+  },
   "run": {
     "file": [
       {
@@ -32,7 +36,13 @@
         "run_windows": ["./gradlew.bat", "run", "-q", "--console=plain"],
         "tools": []
       },
-      { "extensions": [".java"], "run": ["java", "{file}"], "tools": ["java"] }
+      {
+        "extensions": [".java"],
+        "scaffold": "javac",
+        "build": [["javac", "-encoding", "UTF-8", "-d", "{build_dir}/classes", "-cp", "{classpath}", "@{build_dir}/sources.txt"]],
+        "run": ["java", "-cp", "{classpath}", "{main_class}"],
+        "tools": ["javac", "java"]
+      }
     ]
   },
   "variants": [

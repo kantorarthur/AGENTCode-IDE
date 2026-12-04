@@ -37,6 +37,10 @@
       "needs": ["build"]
     }
   ],
+  "lsp": {
+    "command": ["gopls"],
+    "languages": ["go"]
+  },
   "run": {
     "file": [
       { "extensions": [".go"], "run": ["go", "run", "{file}"], "format": "gcc" }

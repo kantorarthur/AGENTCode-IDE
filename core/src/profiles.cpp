@@ -124,8 +124,8 @@ bool validateRunRule(const json& rule, bool fileRule, const std::string& where, 
             if(extension.get<std::string>().size() < 2 || extension.get<std::string>().front() != '.')
                 return fail("extensions must start with a dot, like \".cpp\"");
         }
-        if(rule.contains("scaffold") && rule["scaffold"] != "cmake")
-            return fail("'scaffold' can only be cmake");
+        if(rule.contains("scaffold") && rule["scaffold"] != "cmake" && rule["scaffold"] != "javac")
+            return fail("'scaffold' must be cmake or javac");
         if(rule.contains("project_markers") && (!isStringArray(rule["project_markers"], false) || !std::ranges::all_of(rule["project_markers"], [](const json& name) { return isFileName(name.get<std::string>()); })))
             return fail("'project_markers' must be a list of file names");
     }
@@ -543,6 +543,56 @@ std::vector<std::pair<const Profile*, std::string>> findInstances(const fs::path
     return instances;
 }
 
+// Without any build file, the languages of the source files themselves: every profile with at
+// least a quarter as many files as the most common one, most files first. A stray script in a
+// C project does not make it a Python project.
+std::vector<const Profile*> languagesOfFiles(const fs::path& root, const ProfileRegistry& registry)
+{
+    constexpr size_t maximumFilesLooked = 5000;
+    std::set<std::string> ignored(alwaysSkippedDirectories.begin(), alwaysSkippedDirectories.end());
+    for(const Profile& profile : registry.profiles())
+        ignored.insert(profile.ignoreDirs.begin(), profile.ignoreDirs.end());
+
+    std::map<const Profile*, size_t> counts;
+    size_t looked = 0;
+    std::error_code error;
+    fs::recursive_directory_iterator iterator(root, fs::directory_options::skip_permission_denied, error);
+    for(const fs::recursive_directory_iterator end; !error && iterator != end && looked < maximumFilesLooked; iterator.increment(error))
+    {
+        const std::string name = iterator->path().filename().string();
+        if(iterator->is_directory(error))
+        {
+            if(name.starts_with('.') || ignored.contains(name))
+                iterator.disable_recursion_pending();
+            continue;
+        }
+        ++looked;
+        const std::string extension = iterator->path().extension().string();
+        if(extension.empty())
+            continue;
+        for(const Profile& profile : registry.profiles())
+        {
+            if(std::ranges::find(profile.extensions, extension) != profile.extensions.end())
+                ++counts[&profile];
+        }
+    }
+
+    size_t most = 0;
+    for(const auto& [profile, count] : counts)
+        most = std::max(most, count);
+    std::vector<std::pair<const Profile*, size_t>> chosen;
+    for(const auto& [profile, count] : counts)
+    {
+        if(count * 4 >= most)
+            chosen.emplace_back(profile, count);
+    }
+    std::ranges::stable_sort(chosen, std::ranges::greater{}, [](const auto& entry) { return entry.second; });
+    std::vector<const Profile*> profiles;
+    for(const auto& [profile, count] : chosen)
+        profiles.push_back(profile);
+    return profiles;
+}
+
 } // namespace
 
 namespace
@@ -621,6 +671,12 @@ std::optional<Profile> parseProfileUnchecked(const json& value, std::string_view
         if(!validateRun(value["run"], source, error))
             return std::nullopt;
         profile.run = value["run"];
+    }
+    if(value.contains("lsp"))
+    {
+        if(!validateLsp(value["lsp"], source, error))
+            return std::nullopt;
+        profile.lsp = value["lsp"];
     }
 
     for(const json& variant : value.value("variants", json::array()))
@@ -728,9 +784,36 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
     }
     const std::vector<std::string> forced = config ? config->forcedProfiles : std::vector<std::string>{};
 
-    for(const auto& [profile, relativeDirectory] : findInstances(root, registry, forced))
+    // No build file anywhere: the language still comes from the files, so the editor, the Run
+    // button and the toolchain list work. Verification needs a build file, so it gets no steps.
+    std::vector<std::pair<const Profile*, std::string>> instances = findInstances(root, registry, forced);
+    std::set<const Profile*> fromFilesOnly;
+    if(instances.empty() && forced.empty())
+    {
+        for(const Profile* profile : languagesOfFiles(root, registry))
+        {
+            instances.emplace_back(profile, "");
+            fromFilesOnly.insert(profile);
+        }
+    }
+
+    for(const auto& [profile, relativeDirectory] : instances)
     {
         const fs::path directory = relativeDirectory.empty() ? root : root / relativeDirectory;
+        if(fromFilesOnly.contains(profile))
+        {
+            DetectedLanguage language;
+            language.id = profile->id;
+            language.name = profile->name;
+            language.monacoLanguage = profile->monacoLanguage;
+            language.variant = "no build file";
+            language.fromFilesOnly = true;
+            if(profile->lsp.is_object())
+                language.lsp = resolveLsp(profile->lsp, platform);
+            mergeInto(detection.agentCommands, profile->agentCommands);
+            detection.languages.push_back(std::move(language));
+            continue;
+        }
         DetectedLanguage language;
         language.id = profile->id;
         language.name = profile->name;
@@ -764,6 +847,9 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
             if(std::optional<ResolvedStep> resolved = resolveStep(step, profile->id, profile->extensions, directory, relativeDirectory, platform))
                 language.steps.push_back(std::move(*resolved));
         }
+        if(profile->lsp.is_object())
+            language.lsp = resolveLsp(profile->lsp, platform);
+
         // The Run button for the whole project: the profile's rule, changed by config.json if trusted.
         json projectRun = profile->run.is_object() ? profile->run.value("project", json()) : json();
         if(config && config->runOverrides.contains(profile->id) && config->runOverrides[profile->id].contains("project"))
@@ -814,6 +900,19 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
     }
     for(const Profile& profile : registry.profiles())
     {
+        if(profile.lsp.is_object())
+        {
+            for(const json& editorLanguage : profile.lsp["languages"])
+            {
+                const std::string id = editorLanguage.get<std::string>();
+                if(detection.lspByLanguage.contains(id))
+                    continue;
+                json resolved = resolveLsp(profile.lsp, platform);
+                resolved["profile"] = profile.id;
+                resolved["name"] = profile.name;
+                detection.lspByLanguage[id] = std::move(resolved);
+            }
+        }
         if(profile.run.is_object() && profile.run.contains("file"))
         {
             for(const json& rule : profile.run["file"])
@@ -863,6 +962,53 @@ bool validateRun(const nlohmann::json& run, std::string_view where, std::string&
         }
     }
     return !run.contains("project") || validateRunRule(run["project"], false, place + ".project", error);
+}
+
+bool validateLsp(const nlohmann::json& lsp, std::string_view where, std::string& error)
+{
+    const auto fail = [&](const std::string& message)
+    {
+        error = std::string(where) + " lsp: " + message;
+        return false;
+    };
+    if(!lsp.is_object())
+        return fail("'lsp' must be an object");
+    static const std::set<std::string, std::less<>> known{"command", "command_windows", "languages", "compile_commands", "initialization_options", "settings", "tools"};
+    for(const auto& [key, value] : lsp.items())
+    {
+        if(!known.contains(key))
+            return fail("unknown field '" + key + "'");
+    }
+    if(!lsp.contains("command") || !isStringArray(lsp["command"], false))
+        return fail("'command' must be a non-empty list of strings");
+    if(lsp.contains("command_windows") && !isStringArray(lsp["command_windows"], false))
+        return fail("'command_windows' must be a non-empty list of strings");
+    if(!lsp.contains("languages") || !isStringArray(lsp["languages"], false))
+        return fail("'languages' must name the editor languages it serves");
+    if(lsp.contains("compile_commands") && !lsp["compile_commands"].is_boolean())
+        return fail("'compile_commands' must be true or false");
+    for(const char* key : {"initialization_options", "settings"})
+    {
+        if(lsp.contains(key) && !lsp[key].is_object())
+            return fail(std::string("'") + key + "' must be an object");
+    }
+    if(lsp.contains("tools") && !isStringArray(lsp["tools"]))
+        return fail("'tools' must be a list of strings");
+    return true;
+}
+
+nlohmann::json resolveLsp(const nlohmann::json& lsp, Platform platform)
+{
+    const json& command = platform == Platform::Windows && lsp.contains("command_windows") ? lsp["command_windows"] : lsp["command"];
+    json tools = lsp.contains("tools") ? lsp["tools"] : json::array({command[0]});
+    return {
+        {"command", command},
+        {"languages", lsp["languages"]},
+        {"compile_commands", lsp.value("compile_commands", false)},
+        {"initialization_options", lsp.value("initialization_options", json::object())},
+        {"settings", lsp.value("settings", json::object())},
+        {"tools", std::move(tools)},
+    };
 }
 
 nlohmann::json resolveRunRule(const nlohmann::json& rule, Platform platform)
@@ -946,10 +1092,12 @@ nlohmann::json toJson(const Detection& detection)
             {"name", language.name},
             {"directory", language.directory},
             {"variant", language.variant},
+            {"from_files_only", language.fromFilesOnly},
             {"version", language.versionLabel},
             {"monaco_language", language.monacoLanguage},
             {"steps", std::move(steps)},
             {"run", language.run},
+            {"lsp", language.lsp},
         });
     }
     json extraSteps = json::array();
@@ -963,6 +1111,7 @@ nlohmann::json toJson(const Detection& detection)
         {"scan", {{"extensions", detection.scanExtensions}, {"file_names", detection.scanFileNames}, {"ignore_dirs", detection.scanIgnoreDirs}}},
         {"monaco", detection.monacoByExtension},
         {"run_files", detection.runFiles},
+        {"lsp_by_language", detection.lspByLanguage},
         {"config", {{"present", detection.config.present}, {"error", detection.config.error}, {"commands", detection.config.commands}}},
         {"profile_errors", detection.profileErrors},
     };

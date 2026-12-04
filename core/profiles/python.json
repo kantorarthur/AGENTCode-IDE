@@ -88,6 +88,11 @@
       "optional": true
     }
   ],
+  "lsp": {
+    "command": ["pyright-langserver", "--stdio"],
+    "languages": ["python"],
+    "settings": { "python.analysis": { "typeCheckingMode": "standard", "autoSearchPaths": true, "useLibraryCodeForTypes": true } }
+  },
   "run": {
     "file": [
       {

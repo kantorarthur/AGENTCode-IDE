@@ -43,6 +43,10 @@
       "optional": true
     }
   ],
+  "lsp": {
+    "command": ["rust-analyzer"],
+    "languages": ["rust"]
+  },
   "run": {
     "file": [
       {

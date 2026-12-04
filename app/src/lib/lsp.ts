@@ -335,6 +335,15 @@ async function syncOpenFiles() {
       closeDocument(document);
     }
   }
+  // "not installed" stays only while a file of that language is open.
+  const languages = new Set(files.map((file) => (file.external ? file.external.language : languageForPath(file.path, profileLanguages()))));
+  const missing = useLspStore.getState().missing;
+  if (Object.keys(missing).some((language) => !languages.has(language))) {
+    for (const language of Object.keys(missing).filter((candidate) => !languages.has(candidate))) {
+      unavailable.delete(language); // Opening such a file again checks again (it may be installed now).
+    }
+    useLspStore.setState({ missing: Object.fromEntries(Object.entries(missing).filter(([language]) => languages.has(language))) });
+  }
   for (const file of files.filter((candidate) => !candidate.external)) {
     await openDocument(file);
   }
