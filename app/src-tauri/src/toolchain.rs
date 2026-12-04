@@ -317,7 +317,13 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
         }
         // The Run button needs its tools too.
         let profile = language["id"].as_str().unwrap_or("");
-        let run_rules = std::iter::once(&language["run"]).chain(detection["run_files"].as_array().into_iter().flatten().filter(|rule| rule["profile"] == profile));
+        let folder = root.join(language["directory"].as_str().unwrap_or(""));
+        // A rule for Maven projects only counts where there is a pom.xml (and so on).
+        let applies = |rule: &&Value| {
+            let markers: Vec<&str> = rule["project_markers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            markers.is_empty() || markers.iter().any(|marker| folder.join(marker).is_file() || root.join(marker).is_file())
+        };
+        let run_rules = std::iter::once(&language["run"]).chain(detection["run_files"].as_array().into_iter().flatten().filter(|rule| rule["profile"] == profile).filter(applies));
         for rule in run_rules.filter(|rule| rule.is_object()) {
             for tool in rule["tools"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 let entry = tools.entry(tool.to_string()).or_insert_with(|| (Vec::new(), true));
@@ -377,6 +383,26 @@ mod tests {
             assert_eq!(install_hint(CXX_COMPILER), "sudo apt install build-essential");
         }
         assert!(install("zig").is_err());
+    }
+
+    #[tokio::test]
+    async fn only_tools_of_rules_that_apply_are_listed() {
+        let Some(core_path) = crate::core_bridge::locate_core() else { return };
+        let Ok(core) = CoreBridge::spawn(core_path).await else { return };
+        let root = std::env::temp_dir().join(format!("agentic_toolchain_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for name in ["Main", "Cart", "Item"] {
+            std::fs::write(root.join(format!("src/{name}.java")), format!("public class {name} {{}}\n")).unwrap();
+        }
+        let listed: Vec<String> = status(&core, &root, &root.join("no-profiles")).await.unwrap().into_iter().map(|tool| tool.tool).collect();
+        assert!(listed.contains(&"javac".to_string()), "{listed:?}");
+        assert!(!listed.contains(&"mvn".to_string()), "a project without pom.xml does not need Maven: {listed:?}");
+
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let listed: Vec<String> = status(&core, &root, &root.join("no-profiles")).await.unwrap().into_iter().map(|tool| tool.tool).collect();
+        assert!(listed.contains(&"mvn".to_string()), "{listed:?}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

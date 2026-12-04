@@ -96,6 +96,7 @@ struct Placeholders {
     target: String,
     executable: PathBuf,
     main_class: String,
+    classpath: String,
 }
 
 impl Placeholders {
@@ -111,6 +112,7 @@ impl Placeholders {
             .replace("{target}", &self.target)
             .replace("{executable}", &text(&self.executable))
             .replace("{main_class}", &self.main_class)
+            .replace("{classpath}", &self.classpath)
     }
 
     fn command(&self, arguments: &[String]) -> Vec<String> {
@@ -139,19 +141,215 @@ fn short_hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The small CMake project that builds one C or C++ file with whatever compiler CMake finds.
-fn scaffold_cmake(file: &Path, name: &str) -> String {
-    let source = file.to_string_lossy().replace('\\', "/");
+const C_FAMILY_SOURCES: [&str; 5] = ["c", "cc", "cpp", "cxx", "c++"];
+const MAXIMUM_SCAFFOLD_SOURCES: usize = 500;
+/// Folders that never hold sources of the program being run.
+const SKIPPED_FOLDERS: [&str; 8] = ["build", "out", "bin", "target", "node_modules", "dist", "cmake-build-debug", "cmake-build-release"];
+
+fn is_identifier_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
+/// Whether C or C++ source defines its own main(): "int main(", "int main (void)", "auto main() -> int".
+/// A heuristic that skips comments and strings well enough to tell programs from libraries.
+fn defines_main(source: &str) -> bool {
+    let mut in_block_comment = false;
+    for raw_line in source.lines() {
+        let mut line = raw_line.to_string();
+        if in_block_comment {
+            match line.find("*/") {
+                Some(end) => {
+                    line.replace_range(..end + 2, "");
+                    in_block_comment = false;
+                }
+                None => continue,
+            }
+        }
+        while let Some(start) = line.find("/*") {
+            match line[start..].find("*/") {
+                Some(end) => line.replace_range(start..start + end + 2, " "),
+                None => {
+                    line.truncate(start);
+                    in_block_comment = true;
+                }
+            }
+        }
+        if let Some(comment) = line.find("//") {
+            line.truncate(comment);
+        }
+        let mut search = 0;
+        while let Some(found) = line[search..].find("main") {
+            let start = search + found;
+            let end = start + 4;
+            search = end;
+            let before = line[..start].trim_end();
+            let after = line[end..].trim_start();
+            let whole_word = !line[..start].ends_with(is_identifier_character) && !line[end..].starts_with(is_identifier_character);
+            // A return type (or "*" / "&") right before it: a definition or declaration, not a call.
+            let has_type = before.ends_with(is_identifier_character) && !before.ends_with("return");
+            if whole_word && after.starts_with('(') && has_type {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The open C/C++ file plus the other sources of its folder that have no main() of their own:
+/// a program split into main.c and list.c builds, and a folder of exercises (one main each) runs
+/// only the one that is open.
+fn c_family_sources(file: &Path) -> Vec<PathBuf> {
+    let mut sources = vec![file.to_path_buf()];
+    let Some(folder) = file.parent() else { return sources };
+    let Ok(entries) = std::fs::read_dir(folder) else { return sources };
+    let mut others: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != file && path.is_file())
+        .filter(|path| {
+            path.extension()
+                .map(|extension| extension.to_string_lossy().to_lowercase())
+                .is_some_and(|extension| C_FAMILY_SOURCES.contains(&extension.as_str()))
+        })
+        .filter(|path| std::fs::read(path).map(|bytes| !defines_main(&String::from_utf8_lossy(&bytes))).unwrap_or(false))
+        .collect();
+    others.sort();
+    others.truncate(MAXIMUM_SCAFFOLD_SOURCES);
+    sources.extend(others);
+    sources
+}
+
+fn cmake_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// The small CMake project that builds the open file (and its companions) with whatever compiler
+/// CMake finds. Headers are found next to the file, in its include/ folder and in the project's.
+fn scaffold_cmake(sources: &[PathBuf], name: &str, include_directories: &[PathBuf]) -> String {
+    let sources: Vec<String> = sources.iter().map(|source| format!("\"{}\"", cmake_path(source))).collect();
+    let includes: Vec<String> = include_directories.iter().map(|folder| format!("\"{}\"", cmake_path(folder))).collect();
     format!(
-        "# Written by Agentic IDE to build one file. Changes are overwritten.\n\
+        "# Written by Agentic IDE to build the open file. Changes are overwritten.\n\
          cmake_minimum_required(VERSION 3.20)\n\
          project({name} LANGUAGES C CXX)\n\
          set(CMAKE_CXX_STANDARD 23)\n\
          set(CMAKE_C_STANDARD 17)\n\
-         add_executable({name} \"{source}\")\n\
+         add_executable({name}\n    {}\n)\n\
+         target_include_directories({name} PRIVATE\n    {}\n)\n\
          if(MSVC)\n    target_compile_options({name} PRIVATE /W4 /EHsc /utf-8)\n\
-         else()\n    target_compile_options({name} PRIVATE -Wall -Wextra)\nendif()\n"
+         else()\n    target_compile_options({name} PRIVATE -Wall -Wextra)\nendif()\n",
+        sources.join("\n    "),
+        includes.join("\n    ")
     )
+}
+
+fn include_directories(file: &Path, project_root: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    if let Some(folder) = file.parent() {
+        folders.push(folder.to_path_buf());
+        folders.push(folder.join("include"));
+    }
+    folders.push(project_root.join("include"));
+    let mut unique = Vec::new();
+    for folder in folders {
+        if folder.is_dir() && !unique.contains(&folder) {
+            unique.push(folder);
+        }
+    }
+    unique
+}
+
+/// Java without Maven or Gradle: the source root is the file's folder minus its package folders
+/// (src/shop/ui/Main.java in package shop.ui -> src). Every .java file below it is compiled.
+fn java_source_root(file: &Path, main_class: &str) -> PathBuf {
+    let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let package: Vec<&str> = main_class.split('.').collect();
+    let package = &package[..package.len().saturating_sub(1)];
+    let mut root = folder.clone();
+    for part in package.iter().rev() {
+        if root.file_name().is_some_and(|name| name == *part) {
+            root.pop();
+        } else {
+            return folder; // the folders do not match the package: compile just this folder
+        }
+    }
+    root
+}
+
+fn java_sources(root: &Path, sources: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for path in entries {
+        if sources.len() >= 5000 {
+            return;
+        }
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if path.is_dir() {
+            if !name.starts_with('.') && !SKIPPED_FOLDERS.contains(&name.as_str()) {
+                java_sources(&path, sources);
+            }
+        } else if name.ends_with(".java") {
+            sources.push(path);
+        }
+    }
+}
+
+/// The .jar files in lib/ or libs/ next to the source root, one folder up (src/../lib) or in the project.
+fn java_libraries(source_root: &Path, project_root: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![source_root.to_path_buf()];
+    if let Some(parent) = source_root.parent() {
+        if parent.starts_with(project_root) {
+            folders.push(parent.to_path_buf());
+        }
+    }
+    folders.push(project_root.to_path_buf());
+    let mut jars = Vec::new();
+    for folder in folders {
+        for name in ["lib", "libs"] {
+            let Ok(entries) = std::fs::read_dir(folder.join(name)) else { continue };
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar")))
+                .collect();
+            found.sort();
+            for jar in found {
+                if !jars.contains(&jar) {
+                    jars.push(jar);
+                }
+            }
+        }
+    }
+    jars
+}
+
+/// Writes {build_dir}/sources.txt for javac and returns the classpath: the classes folder and the jars.
+fn prepare_javac(values: &Placeholders, project_root: &Path) -> Result<(String, String), String> {
+    let source_root = java_source_root(&values.file, &values.main_class);
+    let mut sources = Vec::new();
+    java_sources(&source_root, &mut sources);
+    if !sources.contains(&values.file) {
+        sources.push(values.file.clone());
+    }
+    // javac argument files: one quoted path per line; '/' works on every platform.
+    let list: String = sources.iter().map(|source| format!("\"{}\"\n", cmake_path(source))).collect();
+    std::fs::write(values.build_dir.join("sources.txt"), list).map_err(|error| error.to_string())?;
+
+    // Classes of deleted files must not linger from an earlier build.
+    let classes = values.build_dir.join("classes");
+    let _ = std::fs::remove_dir_all(&classes);
+    std::fs::create_dir_all(&classes).map_err(|error| error.to_string())?;
+
+    let jars = java_libraries(&source_root, project_root);
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let classpath: Vec<String> = std::iter::once(&classes).chain(jars.iter()).map(|path| path.to_string_lossy().into_owned()).collect();
+    let relative = source_root.strip_prefix(project_root).map(|path| path.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let mut summary = format!("Compiling {} Java file{} from {}", sources.len(), if sources.len() == 1 { "" } else { "s" }, if relative.is_empty() { "the project folder" } else { relative.as_str() });
+    if !jars.is_empty() {
+        summary.push_str(&format!(", with {} librar{} from lib/", jars.len(), if jars.len() == 1 { "y" } else { "ies" }));
+    }
+    Ok((classpath.join(separator), summary))
 }
 
 /// Executable targets from the CMake File API reply in build_dir (written by the last configure).
@@ -642,13 +840,27 @@ async fn perform_steps(
     git::ensure_data_directory(&root).await?;
     std::fs::create_dir_all(&values.build_dir).map_err(|error| format!("Cannot create the build folder: {error}"))?;
 
-    if rule["scaffold"] == "cmake" {
-        std::fs::create_dir_all(&values.scaffold_dir).map_err(|error| error.to_string())?;
-        let cmake_lists = values.scaffold_dir.join("CMakeLists.txt");
-        let content = scaffold_cmake(&values.file, &values.file_stem);
-        if std::fs::read_to_string(&cmake_lists).ok().as_deref() != Some(content.as_str()) {
-            std::fs::write(&cmake_lists, content).map_err(|error| error.to_string())?;
+    match rule["scaffold"].as_str() {
+        Some("cmake") => {
+            std::fs::create_dir_all(&values.scaffold_dir).map_err(|error| error.to_string())?;
+            let sources = c_family_sources(&values.file);
+            if sources.len() > 1 {
+                let names: Vec<String> = sources.iter().filter_map(|source| source.file_name()).map(|name| name.to_string_lossy().into_owned()).collect();
+                runner.info(&format!("Building {} together: {}", sources.len(), names.join(", ")));
+            }
+            let cmake_lists = values.scaffold_dir.join("CMakeLists.txt");
+            let content = scaffold_cmake(&sources, &values.file_stem, &include_directories(&values.file, &root));
+            // An unchanged file keeps the build incremental; CMake re-configures itself when it changes.
+            if std::fs::read_to_string(&cmake_lists).ok().as_deref() != Some(content.as_str()) {
+                std::fs::write(&cmake_lists, content).map_err(|error| error.to_string())?;
+            }
         }
+        Some("javac") => {
+            let (classpath, summary) = prepare_javac(&values, &root)?;
+            runner.info(&summary);
+            values.classpath = classpath;
+        }
+        _ => {}
     }
     if lists_targets {
         request_file_api(&values.build_dir)?;
@@ -782,7 +994,65 @@ mod tests {
         assert_eq!(program_name("main"), "main");
         assert_eq!(program_name("two sum-2"), "two_sum_2");
         assert_eq!(program_name("1a"), "p_1a");
-        assert!(scaffold_cmake(Path::new("C:\\code\\a b.cpp"), "a_b").contains("add_executable(a_b \"C:/code/a b.cpp\")"));
+        let cmake = scaffold_cmake(&[PathBuf::from("C:\\code\\a b.cpp"), PathBuf::from("C:\\code\\list.cpp")], "a_b", &[PathBuf::from("C:\\code")]);
+        assert!(cmake.contains("add_executable(a_b\n    \"C:/code/a b.cpp\"\n    \"C:/code/list.cpp\"\n)"), "{cmake}");
+        assert!(cmake.contains("target_include_directories(a_b PRIVATE\n    \"C:/code\"\n)"));
+    }
+
+    #[test]
+    fn main_functions_are_told_apart_from_other_code() {
+        assert!(defines_main("int main()\n{\n}\n"));
+        assert!(defines_main("int main(int argc, char** argv) {}"));
+        assert!(defines_main("auto main() -> int { return 0; }"));
+        assert!(!defines_main("void insertLast(int value, list* l) { domain(); }"));
+        assert!(!defines_main("// int main() was here\nint helper();"));
+        assert!(!defines_main("/* int main() */ int helper();"));
+        assert!(!defines_main("int helper() { return main(); }"));
+        assert!(!defines_main("int remain(int x);"));
+    }
+
+    #[test]
+    fn c_programs_build_with_their_companion_files() {
+        let root = std::env::temp_dir().join(format!("agentic_run_companions_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("include")).unwrap();
+        std::fs::write(root.join("main.c"), "#include \"list.h\"\nint main(void) { return 0; }\n").unwrap();
+        std::fs::write(root.join("list.c"), "void insertLast(int v) {}\n").unwrap();
+        std::fs::write(root.join("exercise2.c"), "int main(void) { return 2; }\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        let sources = c_family_sources(&root.join("main.c"));
+        let names: Vec<String> = sources.iter().map(|source| source.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["main.c", "list.c"]);
+        assert_eq!(include_directories(&root.join("main.c"), &root), vec![root.clone(), root.join("include")]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn java_without_a_build_tool_compiles_its_source_root_with_lib_jars() {
+        let root = std::env::temp_dir().join(format!("agentic_run_javac_unit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/shop/ui")).unwrap();
+        std::fs::create_dir_all(root.join("src/shop/model")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("out/shop")).unwrap();
+        std::fs::write(root.join("src/shop/ui/Main.java"), "package shop.ui;\npublic class Main {}\n").unwrap();
+        std::fs::write(root.join("src/shop/model/Cart.java"), "package shop.model;\npublic class Cart {}\n").unwrap();
+        std::fs::write(root.join("out/shop/Old.java"), "").unwrap();
+        std::fs::write(root.join("lib/flatlaf-3.5.jar"), "").unwrap();
+
+        let file = root.join("src/shop/ui/Main.java");
+        assert_eq!(java_main_class(&file), "shop.ui.Main");
+        assert_eq!(java_source_root(&file, "shop.ui.Main"), root.join("src"));
+        let build_dir = root.join(".agentic_ide/builds/run/x");
+        std::fs::create_dir_all(&build_dir).unwrap();
+        let values = Placeholders { file: file.clone(), main_class: "shop.ui.Main".into(), build_dir: build_dir.clone(), ..Placeholders::default() };
+        let (classpath, summary) = prepare_javac(&values, &root).unwrap();
+        let listed = std::fs::read_to_string(build_dir.join("sources.txt")).unwrap();
+        assert_eq!(listed.lines().count(), 2, "{listed}");
+        assert!(!listed.contains("Old.java"));
+        assert!(classpath.contains("flatlaf-3.5.jar") && classpath.contains("classes"));
+        assert_eq!(summary, "Compiling 2 Java files from src, with 1 library from lib/");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -971,6 +1241,58 @@ mod tests {
             println!("{file:<11} {:<8} {}", exit["phase"].as_str().unwrap_or(""), if ok { "Hello, Arthur!" } else { output.lines().last().unwrap_or("") });
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn multi_file_c_program_runs_next_to_other_exercises() {
+        let Some((manager, context, trust, recorder, root)) = setup("multi_c").await else { return };
+        if toolchain::find_tool("cmake").is_none() {
+            return;
+        }
+        std::fs::write(root.join("list.h"), "#pragma once\ntypedef struct list { int count; } list;\nvoid insertLast(int value, list* l);\n").unwrap();
+        std::fs::write(root.join("list.c"), "#include \"list.h\"\nvoid insertLast(int value, list* l)\n{\n    l->count += value;\n}\n").unwrap();
+        std::fs::write(root.join("main.c"), "#include <stdio.h>\n#include \"list.h\"\nint main(void)\n{\n    list l = {0};\n    insertLast(5, &l);\n    insertLast(10, &l);\n    printf(\"count %d\\n\", l.count);\n    return 0;\n}\n").unwrap();
+        std::fs::write(root.join("exercise2.c"), "#include <stdio.h>\nint main(void)\n{\n    puts(\"exercise 2\");\n    return 0;\n}\n").unwrap();
+
+        manager.start(context, trust, recorder.clone(), file_request(&root, "main.c")).await.unwrap();
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited", "{}", recorder.output());
+        assert!(recorder.output().contains("count 15"), "{}", recorder.output());
+        assert!(recorder.output().contains("Building 2 together: main.c, list.c"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn java_project_without_maven_runs_with_its_lib_jars() {
+        let Some((manager, context, trust, recorder, root)) = setup("javac").await else { return };
+        let (Some(javac), Some(jar)) = (toolchain::find_tool("javac"), toolchain::find_tool("jar")) else { return };
+        // A library jar, as a course would hand it out.
+        let library = root.join("library-source");
+        std::fs::create_dir_all(library.join("greet")).unwrap();
+        std::fs::write(library.join("greet/Greeter.java"), "package greet;\npublic class Greeter\n{\n    public static String hello(String name)\n    {\n        return \"Hello, \" + name + \"!\";\n    }\n}\n").unwrap();
+        assert!(std::process::Command::new(&javac).args(["-d", "classes", "greet/Greeter.java"]).current_dir(&library).status().unwrap().success());
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        assert!(std::process::Command::new(&jar).args(["cf", root.join("lib/greeter.jar").to_str().unwrap(), "-C", "classes", "."]).current_dir(&library).status().unwrap().success());
+        std::fs::remove_dir_all(&library).unwrap();
+
+        std::fs::create_dir_all(root.join("src/shop/model")).unwrap();
+        std::fs::create_dir_all(root.join("src/shop/ui")).unwrap();
+        std::fs::write(root.join("src/shop/model/Cart.java"), "package shop.model;\npublic class Cart\n{\n    public int items = 3;\n}\n").unwrap();
+        std::fs::write(
+            root.join("src/shop/ui/Main.java"),
+            "package shop.ui;\nimport java.util.Scanner;\nimport shop.model.Cart;\nimport greet.Greeter;\npublic class Main\n{\n    public static void main(String[] args)\n    {\n        String name = new Scanner(System.in).nextLine();\n        System.out.println(Greeter.hello(name) + \" items: \" + new Cart().items);\n    }\n}\n",
+        )
+        .unwrap();
+
+        manager.start(context, trust, recorder.clone(), file_request(&root, "src/shop/ui/Main.java")).await.unwrap();
+        manager.send_input("Arthur\n".into()).await;
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited", "{}", recorder.output());
+        assert!(recorder.output().contains("Hello, Arthur! items: 3"), "{}", recorder.output());
+        assert!(recorder.output().contains("Compiling 2 Java files from src, with 1 library from lib/"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
