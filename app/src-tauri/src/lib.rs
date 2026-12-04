@@ -6,6 +6,7 @@ mod core_bridge;
 mod files;
 mod git;
 mod process;
+mod run;
 mod secrets;
 mod toolchain;
 mod trust;
@@ -24,7 +25,8 @@ struct AppState {
     core: Result<Arc<CoreBridge>, String>,
     agents: Arc<AgentManager>,
     chatgpt: Arc<chatgpt::Store>,
-    trust: trust::TrustStore,
+    trust: Arc<trust::TrustStore>,
+    runs: run::RunManager,
     /// User language profiles (*.json) that add to or replace the built-in ones.
     profiles_directory: PathBuf,
     /// One cancel switch per running verification, by tab.
@@ -193,6 +195,34 @@ async fn toolchain_status(state: State<'_, AppState>, project_root: String) -> R
     toolchain::status(&core, &PathBuf::from(project_root), &state.profiles_directory).await
 }
 
+/// Build and Run: output, diagnostics and the exit arrive as run-* events.
+#[tauri::command]
+async fn run_start(app: AppHandle, state: State<'_, AppState>, request: run::RunRequest) -> Result<u64, String> {
+    let context = run::RunContext { core: state.core()?, profiles_directory: state.profiles_directory.clone() };
+    state.runs.start(context, state.trust.clone(), Arc::new(app), request).await
+}
+
+#[tauri::command]
+async fn run_input(state: State<'_, AppState>, text: String) -> Result<bool, String> {
+    Ok(state.runs.send_input(text).await)
+}
+
+/// End of input for the program (what Ctrl+D or Ctrl+Z does in a terminal).
+#[tauri::command]
+async fn run_close_input(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.runs.close_input().await)
+}
+
+#[tauri::command]
+async fn run_stop(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.runs.stop().await)
+}
+
+#[tauri::command]
+fn run_targets(project_root: String, profile: String, directory: String) -> Vec<run::Target> {
+    run::known_targets(&PathBuf::from(project_root), &profile, &directory)
+}
+
 #[tauri::command]
 fn profiles_directory(state: State<'_, AppState>) -> String {
     state.profiles_directory.to_string_lossy().into_owned()
@@ -247,7 +277,8 @@ pub fn run() {
                 core,
                 agents: Arc::new(AgentManager::new(profiles_directory.clone())),
                 chatgpt: Arc::new(chatgpt::Store::new(&data_directory)),
-                trust: trust::TrustStore::new(&data_directory),
+                trust: Arc::new(trust::TrustStore::new(&data_directory)),
+                runs: run::RunManager::default(),
                 profiles_directory,
                 verifications: tokio::sync::Mutex::new(HashMap::new()),
             });
@@ -267,6 +298,11 @@ pub fn run() {
             detect_project,
             toolchain_status,
             profiles_directory,
+            run_start,
+            run_input,
+            run_close_input,
+            run_stop,
+            run_targets,
             changed_files,
             accept_agent,
             discard_agent,

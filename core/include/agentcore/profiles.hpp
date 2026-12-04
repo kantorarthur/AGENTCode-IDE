@@ -78,6 +78,7 @@ struct Profile
     nlohmann::json steps = nlohmann::json::array();
     std::vector<std::string> agentCommands;
     std::vector<Variant> variants;
+    nlohmann::json run = nullptr; // validated "run" section, or null (see docs/profiles.md)
 };
 
 // A step ready to run: platform variants chosen, defaults filled in, project overrides applied.
@@ -109,6 +110,7 @@ struct DetectedLanguage
     std::string versionLabel;
     std::string monacoLanguage;
     std::vector<ResolvedStep> steps;
+    nlohmann::json run = nullptr; // the project run rule for this platform, or null
 };
 
 struct ProjectConfigInfo
@@ -127,6 +129,7 @@ struct Detection
     std::vector<std::string> scanFileNames;
     std::vector<std::string> scanIgnoreDirs;
     std::map<std::string, std::string> monacoByExtension;
+    nlohmann::json runFiles = nlohmann::json::array(); // file run rules of every profile, for the file in the editor
     ProjectConfigInfo config;
     std::vector<std::string> profileErrors;
 };
@@ -171,6 +174,12 @@ private:
 // nullopt ignores the project config (the user chose not to trust its commands).
 Detection detectProject(const std::filesystem::path& root, const ProfileRegistry& registry, const std::optional<std::filesystem::path>& configRoot,
     Platform platform = currentPlatform());
+
+// Checks a "run" section (the profile's, or a project's override). Empty error = valid.
+bool validateRun(const nlohmann::json& run, std::string_view where, std::string& error);
+
+// A run rule for one platform: *_windows variants chosen, defaults filled in.
+nlohmann::json resolveRunRule(const nlohmann::json& rule, Platform platform);
 
 nlohmann::json toJson(const ResolvedStep& step);
 nlohmann::json toJson(const Detection& detection);

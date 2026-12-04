@@ -6,39 +6,40 @@ interface SplitterProps {
   onChange: (width: number) => void;
   minimum: number;
   maximum: number;
-  /** "left": the panel is left of the splitter, so dragging right makes it wider. */
-  side: "left" | "right";
+  /** Where the resized panel is. "left": dragging right makes it wider. "bottom": dragging up makes it taller. */
+  side: "left" | "right" | "bottom";
   defaultValue: number;
   label: string;
 }
 
-/** A vertical border that resizes the panel next to it. Double-click restores the default width. */
+/** A border that resizes the panel next to it. Double-click restores the default size. */
 export function Splitter({ value, onChange, minimum, maximum, side, defaultValue, label }: SplitterProps) {
-  const start = useRef<{ x: number; width: number } | null>(null);
+  const start = useRef<{ position: number; size: number } | null>(null);
+  const horizontal = side === "bottom";
   const clamp = (width: number) => Math.min(maximum, Math.max(minimum, Math.round(width)));
 
   return (
     <div
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={horizontal ? "horizontal" : "vertical"}
       aria-label={label}
       aria-valuenow={value}
       aria-valuemin={minimum}
       aria-valuemax={maximum}
       tabIndex={0}
       title="Drag to resize · double-click to reset"
-      className="group relative z-10 w-px shrink-0 cursor-col-resize bg-rule outline-none"
+      className={`group relative z-10 shrink-0 bg-rule outline-none ${horizontal ? "h-px cursor-row-resize" : "w-px cursor-col-resize"}`}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId);
-        start.current = { x: event.clientX, width: value };
+        start.current = { position: horizontal ? event.clientY : event.clientX, size: value };
         document.body.style.userSelect = "none";
       }}
       onPointerMove={(event) => {
         if (!start.current) {
           return;
         }
-        const moved = event.clientX - start.current.x;
-        onChange(clamp(start.current.width + (side === "left" ? moved : -moved)));
+        const moved = (horizontal ? event.clientY : event.clientX) - start.current.position;
+        onChange(clamp(start.current.size + (side === "left" ? moved : -moved)));
       }}
       onPointerUp={(event) => {
         event.currentTarget.releasePointerCapture(event.pointerId);
@@ -48,8 +49,8 @@ export function Splitter({ value, onChange, minimum, maximum, side, defaultValue
       onDoubleClick={() => onChange(defaultValue)}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 48 : 16;
-        const grow = side === "left" ? "ArrowRight" : "ArrowLeft";
-        const shrink = side === "left" ? "ArrowLeft" : "ArrowRight";
+        const grow = horizontal ? "ArrowUp" : side === "left" ? "ArrowRight" : "ArrowLeft";
+        const shrink = horizontal ? "ArrowDown" : side === "left" ? "ArrowLeft" : "ArrowRight";
         if (event.key === grow) {
           onChange(clamp(value + step));
         } else if (event.key === shrink) {
@@ -58,8 +59,11 @@ export function Splitter({ value, onChange, minimum, maximum, side, defaultValue
       }}
     >
       {/* A wider invisible grip, and a red line while hovering or dragging. */}
-      <span aria-hidden="true" className="absolute inset-y-0 -left-[4px] w-[9px]" />
-      <span aria-hidden="true" className="absolute inset-y-0 -left-px w-[3px] bg-signal-line opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100 group-active:opacity-100" />
+      <span aria-hidden="true" className={horizontal ? "absolute inset-x-0 -top-[4px] h-[9px]" : "absolute inset-y-0 -left-[4px] w-[9px]"} />
+      <span
+        aria-hidden="true"
+        className={`absolute bg-signal-line opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100 group-active:opacity-100 ${horizontal ? "inset-x-0 -top-px h-[3px]" : "inset-y-0 -left-px w-[3px]"}`}
+      />
     </div>
   );
 }

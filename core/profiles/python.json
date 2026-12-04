@@ -88,6 +88,22 @@
       "optional": true
     }
   ],
+  "run": {
+    "file": [
+      {
+        "extensions": [".py"],
+        "run": ["python3", "-u", "{file}"],
+        "run_windows": ["python", "-u", "{file}"],
+        "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
+      }
+    ],
+    "project": {
+      "when_files": ["main.py"],
+      "run": ["python3", "-u", "main.py"],
+      "run_windows": ["python", "-u", "main.py"],
+      "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
+    }
+  },
   "agent_commands": [
     "python",
     "python3",

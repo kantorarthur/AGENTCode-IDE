@@ -43,6 +43,7 @@ A marker is an exact file name (`Cargo.toml`) or a wildcard on the extension (`*
 | `steps` | yes | Verification steps, in order. May be empty. |
 | `agent_commands` | no | Programs Claude agents may run without asking, as `Bash(<name>:*)` permissions. Names with anything but letters, digits, `-`, `_`, `.` and `+` are ignored. |
 | `variants` | no | Alternative tool setups chosen by a marker file (Maven or Gradle). |
+| `run` | no | Commands for the Build and Run buttons (see below). |
 
 ### Version rules
 
@@ -192,6 +193,54 @@ languages, run at the same time. A step is:
 
 A test report with zero tests is `skipped`, not `pass`: nothing was proven.
 
+## Build and Run: `run`
+
+The Build and Run buttons above the editor use the `run` section. It has two parts:
+
+- `file`: a list of rules for the file open in the editor. The first rule whose `extensions`
+  match is used, from any profile, so a lone `script.py` runs even in a C++ project.
+- `project`: one rule for the whole project, in the folder where the language was detected.
+
+```json
+"run": {
+  "file": [
+    { "extensions": [".py"], "run": ["python3", "-u", "{file}"], "run_windows": ["python", "-u", "{file}"] }
+  ],
+  "project": { "when_files": ["main.py"], "run": ["python3", "-u", "main.py"] }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `run` | The program to start. Its output streams to the Output panel and it reads what the user types there. |
+| `build` | Commands before `run`. If one fails, the program does not start; errors are read with `format` and link to their line. |
+| `configure` | Commands run only the first time (CMake's configure step). Later builds notice changes themselves. |
+| `format` | `gcc` (default, also reads MSVC), `msvc`, `rustc` or `exit-code`. |
+| `env`, `tools` | As for steps. `tools` defaults to the first word of every command that is a plain program name. |
+| `*_windows` | `run_windows`, `build_windows`, `configure_windows` replace the field on Windows. |
+| `extensions` (file) | Which files the rule runs. |
+| `project_markers` (file) | Use the rule only for files inside a project that has one of these files, looked for from the file's folder up to the opened folder; `{root}` is that project's folder. The Java profile uses it so that a file in a Maven project runs through Maven, with the project's dependencies, and a lone `.java` file runs with `java`. |
+| `scaffold: "cmake"` (file) | The IDE writes a small CMake project for the one file in `{scaffold_dir}`, so a single `.cpp` builds with MSVC, GCC or Clang, whichever CMake finds. |
+| `when_files` (project) | Use the rule only if one of these files exists. |
+| `targets: "cmake"` (project) | After configuring, the executable targets are read from the CMake File API and offered in the selector; `{target}` and `{executable}` name the chosen one. |
+
+Placeholders: `{root}` (the file's folder, or the language's project folder; commands run there),
+`{build_dir}` (a build folder under `.agentic_ide/builds/run`, apart from verification builds),
+`{file}`, `{file_dir}`, `{file_stem}` (the program name: the file name with anything but letters,
+digits and `_` replaced), `{scaffold_dir}`, `{target}`, `{executable}`, `{main_class}` (Java: the
+file's `package` plus its name, such as `shop.ui.Main`).
+
+When a rule has no `build` commands, the runner compiles while starting (`java Main.java`,
+`go run`), so its errors are read from the program's output when it fails.
+
+Unsaved files are saved before a build. Run always uses your project folder, never an agent's
+worktree. Stop ends the program and everything it started.
+
+The Output panel is not a full terminal: programs see a pipe, not a console, so colours and
+full-screen programs do not work, and C or C++ output without a newline may wait in the
+program's buffer until it flushes (`std::flush`, `fflush(stdout)`). Python and Node are started
+unbuffered.
+
 ## Project settings: `.agentic_ide/config.json`
 
 ```json
@@ -213,6 +262,9 @@ A test report with zero tests is `skipped`, not `pass`: nothing was proven.
   validated again; if it is invalid, the profile's own step is used and the error is shown.
 - `extra_steps` adds steps that run after all profile steps. Their `needs` may only name earlier
   extra steps.
+- `run` changes a profile's project run rule, by profile id:
+  `{"run": {"go": {"project": {"run": ["go", "run", "./cmd/server"]}}}}`. Fields not given keep the
+  profile's value.
 - `benchmark_target` (C++ only) names a Google Benchmark target. A `benchmark` step builds it in the
   agent's worktree and in a clean checkout of `HEAD`, runs both and compares them.
 

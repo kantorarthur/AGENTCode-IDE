@@ -279,7 +279,7 @@ fn find_below(directory: &Path, file_name: &str) -> Option<PathBuf> {
 }
 
 /// A program is a tool on PATH ("cargo") or a path ("./gradlew", "{build_dir}/bench/x").
-fn resolve_program(program: &str, directory: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_program(program: &str, directory: &Path) -> Option<PathBuf> {
     if !program.contains('/') && !program.contains('\\') {
         return toolchain::find_tool(program);
     }

@@ -1,0 +1,975 @@
+//! The Build and Run buttons. Commands come from the "run" section of the language profiles:
+//! one rule for the file open in the editor and one for the whole project. This module fills in
+//! the placeholders, runs the commands with their output streamed to the Output panel, sends the
+//! user's input to the program, and stops the whole process tree on request.
+//!
+//! Runs always use the user's project folder (never an agent's worktree) and build into
+//! .agentic_ide/builds/run, apart from the verification builds.
+
+use crate::core_bridge::CoreBridge;
+use crate::trust::{self, TrustStore};
+use crate::{git, process, toolchain, verify};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, watch, Mutex};
+
+/// Output past this size is dropped (the program keeps running), so a runaway loop cannot freeze the UI.
+const MAX_FORWARDED_BYTES: usize = 8 << 20;
+const CONFIGURED_MARKER: &str = ".agentic_configured";
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRequest {
+    pub project_root: String,
+    /// "file": the file in the editor; "project": the project of one detected language.
+    pub mode: String,
+    /// Project-relative path of the file, for mode "file".
+    pub file: Option<String>,
+    /// Profile id and folder of the language, for mode "project".
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub directory: String,
+    /// CMake target to build and run, when the project lists targets.
+    pub target: Option<String>,
+    /// Build only, without starting the program.
+    #[serde(default)]
+    pub build_only: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Target {
+    pub name: String,
+    pub path: String,
+}
+
+/// Where run events go: Tauri events in the app, a recorder in tests.
+pub trait RunEvents: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: Value);
+}
+
+impl RunEvents for tauri::AppHandle {
+    fn emit(&self, event: &str, payload: Value) {
+        let _ = tauri::Emitter::emit(self, event, payload);
+    }
+}
+
+enum Input {
+    Line(String),
+    Close,
+}
+
+/// The run in progress. After it ends, its channels are closed, so input and stop report false.
+struct ActiveRun {
+    input: mpsc::UnboundedSender<Input>,
+    stop: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+pub struct RunManager {
+    active: Mutex<Option<ActiveRun>>,
+    next_id: AtomicU64,
+}
+
+/// Everything one run needs; cloned into the task that performs it.
+pub struct RunContext {
+    pub core: Arc<CoreBridge>,
+    pub profiles_directory: PathBuf,
+}
+
+/// Values for the placeholders of one rule.
+#[derive(Default, Clone, Debug)]
+struct Placeholders {
+    root: PathBuf,
+    build_dir: PathBuf,
+    scaffold_dir: PathBuf,
+    file: PathBuf,
+    file_stem: String,
+    file_dir: PathBuf,
+    target: String,
+    executable: PathBuf,
+    main_class: String,
+}
+
+impl Placeholders {
+    fn apply(&self, argument: &str) -> String {
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        argument
+            .replace("{root}", &text(&self.root))
+            .replace("{build_dir}", &text(&self.build_dir))
+            .replace("{scaffold_dir}", &text(&self.scaffold_dir))
+            .replace("{file_dir}", &text(&self.file_dir))
+            .replace("{file_stem}", &self.file_stem)
+            .replace("{file}", &text(&self.file))
+            .replace("{target}", &self.target)
+            .replace("{executable}", &text(&self.executable))
+            .replace("{main_class}", &self.main_class)
+    }
+
+    fn command(&self, arguments: &[String]) -> Vec<String> {
+        arguments.iter().map(|argument| self.apply(argument)).collect()
+    }
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+fn commands(value: &Value) -> Vec<Vec<String>> {
+    value.as_array().into_iter().flatten().map(strings).filter(|command| !command.is_empty()).collect()
+}
+
+/// A program name that is a valid CMake target and file name: letters, digits and '_'.
+fn program_name(stem: &str) -> String {
+    let mut name: String = stem.chars().map(|character| if character.is_ascii_alphanumeric() { character } else { '_' }).collect();
+    if name.is_empty() || name.starts_with(|character: char| character.is_ascii_digit()) {
+        name.insert_str(0, "p_");
+    }
+    name
+}
+
+fn short_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The small CMake project that builds one C or C++ file with whatever compiler CMake finds.
+fn scaffold_cmake(file: &Path, name: &str) -> String {
+    let source = file.to_string_lossy().replace('\\', "/");
+    format!(
+        "# Written by Agentic IDE to build one file. Changes are overwritten.\n\
+         cmake_minimum_required(VERSION 3.20)\n\
+         project({name} LANGUAGES C CXX)\n\
+         set(CMAKE_CXX_STANDARD 23)\n\
+         set(CMAKE_C_STANDARD 17)\n\
+         add_executable({name} \"{source}\")\n\
+         if(MSVC)\n    target_compile_options({name} PRIVATE /W4 /EHsc /utf-8)\n\
+         else()\n    target_compile_options({name} PRIVATE -Wall -Wextra)\nendif()\n"
+    )
+}
+
+/// Executable targets from the CMake File API reply in build_dir (written by the last configure).
+pub fn cmake_targets(build_dir: &Path) -> Result<Vec<Target>, String> {
+    let reply = build_dir.join(".cmake/api/v1/reply");
+    let read_json = |path: &Path| -> Result<Value, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        serde_json::from_str(&text).map_err(|error| format!("Invalid CMake reply {}: {error}", path.display()))
+    };
+
+    let mut indexes: Vec<PathBuf> = std::fs::read_dir(&reply)
+        .map_err(|_| "CMake has not listed the targets yet: build once".to_string())?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("index-") && name.ends_with(".json")))
+        .collect();
+    indexes.sort();
+    let index = read_json(indexes.last().ok_or("CMake wrote no reply index")?)?;
+    let codemodel_file = index["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|object| object["kind"] == "codemodel")
+        .and_then(|object| object["jsonFile"].as_str())
+        .ok_or("The CMake reply has no codemodel")?;
+    let codemodel = read_json(&reply.join(codemodel_file))?;
+
+    let configurations = codemodel["configurations"].as_array().cloned().unwrap_or_default();
+    let configuration = configurations
+        .iter()
+        .find(|configuration| configuration["name"] == "Debug")
+        .or_else(|| configurations.first())
+        .ok_or("The CMake codemodel has no configuration")?;
+
+    let mut targets = Vec::new();
+    for entry in configuration["targets"].as_array().into_iter().flatten() {
+        let Some(file) = entry["jsonFile"].as_str() else { continue };
+        let target = read_json(&reply.join(file))?;
+        if target["type"] != "EXECUTABLE" {
+            continue;
+        }
+        let Some(artifact) = target["artifacts"].as_array().and_then(|artifacts| artifacts.first()).and_then(|artifact| artifact["path"].as_str()) else {
+            continue;
+        };
+        let path = if Path::new(artifact).is_absolute() { PathBuf::from(artifact) } else { build_dir.join(artifact) };
+        targets.push(Target {
+            name: target["name"].as_str().unwrap_or_default().to_string(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    targets.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(targets)
+}
+
+fn request_file_api(build_dir: &Path) -> Result<(), String> {
+    let query = build_dir.join(".cmake/api/v1/query");
+    std::fs::create_dir_all(&query).map_err(|error| error.to_string())?;
+    std::fs::write(query.join("codemodel-v2"), "").map_err(|error| error.to_string())
+}
+
+/// Lexical normalisation: "a/./b/../c" -> "a/c", without touching the disk.
+fn normalise(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                result.pop();
+            }
+            other => result.push(other),
+        }
+    }
+    result
+}
+
+/// A diagnostic's file as a project-relative path the editor can open, or absolute when outside.
+fn project_path(file: &str, working_directory: &Path, project_root: &Path) -> String {
+    let path = Path::new(file);
+    let absolute = normalise(&if path.is_absolute() { path.to_path_buf() } else { working_directory.join(path) });
+    let root = normalise(&std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf()));
+    let absolute_canonical = std::fs::canonicalize(&absolute).unwrap_or(absolute.clone());
+    let relative = if cfg!(windows) {
+        let lower = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+        let (full, prefix) = (lower(&absolute_canonical), format!("{}/", lower(&root).trim_end_matches('/')));
+        full.starts_with(&prefix).then(|| absolute_canonical.to_string_lossy().replace('\\', "/")[prefix.len()..].to_string())
+    } else {
+        absolute_canonical.strip_prefix(&root).ok().map(|relative| relative.to_string_lossy().replace('\\', "/"))
+    };
+    relative.unwrap_or_else(|| absolute.to_string_lossy().into_owned())
+}
+
+/// Stops a process and everything it started (cmake -> compiler, cargo run -> program).
+fn kill_tree(child: &mut tokio::process::Child) {
+    let Some(pid) = child.id() else { return };
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+        let _ = command.status();
+    }
+    #[cfg(unix)]
+    {
+        // The child leads its own process group (process_group(0)), so -pid reaches all of it.
+        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
+    }
+    let _ = child.start_kill();
+}
+
+/// One run, from detection to the program's exit. Lives in its own task.
+struct Runner {
+    id: u64,
+    events: Arc<dyn RunEvents>,
+    stop: watch::Receiver<bool>,
+    forwarded: usize,
+}
+
+enum Finished {
+    Exited(Option<i32>),
+    Stopped,
+}
+
+impl Runner {
+    fn emit(&self, event: &str, mut payload: Value) {
+        payload["runId"] = json!(self.id);
+        self.events.emit(event, payload);
+    }
+
+    fn output(&mut self, stream: &str, text: &str) {
+        if self.forwarded >= MAX_FORWARDED_BYTES {
+            return;
+        }
+        self.forwarded += text.len();
+        let text = if self.forwarded >= MAX_FORWARDED_BYTES { format!("{text}\n[output truncated at 8 MB]\n") } else { text.to_string() };
+        self.emit("run-output", json!({ "stream": stream, "text": text }));
+    }
+
+    fn info(&mut self, text: &str) {
+        self.output("info", &format!("{text}\n"));
+    }
+
+    /// Runs one command, streaming its output. Returns its exit and, if collect is set, all its output.
+    async fn run_command(
+        &mut self,
+        arguments: &[String],
+        directory: &Path,
+        env: &HashMap<String, String>,
+        stream: &str,
+        collect: bool,
+        mut input: Option<&mut mpsc::UnboundedReceiver<Input>>,
+    ) -> Result<(Finished, String), String> {
+        let program = arguments.first().ok_or("Empty command")?;
+        let resolved = verify::resolve_program(program, directory).ok_or_else(|| format!("{program} was not found"))?;
+        self.output("command", &format!("$ {}\n", arguments.join(" ")));
+
+        let mut command = process::command(&resolved.to_string_lossy(), directory);
+        command.args(&arguments[1..]).envs(env).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(|error| format!("Cannot start {program}: {error}"))?;
+
+        let mut stdin = child.stdin.take();
+        let (sender, mut chunks) = mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+        for (is_error, pipe) in [(false, child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn AsyncRead + Unpin + Send>)), (true, child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn AsyncRead + Unpin + Send>))] {
+            let Some(mut pipe) = pipe else { continue };
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 8192];
+                while let Ok(read) = pipe.read(&mut buffer).await {
+                    if read == 0 || sender.send((is_error, buffer[..read].to_vec())).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+
+        // Bytes of a UTF-8 character split across two reads wait for the rest.
+        let mut pending: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+        let mut collected = String::new();
+        let mut stop = self.stop.clone();
+        let mut pipes_open = true;
+        // A grandchild can keep the pipes open after the program exits; output is drained briefly, then the run ends.
+        let mut exited: Option<Option<i32>> = None;
+        let drain_deadline = tokio::time::sleep(std::time::Duration::from_secs(3600));
+        tokio::pin!(drain_deadline);
+        let finished = loop {
+            if let (Some(code), false) = (exited, pipes_open) {
+                break Finished::Exited(code);
+            }
+            tokio::select! {
+                chunk = chunks.recv(), if pipes_open => match chunk {
+                    Some((is_error, bytes)) => {
+                        let slot = &mut pending[usize::from(is_error)];
+                        slot.extend_from_slice(&bytes);
+                        let valid = match std::str::from_utf8(slot) {
+                            Ok(_) => slot.len(),
+                            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                            Err(_) => slot.len(),
+                        };
+                        let text = String::from_utf8_lossy(&slot[..valid]).into_owned();
+                        slot.drain(..valid);
+                        if collect {
+                            collected.push_str(&text);
+                        }
+                        let name = if is_error { "stderr" } else { stream };
+                        self.output(name, &text);
+                    }
+                    None => pipes_open = false,
+                },
+                line = async {
+                    match input.as_mut() {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if stdin.is_some() => match line {
+                    Some(Input::Line(text)) => {
+                        if let Some(pipe) = stdin.as_mut() {
+                            if pipe.write_all(text.as_bytes()).await.is_err() || pipe.flush().await.is_err() {
+                                stdin = None;
+                            }
+                        }
+                    }
+                    Some(Input::Close) | None => stdin = None,
+                },
+                status = child.wait(), if exited.is_none() => {
+                    exited = Some(status.ok().and_then(|status| status.code()));
+                    stdin = None;
+                    drain_deadline.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_millis(300));
+                }
+                _ = &mut drain_deadline, if exited.is_some() && pipes_open => {
+                    break Finished::Exited(exited.flatten());
+                }
+                () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
+                    kill_tree(&mut child);
+                    let _ = child.wait().await;
+                    break Finished::Stopped;
+                }
+            }
+        };
+        for (index, rest) in pending.iter().enumerate() {
+            if !rest.is_empty() {
+                let text = String::from_utf8_lossy(rest).into_owned();
+                self.output(if index == 1 { "stderr" } else { stream }, &text);
+            }
+        }
+        Ok((finished, collected))
+    }
+
+    async fn diagnostics(&self, core: &CoreBridge, format: &str, log: &str, working_directory: &Path, project_root: &Path) -> usize {
+        if format == "exit-code" || log.is_empty() {
+            return 0;
+        }
+        let Ok(report) = core.call("report.parse", json!({ "format": format, "text": log })).await else { return 0 };
+        let mut seen = std::collections::HashSet::new();
+        let mut list = Vec::new();
+        for diagnostic in report["diagnostics"].as_array().into_iter().flatten() {
+            let file = diagnostic["file"].as_str().unwrap_or_default();
+            if file.is_empty() {
+                continue;
+            }
+            // MSBuild appends the project file: "... [C:\build\x.vcxproj]".
+            let mut message = diagnostic["message"].as_str().unwrap_or_default().to_string();
+            if message.ends_with("proj]") {
+                if let Some(start) = message.rfind(" [") {
+                    message.truncate(start);
+                }
+            }
+            let entry = json!({
+                "file": project_path(file, working_directory, project_root),
+                "line": diagnostic["line"],
+                "column": diagnostic["column"],
+                "level": diagnostic["level"],
+                "message": message,
+            });
+            if seen.insert(entry.to_string()) {
+                list.push(entry);
+            }
+        }
+        let count = list.len();
+        if count > 0 {
+            self.emit("run-diagnostics", json!({ "diagnostics": list }));
+        }
+        count
+    }
+}
+
+impl RunManager {
+    /// Starts a run; the previous one, if any, is stopped first. Progress arrives as events.
+    pub async fn start(&self, context: RunContext, trust_store: Arc<TrustStore>, events: Arc<dyn RunEvents>, request: RunRequest) -> Result<u64, String> {
+        self.stop().await;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let (input_sender, input_receiver) = mpsc::unbounded_channel();
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        *self.active.lock().await = Some(ActiveRun { input: input_sender, stop: stop_sender });
+
+        let runner = Runner { id, events, stop: stop_receiver, forwarded: 0 };
+        tokio::spawn(perform(runner, context, trust_store, request, input_receiver));
+        Ok(id)
+    }
+
+    pub async fn send_input(&self, text: String) -> bool {
+        self.active.lock().await.as_ref().is_some_and(|run| run.input.send(Input::Line(text)).is_ok())
+    }
+
+    pub async fn close_input(&self) -> bool {
+        self.active.lock().await.as_ref().is_some_and(|run| run.input.send(Input::Close).is_ok())
+    }
+
+    pub async fn stop(&self) -> bool {
+        match self.active.lock().await.take() {
+            Some(run) => run.stop.send(true).is_ok(),
+            None => false,
+        }
+    }
+}
+
+/// The rule, folders and placeholders for a request.
+struct Plan {
+    rule: Value,
+    values: Placeholders,
+    working_directory: PathBuf,
+    title: String,
+    cmake_targets: bool,
+}
+
+/// Java: the file's package declaration plus its name, such as "shop.ui.Main".
+fn java_main_class(file: &Path) -> String {
+    let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let source = std::fs::read_to_string(file).unwrap_or_default();
+    let package = source
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("package ").and_then(|rest| rest.split(';').next()).map(str::trim))
+        .filter(|name| !name.is_empty() && name.chars().all(|character| character.is_alphanumeric() || character == '.' || character == '_'));
+    match package {
+        Some(package) => format!("{package}.{stem}"),
+        None => stem,
+    }
+}
+
+/// The nearest folder from the file's folder up to the project root that has one of the markers.
+fn project_folder_of(file: &Path, root: &Path, markers: &[String]) -> Option<PathBuf> {
+    let mut folder = file.parent()?.to_path_buf();
+    loop {
+        if markers.iter().any(|marker| folder.join(marker).is_file()) {
+            return Some(folder);
+        }
+        if folder == root || !folder.starts_with(root) || !folder.pop() {
+            return None;
+        }
+    }
+}
+
+fn file_build_folder(root: &Path, relative: &str) -> PathBuf {
+    let stem = Path::new(relative).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    git::data_directory(root).join("builds").join("run").join(format!("file-{}-{}", program_name(&stem), short_hash(relative)))
+}
+
+fn plan(request: &RunRequest, detection: &Value) -> Result<Plan, String> {
+    let root = PathBuf::from(&request.project_root);
+    match request.mode.as_str() {
+        "file" => {
+            let relative = request.file.as_deref().ok_or("Open a file to run it")?;
+            let file = root.join(relative);
+            let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+            // The first rule for this extension whose project markers (if any) are found:
+            // a Java file inside a Maven project runs through Maven, with its dependencies.
+            let mut project_folder = None;
+            let rule = detection["run_files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|rule| strings(&rule["extensions"]).iter().any(|extension| name.ends_with(&extension.to_lowercase())))
+                .find(|rule| {
+                    let markers = strings(&rule["project_markers"]);
+                    if markers.is_empty() {
+                        return true;
+                    }
+                    project_folder = project_folder_of(&file, &root, &markers);
+                    project_folder.is_some()
+                })
+                .cloned()
+                .ok_or_else(|| format!("No language profile can run {name}"))?;
+            let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let base = file_build_folder(&root, relative);
+            let scaffold = rule["scaffold"] == "cmake";
+            let file_dir = file.parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
+            let working_directory = project_folder.clone().unwrap_or_else(|| file_dir.clone());
+            let values = Placeholders {
+                root: working_directory.clone(),
+                main_class: java_main_class(&file),
+                build_dir: if scaffold { base.join("build") } else { base.clone() },
+                scaffold_dir: base.join("source"),
+                file: file.clone(),
+                file_stem: program_name(&stem),
+                file_dir: file_dir.clone(),
+                ..Placeholders::default()
+            };
+            let title = format!("{} · {relative}", rule["name"].as_str().unwrap_or(""));
+            Ok(Plan { rule, values, working_directory, title, cmake_targets: false })
+        }
+        "project" => {
+            let profile = request.profile.as_deref().ok_or("Choose which project to run")?;
+            let language = detection["languages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|language| language["id"] == profile && language["directory"].as_str().unwrap_or("") == request.directory)
+                .ok_or("That language is no longer detected in this project")?;
+            let rule = language["run"].clone();
+            if !rule.is_object() {
+                return Err(format!("The {} profile has no run command for this project", language["name"].as_str().unwrap_or(profile)));
+            }
+            let directory = if request.directory.is_empty() { root.clone() } else { root.join(&request.directory) };
+            let slug: String = format!("{profile}-{}", request.directory)
+                .chars()
+                .map(|character| if character.is_ascii_alphanumeric() || character == '-' { character } else { '_' })
+                .collect();
+            let values = Placeholders {
+                root: directory.clone(),
+                build_dir: git::data_directory(&root).join("builds").join("run").join(slug.trim_end_matches('-')),
+                file_dir: directory.clone(),
+                ..Placeholders::default()
+            };
+            let mut title = language["name"].as_str().unwrap_or(profile).to_string();
+            if !request.directory.is_empty() {
+                title.push_str(&format!(" · {}", request.directory));
+            }
+            let cmake_targets = rule["targets"] == "cmake";
+            Ok(Plan { rule, values, working_directory: directory, title, cmake_targets })
+        }
+        other => Err(format!("Unknown run mode: {other}")),
+    }
+}
+
+async fn perform(mut runner: Runner, context: RunContext, trust_store: Arc<TrustStore>, request: RunRequest, mut input: mpsc::UnboundedReceiver<Input>) {
+    let started = Instant::now();
+    let result = perform_steps(&mut runner, &context, &trust_store, &request, &mut input).await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    let payload = match result {
+        Ok((phase, code)) => json!({ "phase": phase, "code": code, "durationMs": elapsed }),
+        Err(message) => {
+            runner.info(&message);
+            json!({ "phase": "error", "code": null, "durationMs": elapsed, "message": message })
+        }
+    };
+    runner.emit("run-exit", payload);
+}
+
+/// Returns the phase it ended in (built, exited, build-failed, stopped) and the exit code.
+async fn perform_steps(
+    runner: &mut Runner,
+    context: &RunContext,
+    trust_store: &TrustStore,
+    request: &RunRequest,
+    input: &mut mpsc::UnboundedReceiver<Input>,
+) -> Result<(&'static str, Option<i32>), String> {
+    let root = PathBuf::from(&request.project_root);
+
+    // Commands from .agentic_ide/config.json are used only once the user has trusted them.
+    let detect = |ignore: bool| verify::detect(&context.core, &root, &root, &context.profiles_directory, ignore);
+    let mut detection = detect(false).await?;
+    let config_commands: Vec<String> = serde_json::from_value(detection["config"]["commands"].clone()).unwrap_or_default();
+    if !config_commands.is_empty() && !trust_store.is_trusted(&root, &trust::commands_hash(&config_commands)).await {
+        runner.info("Using the profile's commands: the project's .agentic_ide/config.json commands are not trusted yet (trust them in a verification run).");
+        detection = detect(true).await?;
+    }
+
+    let Plan { rule, mut values, working_directory, title, cmake_targets: lists_targets } = plan(request, &detection)?;
+    runner.emit("run-started", json!({ "title": title, "mode": request.mode }));
+
+    for tool in strings(&rule["tools"]) {
+        if toolchain::find_tool(&tool).is_none() {
+            return Err(format!("{tool} is not installed. {}", toolchain::install_hint(&tool)));
+        }
+    }
+    let env: HashMap<String, String> = serde_json::from_value(rule["env"].clone()).unwrap_or_default();
+    let format = rule["format"].as_str().unwrap_or("gcc").to_string();
+    // Creates .agentic_ide with its .gitignore, so run builds never show up in git.
+    git::ensure_data_directory(&root).await?;
+    std::fs::create_dir_all(&values.build_dir).map_err(|error| format!("Cannot create the build folder: {error}"))?;
+
+    if rule["scaffold"] == "cmake" {
+        std::fs::create_dir_all(&values.scaffold_dir).map_err(|error| error.to_string())?;
+        let cmake_lists = values.scaffold_dir.join("CMakeLists.txt");
+        let content = scaffold_cmake(&values.file, &values.file_stem);
+        if std::fs::read_to_string(&cmake_lists).ok().as_deref() != Some(content.as_str()) {
+            std::fs::write(&cmake_lists, content).map_err(|error| error.to_string())?;
+        }
+    }
+    if lists_targets {
+        request_file_api(&values.build_dir)?;
+    }
+
+    // Configure once; afterwards the build tool notices changes itself (CMake re-runs on its own).
+    let marker = values.build_dir.join(CONFIGURED_MARKER);
+    if !marker.exists() {
+        for command in commands(&rule["configure"]) {
+            let arguments = values.command(&command);
+            let (finished, log) = runner.run_command(&arguments, &working_directory, &env, "build", true, None).await?;
+            match finished {
+                Finished::Stopped => return Ok(("stopped", None)),
+                Finished::Exited(Some(0)) => {}
+                Finished::Exited(code) => {
+                    runner.diagnostics(&context.core, &format, &log, &working_directory, &root).await;
+                    return Ok(("build-failed", code));
+                }
+            }
+        }
+        let _ = std::fs::write(&marker, "");
+    }
+
+    if lists_targets {
+        let targets = cmake_targets(&values.build_dir)?;
+        if targets.is_empty() {
+            return Err("This CMake project has no executable targets (add_executable).".to_string());
+        }
+        let chosen = request
+            .target
+            .as_ref()
+            .and_then(|wanted| targets.iter().find(|target| &target.name == wanted))
+            .unwrap_or(&targets[0])
+            .clone();
+        runner.emit("run-targets", json!({ "profile": request.profile, "directory": request.directory, "targets": targets, "selected": chosen.name }));
+        values.target = chosen.name;
+        values.executable = PathBuf::from(chosen.path);
+    }
+
+    let mut build_log = String::new();
+    for command in commands(&rule["build"]) {
+        let arguments = values.command(&command);
+        let (finished, log) = runner.run_command(&arguments, &working_directory, &env, "build", true, None).await?;
+        build_log.push_str(&log);
+        match finished {
+            Finished::Stopped => return Ok(("stopped", None)),
+            Finished::Exited(Some(0)) => {}
+            Finished::Exited(code) => {
+                let count = runner.diagnostics(&context.core, &format, &build_log, &working_directory, &root).await;
+                if count == 0 {
+                    runner.info("The build failed. The messages above say why.");
+                }
+                return Ok(("build-failed", code));
+            }
+        }
+    }
+    runner.diagnostics(&context.core, &format, &build_log, &working_directory, &root).await;
+
+    if request.build_only {
+        return Ok(("built", Some(0)));
+    }
+    // Without a build step the runner compiles (java Main.java, go run): its errors are read too.
+    let compiles_while_starting = commands(&rule["build"]).is_empty();
+    let arguments = values.command(&strings(&rule["run"]));
+    let (finished, log) = runner.run_command(&arguments, &working_directory, &env, "stdout", compiles_while_starting, Some(input)).await?;
+    if compiles_while_starting && !matches!(finished, Finished::Exited(Some(0)) | Finished::Stopped) {
+        runner.diagnostics(&context.core, &format, &log, &working_directory, &root).await;
+    }
+    Ok(match finished {
+        Finished::Stopped => ("stopped", None),
+        Finished::Exited(code) => ("exited", code),
+    })
+}
+
+/// The CMake targets already known for a project, without building (empty until the first build).
+pub fn known_targets(project_root: &Path, profile: &str, directory: &str) -> Vec<Target> {
+    let slug: String = format!("{profile}-{directory}")
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || character == '-' { character } else { '_' })
+        .collect();
+    let build_dir = git::data_directory(project_root).join("builds").join("run").join(slug.trim_end_matches('-'));
+    cmake_targets(&build_dir).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Recorder {
+        events: StdMutex<Vec<(String, Value)>>,
+    }
+
+    impl RunEvents for Recorder {
+        fn emit(&self, event: &str, payload: Value) {
+            self.events.lock().unwrap().push((event.to_string(), payload));
+        }
+    }
+
+    impl Recorder {
+        fn output(&self) -> String {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(event, _)| event == "run-output")
+                .map(|(_, payload)| payload["text"].as_str().unwrap_or("").to_string())
+                .collect()
+        }
+
+        fn find(&self, name: &str) -> Option<Value> {
+            self.events.lock().unwrap().iter().find(|(event, _)| event == name).map(|(_, payload)| payload.clone())
+        }
+    }
+
+    #[test]
+    fn program_names_are_valid_cmake_targets() {
+        assert_eq!(program_name("main"), "main");
+        assert_eq!(program_name("two sum-2"), "two_sum_2");
+        assert_eq!(program_name("1a"), "p_1a");
+        assert!(scaffold_cmake(Path::new("C:\\code\\a b.cpp"), "a_b").contains("add_executable(a_b \"C:/code/a b.cpp\")"));
+    }
+
+    #[test]
+    fn java_files_in_a_maven_project_run_through_maven() {
+        let root = std::env::temp_dir().join(format!("agentic_run_maven_{}", std::process::id()));
+        let sources = root.join("shop/src/main/java/shop/ui");
+        std::fs::create_dir_all(&sources).unwrap();
+        std::fs::write(root.join("shop/pom.xml"), "<project/>").unwrap();
+        std::fs::write(sources.join("Main.java"), "// GUI\npackage shop.ui;\n\npublic class Main {}\n").unwrap();
+        std::fs::write(root.join("Script.java"), "public class Script {}\n").unwrap();
+
+        let detection = json!({ "run_files": [
+            { "profile": "java", "name": "Java", "extensions": [".java"], "project_markers": ["pom.xml"], "run": ["mvn", "exec:java", "-Dexec.mainClass={main_class}"] },
+            { "profile": "java", "name": "Java", "extensions": [".java"], "run": ["java", "{file}"] }
+        ]});
+        let request = |file: &str| RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false };
+
+        let maven = plan(&request("shop/src/main/java/shop/ui/Main.java"), &detection).unwrap();
+        assert_eq!(maven.values.command(&strings(&maven.rule["run"]))[2], "-Dexec.mainClass=shop.ui.Main");
+        assert_eq!(maven.working_directory, root.join("shop"));
+
+        let plain = plan(&request("Script.java"), &detection).unwrap();
+        assert_eq!(plain.rule["run"][0], "java");
+        assert_eq!(plain.values.main_class, "Script");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn placeholders_expand_inside_arguments() {
+        let values = Placeholders {
+            root: "/p".into(),
+            build_dir: "/p/.b".into(),
+            file: "/p/x.rs".into(),
+            file_stem: "x".into(),
+            ..Placeholders::default()
+        };
+        assert_eq!(values.command(&["-o".into(), "{build_dir}/{file_stem}".into(), "{file}".into()]), vec!["-o", "/p/.b/x", "/p/x.rs"]);
+    }
+
+    #[test]
+    fn diagnostic_paths_become_project_relative() {
+        let root = std::env::temp_dir().join(format!("agentic_run_paths_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.go"), "").unwrap();
+        assert_eq!(project_path("./main.go", &root.join("src"), &root), "src/main.go");
+        assert_eq!(project_path(&root.join("src/main.go").to_string_lossy(), &root, &root), "src/main.go");
+        assert!(Path::new(&project_path("/usr/include/stdio.h", &root, &root)).is_absolute());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    async fn setup(name: &str) -> Option<(RunManager, RunContext, Arc<TrustStore>, Arc<Recorder>, PathBuf)> {
+        let core = Arc::new(CoreBridge::spawn(crate::core_bridge::locate_core()?).await.ok()?);
+        let root = std::env::temp_dir().join(format!("agentic_run_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).ok()?;
+        let context = RunContext { core, profiles_directory: root.join("no-profiles") };
+        let trust_store = Arc::new(TrustStore::new(&root.join("app-data")));
+        Some((RunManager::default(), context, trust_store, Arc::new(Recorder::default()), root))
+    }
+
+    async fn wait_for_exit(recorder: &Recorder) -> Value {
+        for _ in 0..1200 {
+            if let Some(exit) = recorder.find("run-exit") {
+                return exit;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the run did not finish; output:\n{}", recorder.output());
+    }
+
+    fn file_request(root: &Path, file: &str) -> RunRequest {
+        RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false }
+    }
+
+    #[tokio::test]
+    async fn python_file_reads_input_and_prints() {
+        let Some((manager, context, trust, recorder, root)) = setup("python").await else { return };
+        if toolchain::find_tool("python3").is_none() {
+            return;
+        }
+        std::fs::write(root.join("hello.py"), "name = input('Name? ')\nprint(f'Hello, {name}!')\n").unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "hello.py")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(recorder.output().contains("Name? "), "a prompt without a newline must arrive: {}", recorder.output());
+        assert!(manager.send_input("Arthur\n".into()).await);
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited");
+        assert_eq!(exit["code"], 0);
+        assert!(recorder.output().contains("Hello, Arthur!"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cpp_file_builds_through_cmake_and_reports_errors() {
+        let Some((manager, context, trust, recorder, root)) = setup("cpp").await else { return };
+        if toolchain::find_tool("cmake").is_none() {
+            return;
+        }
+        std::fs::write(root.join("two sum.cpp"), "#include <iostream>\nint main()\n{\n    int a = 0;\n    int b = 0;\n    std::cin >> a >> b;\n    std::cout << a + b << std::endl;\n}\n").unwrap();
+        manager.start(context, trust.clone(), recorder.clone(), file_request(&root, "two sum.cpp")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Input typed before the program starts waits in the channel.
+        manager.send_input("2 40\n".into()).await;
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited", "{}", recorder.output());
+        assert!(recorder.output().contains("42"), "{}", recorder.output());
+
+        // A compile error: the program does not start and the error links to its line.
+        std::fs::write(root.join("broken.cpp"), "int main()\n{\n    return missing;\n}\n").unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let context = RunContext { core: CoreBridge::spawn(crate::core_bridge::locate_core().unwrap()).await.unwrap().into(), profiles_directory: root.join("none") };
+        manager.start(context, trust, recorder.clone(), file_request(&root, "broken.cpp")).await.unwrap();
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "build-failed");
+        let diagnostics = recorder.find("run-diagnostics").expect("diagnostics");
+        assert_eq!(diagnostics["diagnostics"][0]["file"], "broken.cpp");
+        assert_eq!(diagnostics["diagnostics"][0]["line"], 3);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cmake_project_lists_targets_and_runs_the_chosen_one() {
+        let Some((manager, context, trust, recorder, root)) = setup("cmake").await else { return };
+        if toolchain::find_tool("cmake").is_none() {
+            return;
+        }
+        std::fs::write(
+            root.join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\nadd_executable(server server.cpp)\nadd_executable(client client.cpp)\nadd_library(util STATIC util.cpp)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("server.cpp"), "#include <cstdio>\nint main() { std::puts(\"server up\"); }\n").unwrap();
+        std::fs::write(root.join("client.cpp"), "#include <cstdio>\nint main() { std::puts(\"client up\"); return 3; }\n").unwrap();
+        std::fs::write(root.join("util.cpp"), "int util() { return 1; }\n").unwrap();
+
+        let request = RunRequest {
+            project_root: root.to_string_lossy().into_owned(),
+            mode: "project".into(),
+            file: None,
+            profile: Some("cpp".into()),
+            directory: String::new(),
+            target: Some("server".into()),
+            build_only: false,
+        };
+        manager.start(context, trust, recorder.clone(), request).await.unwrap();
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited", "{}", recorder.output());
+        assert!(recorder.output().contains("server up"));
+        let targets = recorder.find("run-targets").unwrap();
+        let names: Vec<&str> = targets["targets"].as_array().unwrap().iter().map(|target| target["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["client", "server"]);
+        assert_eq!(known_targets(&root, "cpp", "").len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Runs a small interactive program in every language whose tools are installed.
+    /// cargo test every_language -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn every_language_runs_an_interactive_file() {
+        let programs = [
+            ("hello.rs", "use std::io::stdin;\nfn main() {\n    let mut line = String::new();\n    stdin().read_line(&mut line).unwrap();\n    println!(\"Hello, {}!\", line.trim());\n}\n"),
+            ("hello.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar name string\n\tfmt.Scanln(&name)\n\tfmt.Printf(\"Hello, %s!\\n\", name)\n}\n"),
+            ("hello.js", "process.stdin.once('data', (data) => { console.log(`Hello, ${data.toString().trim()}!`); process.exit(0); });\n"),
+            ("hello.ts", "const greet = (name: string): string => `Hello, ${name}!`;\nprocess.stdin.once('data', (data) => { console.log(greet(data.toString().trim())); process.exit(0); });\n"),
+            ("Hello.java", "import java.util.Scanner;\n\npublic class Hello\n{\n    public static void main(String[] args)\n    {\n        System.out.println(\"Hello, \" + new Scanner(System.in).nextLine() + \"!\");\n    }\n}\n"),
+            ("hello.c", "#include <stdio.h>\nint main(void)\n{\n    char name[64];\n    if(scanf(\"%63s\", name) == 1)\n        printf(\"Hello, %s!\\n\", name);\n    return 0;\n}\n"),
+        ];
+        for (file, source) in programs {
+            let Some((manager, context, trust, recorder, root)) = setup(&format!("lang_{}", file.replace('.', "_"))).await else { return };
+            std::fs::write(root.join(file), source).unwrap();
+            manager.start(context, trust, recorder.clone(), file_request(&root, file)).await.unwrap();
+            manager.send_input("Arthur\n".into()).await;
+            let exit = wait_for_exit(&recorder).await;
+            let output = recorder.output();
+            let ok = output.contains("Hello, Arthur!");
+            println!("{file:<11} {:<8} {}", exit["phase"].as_str().unwrap_or(""), if ok { "Hello, Arthur!" } else { output.lines().last().unwrap_or("") });
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_kills_the_whole_process_tree() {
+        let Some((manager, context, trust, recorder, root)) = setup("stop").await else { return };
+        if toolchain::find_tool("python3").is_none() {
+            return;
+        }
+        // The program starts a grandchild that would outlive a plain kill of the child.
+        std::fs::write(root.join("spawn.py"), "import subprocess, time\nsubprocess.Popen(['sleep', '60'])\nprint('started', flush=True)\ntime.sleep(60)\n").unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "spawn.py")).await.unwrap();
+        for _ in 0..100 {
+            if recorder.output().contains("started") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(manager.stop().await);
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "stopped");
+        let survivors = std::process::Command::new("pgrep").args(["-f", "^sleep 60$"]).output().unwrap();
+        assert!(survivors.stdout.is_empty(), "sleep survived the stop");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

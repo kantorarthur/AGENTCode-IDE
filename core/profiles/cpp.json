@@ -183,6 +183,27 @@
       ]
     }
   ],
+  "run": {
+    "file": [
+      {
+        "extensions": [".cpp", ".cc", ".cxx", ".c++", ".c"],
+        "scaffold": "cmake",
+        "configure": [["cmake", "-S", "{scaffold_dir}", "-B", "{build_dir}", "-DCMAKE_BUILD_TYPE=Debug"]],
+        "build": [["cmake", "--build", "{build_dir}", "--config", "Debug"]],
+        "run": ["{build_dir}/{file_stem}"],
+        "format": "gcc",
+        "tools": ["cmake"]
+      }
+    ],
+    "project": {
+      "targets": "cmake",
+      "configure": [["cmake", "-S", "{root}", "-B", "{build_dir}", "-DCMAKE_BUILD_TYPE=Debug"]],
+      "build": [["cmake", "--build", "{build_dir}", "--config", "Debug", "--target", "{target}"]],
+      "run": ["{executable}"],
+      "format": "gcc",
+      "tools": ["cmake"]
+    }
+  },
   "agent_commands": [
     "cmake",
     "ctest",

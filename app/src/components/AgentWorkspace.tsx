@@ -5,6 +5,8 @@ import { editorTheme } from "../lib/theme";
 import { formatTokens, formatUsd } from "../lib/models";
 import { modelLabel, useStore, type AgentTab, type TabStatus } from "../store";
 import { FileEditor } from "./FileEditor";
+import { OutputPanel } from "./OutputPanel";
+import { RunToolbar } from "./RunToolbar";
 import { VerificationPanel } from "./VerificationPanel";
 import { indexLabel, OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
@@ -39,8 +41,8 @@ export function AgentWorkspace() {
 
   return (
     <section className="flex min-w-0 flex-1 flex-col">
-      {(tabs.length > 0 || openFiles.length > 0) && (
-        <div role="tablist" aria-label="Open files and agents" className="flex flex-wrap border-b border-rule">
+      <div className="flex items-stretch border-b border-rule">
+        <div role="tablist" aria-label="Open files and agents" className="flex min-w-0 flex-1 flex-wrap">
           {openFiles.map((file) => {
             const selected = file.path === activeFilePath;
             const dirty = file.content !== file.savedContent;
@@ -89,8 +91,10 @@ export function AgentWorkspace() {
             );
           })}
         </div>
-      )}
-      {activeFile ? <FileEditor file={activeFile} /> : active ? <TabView tab={active} /> : <EmptyState />}
+        <RunToolbar />
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">{activeFile ? <FileEditor file={activeFile} /> : active ? <TabView tab={active} /> : <EmptyState />}</div>
+      <OutputPanel />
     </section>
   );
 }

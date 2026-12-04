@@ -37,5 +37,15 @@
       "needs": ["build"]
     }
   ],
+  "run": {
+    "file": [
+      { "extensions": [".go"], "run": ["go", "run", "{file}"], "format": "gcc" }
+    ],
+    "project": {
+      "build": [["go", "build", "./..."]],
+      "run": ["go", "run", "."],
+      "format": "gcc"
+    }
+  },
   "agent_commands": ["go", "gofmt"]
 }

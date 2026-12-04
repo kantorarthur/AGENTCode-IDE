@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { watchSystemTheme } from "./lib/theme";
 import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api";
 import { useStore } from "./store";
+import { useRunStore } from "./runStore";
 import { TopBar } from "./components/TopBar";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
@@ -63,12 +64,38 @@ function AppShell() {
       listen<AgentEvent>("agent-event", (event) => useStore.getState().handleAgentEvent(event.payload)),
       listen<VerifyPlanEvent>("verify-plan", (event) => useStore.getState().handleVerifyPlan(event.payload)),
       listen<VerifyProgressEvent>("verify-progress", (event) => useStore.getState().handleVerifyProgress(event.payload)),
+      ...["run-started", "run-output", "run-diagnostics", "run-targets", "run-exit"].map((name) =>
+        listen<Record<string, unknown>>(name, (event) => useRunStore.getState().handleEvent(name, event.payload)),
+      ),
     ];
+    // F5 runs, Ctrl+Shift+B builds, Shift+F5 stops: the usual IDE keys.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!useStore.getState().projectRoot) {
+        return;
+      }
+      const run = useRunStore.getState();
+      if (event.key === "F5" && event.shiftKey) {
+        event.preventDefault();
+        void run.stop();
+      } else if (event.key === "F5") {
+        event.preventDefault();
+        if (!run.running) {
+          void run.start(false);
+        }
+      } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        if (!run.running) {
+          void run.start(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
     const stopWatchingTheme = watchSystemTheme((theme) => useStore.getState().setSystemTheme(theme));
     return () => {
       for (const listener of listeners) {
         void listener.then((stop) => stop());
       }
+      window.removeEventListener("keydown", onKeyDown);
       stopWatchingTheme();
     };
   }, []);

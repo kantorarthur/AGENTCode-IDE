@@ -50,5 +50,15 @@
       "when_files": ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs"]
     }
   ],
+  "run": {
+    "file": [
+      { "extensions": [".js", ".mjs", ".cjs"], "run": ["node", "{file}"] },
+      { "extensions": [".ts", ".mts", ".cts"], "run": ["node", "--experimental-strip-types", "--no-warnings", "{file}"] }
+    ],
+    "project": {
+      "when_files": ["package.json"],
+      "run": ["npm", "start"]
+    }
+  },
   "agent_commands": ["npm", "npx", "node", "pnpm", "yarn", "tsc", "eslint", "vitest", "jest"]
 }

@@ -45,6 +45,48 @@ export interface DetectedLanguage {
   variant: string;
   version: string;
   monaco_language: string;
+  /** The project's Build and Run rule for this platform; null when the profile has none. */
+  run: { targets?: "cmake" } | null;
+}
+
+/** How to run a single file, from one profile's run.file rules. */
+export interface RunFileRule {
+  profile: string;
+  name: string;
+  extensions: string[];
+}
+
+export interface RunTarget {
+  name: string;
+  path: string;
+}
+
+export interface RunRequest {
+  projectRoot: string;
+  mode: "file" | "project";
+  file: string | null;
+  profile: string | null;
+  directory: string;
+  target: string | null;
+  buildOnly: boolean;
+}
+
+export interface RunDiagnostic {
+  file: string;
+  line: number;
+  column: number;
+  level: "error" | "warning" | "note";
+  message: string;
+}
+
+export type RunPhase = "exited" | "built" | "build-failed" | "stopped" | "error";
+
+export interface RunExit {
+  runId: number;
+  phase: RunPhase;
+  code: number | null;
+  durationMs: number;
+  message?: string;
 }
 
 export interface Detection {
@@ -54,6 +96,7 @@ export interface Detection {
   /** File extension (".rs") to editor language ("rust"), from every profile. */
   monaco: Record<string, string>;
   config: { present: boolean; error: string; commands: string[] };
+  run_files: RunFileRule[];
   profile_errors: string[];
 }
 
@@ -250,6 +293,11 @@ export const api = {
   detectProject: (projectRoot: string) => invoke<Detection>("detect_project", { projectRoot }),
   toolchainStatus: (projectRoot: string) => invoke<ToolStatus[]>("toolchain_status", { projectRoot }),
   profilesDirectory: () => invoke<string>("profiles_directory"),
+  runStart: (request: RunRequest) => invoke<number>("run_start", { request }),
+  runInput: (text: string) => invoke<boolean>("run_input", { text }),
+  runCloseInput: () => invoke<boolean>("run_close_input"),
+  runStop: () => invoke<boolean>("run_stop"),
+  runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
     invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),

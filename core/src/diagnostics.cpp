@@ -167,16 +167,63 @@ std::string_view textAfter(std::string_view line, std::string_view marker) noexc
 
 } // namespace
 
+// Maven's compiler plugin: "[ERROR] /C:/src/Main.java:[13,47] package x does not exist".
+bool tryParseMaven(std::string_view line, Diagnostic& diagnostic)
+{
+    if(line.starts_with("[ERROR] "))
+    {
+        diagnostic.level = DiagnosticLevel::Error;
+        line.remove_prefix(8);
+    }
+    else if(line.starts_with("[WARNING] "))
+    {
+        diagnostic.level = DiagnosticLevel::Warning;
+        line.remove_prefix(10);
+    }
+    else
+        return false;
+
+    const size_t open = line.find(":[");
+    const size_t close = line.find("] ", open == std::string_view::npos ? 0 : open);
+    if(open == std::string_view::npos || close == std::string_view::npos)
+        return false;
+    std::string_view path = line.substr(0, open);
+    // Maven writes Windows paths as URIs: "/C:/Users/...".
+    if(path.size() > 3 && path[0] == '/' && path[2] == ':')
+        path.remove_prefix(1);
+    if(!looksLikeSourcePath(path))
+        return false;
+
+    const std::string_view position = line.substr(open + 2, close - open - 2);
+    const size_t comma = position.find(',');
+    if(!parseNumber(position.substr(0, comma), diagnostic.line))
+        return false;
+    if(comma != std::string_view::npos)
+        parseNumber(position.substr(comma + 1), diagnostic.column);
+    diagnostic.file = std::string(path);
+    diagnostic.message = std::string(trim(line.substr(close + 2)));
+    return !diagnostic.message.empty();
+}
+
 BuildReport parseCompilerOutput(std::string_view log)
 {
     BuildReport report;
     forEachLine(log, [&report](std::string_view line)
     {
+        Diagnostic diagnostic;
+        if(line.starts_with('[') && tryParseMaven(line, diagnostic))
+        {
+            report.errors += diagnostic.level == DiagnosticLevel::Error;
+            report.warnings += diagnostic.level == DiagnosticLevel::Warning;
+            report.diagnostics.push_back(std::move(diagnostic));
+            return;
+        }
+        diagnostic = Diagnostic{};
+
         // Most build lines are progress output; one cheap search rejects them.
         if(line.find(": ") == std::string_view::npos) [[likely]]
             return;
 
-        Diagnostic diagnostic;
         if(!tryParseGcc(line, diagnostic) && !tryParseMsvc(line, diagnostic))
         {
             diagnostic = Diagnostic{};

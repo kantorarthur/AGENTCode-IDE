@@ -72,6 +72,73 @@ bool isFileName(std::string_view name) noexcept
     return !name.empty() && name.find('/') == std::string_view::npos && name.find('\\') == std::string_view::npos && name != "." && name != "..";
 }
 
+bool isCommandList(const json& value)
+{
+    return value.is_array() && std::ranges::all_of(value, [](const json& command) { return isStringArray(command, false); });
+}
+
+bool validateRunRule(const json& rule, bool fileRule, const std::string& where, std::string& error)
+{
+    const auto fail = [&](const std::string& message)
+    {
+        error = where + ": " + message;
+        return false;
+    };
+    if(!rule.is_object())
+        return fail("a run rule must be an object");
+
+    static const std::set<std::string, std::less<>> common{"build", "build_windows", "configure", "configure_windows", "run", "run_windows", "format", "env", "tools"};
+    for(const auto& [key, value] : rule.items())
+    {
+        const bool known = common.contains(key) || (fileRule && (key == "extensions" || key == "scaffold" || key == "project_markers"))
+            || (!fileRule && (key == "when_files" || key == "targets"));
+        if(!known)
+            return fail("unknown field '" + key + "'");
+    }
+    if(!rule.contains("run") || !isStringArray(rule["run"], false))
+        return fail("'run' must be a non-empty list of strings");
+    if(rule.contains("run_windows") && !isStringArray(rule["run_windows"], false))
+        return fail("'run_windows' must be a non-empty list of strings");
+    for(const char* key : {"build", "build_windows", "configure", "configure_windows"})
+    {
+        if(rule.contains(key) && !isCommandList(rule[key]))
+            return fail(std::string("'") + key + "' must be a list of commands");
+    }
+    if(rule.contains("format"))
+    {
+        const json& format = rule["format"];
+        const bool valid = format == "gcc" || format == "msvc" || format == "rustc" || format == "exit-code";
+        if(!valid)
+            return fail("'format' must be gcc, msvc, rustc or exit-code");
+    }
+    if(rule.contains("env") && (!rule["env"].is_object() || !std::ranges::all_of(rule["env"], [](const json& value) { return value.is_string(); })))
+        return fail("'env' must map names to strings");
+    if(rule.contains("tools") && !isStringArray(rule["tools"]))
+        return fail("'tools' must be a list of strings");
+    if(fileRule)
+    {
+        if(!rule.contains("extensions") || !isStringArray(rule["extensions"], false))
+            return fail("'extensions' must be a non-empty list");
+        for(const json& extension : rule["extensions"])
+        {
+            if(extension.get<std::string>().size() < 2 || extension.get<std::string>().front() != '.')
+                return fail("extensions must start with a dot, like \".cpp\"");
+        }
+        if(rule.contains("scaffold") && rule["scaffold"] != "cmake")
+            return fail("'scaffold' can only be cmake");
+        if(rule.contains("project_markers") && (!isStringArray(rule["project_markers"], false) || !std::ranges::all_of(rule["project_markers"], [](const json& name) { return isFileName(name.get<std::string>()); })))
+            return fail("'project_markers' must be a list of file names");
+    }
+    else
+    {
+        if(rule.contains("when_files") && (!isStringArray(rule["when_files"]) || !std::ranges::all_of(rule["when_files"], [](const json& name) { return isFileName(name.get<std::string>()); })))
+            return fail("'when_files' must be a list of file names");
+        if(rule.contains("targets") && rule["targets"] != "cmake")
+            return fail("'targets' can only be cmake");
+    }
+    return true;
+}
+
 bool validateStep(const json& step, std::string_view where, std::vector<std::string>& earlierIds, std::string& error)
 {
     const auto fail = [&](const std::string& message)
@@ -269,6 +336,7 @@ struct ProjectConfig
     std::vector<std::string> forcedProfiles;
     json stepOverrides = json::object();
     json extraSteps = json::array();
+    json runOverrides = json::object(); // profile id -> {"project": {...}}
 };
 
 std::optional<ProjectConfig> loadProjectConfig(const fs::path& configRoot, ProjectConfigInfo& info)
@@ -304,6 +372,35 @@ std::optional<ProjectConfig> loadProjectConfig(const fs::path& configRoot, Proje
             return std::nullopt;
         }
         parsed.stepOverrides = config["steps"];
+    }
+    if(config.contains("run"))
+    {
+        const json& run = config["run"];
+        if(!run.is_object() || !std::ranges::all_of(run, [](const json& perProfile) { return perProfile.is_object(); }))
+        {
+            info.error = ".agentic_ide/config.json: 'run' must map profile ids to run settings";
+            return std::nullopt;
+        }
+        parsed.runOverrides = run;
+        for(const auto& [profileId, perProfile] : run.items())
+        {
+            if(!perProfile.contains("project") || !perProfile["project"].is_object())
+                continue;
+            const json& project = perProfile["project"];
+            for(const char* key : {"configure", "configure_windows", "build", "build_windows"})
+            {
+                if(project.contains(key) && project[key].is_array())
+                {
+                    for(const json& command : project[key])
+                        info.commands.push_back(commandText(strings(command)));
+                }
+            }
+            for(const char* key : {"run", "run_windows"})
+            {
+                if(project.contains(key))
+                    info.commands.push_back(commandText(strings(project[key])));
+            }
+        }
     }
     if(config.contains("benchmark_target"))
     {
@@ -519,6 +616,13 @@ std::optional<Profile> parseProfileUnchecked(const json& value, std::string_view
         return error.empty() ? fail("'steps' is required") : std::nullopt;
     profile.steps = value["steps"];
 
+    if(value.contains("run"))
+    {
+        if(!validateRun(value["run"], source, error))
+            return std::nullopt;
+        profile.run = value["run"];
+    }
+
     for(const json& variant : value.value("variants", json::array()))
     {
         if(!variant.is_object() || !variant.contains("when") || !isStringArray(variant["when"], false) || !variant.contains("steps"))
@@ -660,6 +764,25 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
             if(std::optional<ResolvedStep> resolved = resolveStep(step, profile->id, profile->extensions, directory, relativeDirectory, platform))
                 language.steps.push_back(std::move(*resolved));
         }
+        // The Run button for the whole project: the profile's rule, changed by config.json if trusted.
+        json projectRun = profile->run.is_object() ? profile->run.value("project", json()) : json();
+        if(config && config->runOverrides.contains(profile->id) && config->runOverrides[profile->id].contains("project"))
+        {
+            json changed = projectRun.is_object() ? projectRun : json::object();
+            changed.update(config->runOverrides[profile->id]["project"]);
+            std::string error;
+            if(validateRunRule(changed, false, ".agentic_ide/config.json run." + profile->id + ".project", error))
+                projectRun = changed;
+            else
+                detection.config.error = error;
+        }
+        if(projectRun.is_object())
+        {
+            const std::vector<std::string> whenFiles = strings(projectRun.value("when_files", json::array()));
+            if(whenFiles.empty() || anyFileMatches(directory, whenFiles))
+                language.run = resolveRunRule(projectRun, platform);
+        }
+
         mergeInto(detection.agentCommands, agentCommands);
         detection.languages.push_back(std::move(language));
     }
@@ -691,6 +814,16 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
     }
     for(const Profile& profile : registry.profiles())
     {
+        if(profile.run.is_object() && profile.run.contains("file"))
+        {
+            for(const json& rule : profile.run["file"])
+            {
+                json resolved = resolveRunRule(rule, platform);
+                resolved["profile"] = profile.id;
+                resolved["name"] = profile.name;
+                detection.runFiles.push_back(std::move(resolved));
+            }
+        }
         for(const std::string& extension : profile.extensions)
         {
             if(!profile.monacoLanguage.empty())
@@ -698,6 +831,85 @@ Detection detectProject(const std::filesystem::path& root, const ProfileRegistry
         }
     }
     return detection;
+}
+
+bool validateRun(const nlohmann::json& run, std::string_view where, std::string& error)
+{
+    const std::string place = std::string(where) + " run";
+    if(!run.is_object())
+    {
+        error = place + ": 'run' must be an object";
+        return false;
+    }
+    for(const auto& [key, value] : run.items())
+    {
+        if(key != "file" && key != "project")
+        {
+            error = place + ": unknown field '" + key + "'";
+            return false;
+        }
+    }
+    if(run.contains("file"))
+    {
+        if(!run["file"].is_array())
+        {
+            error = place + ": 'file' must be a list of rules";
+            return false;
+        }
+        for(const json& rule : run["file"])
+        {
+            if(!validateRunRule(rule, true, place + ".file", error))
+                return false;
+        }
+    }
+    return !run.contains("project") || validateRunRule(run["project"], false, place + ".project", error);
+}
+
+nlohmann::json resolveRunRule(const nlohmann::json& rule, Platform platform)
+{
+    const bool windows = platform == Platform::Windows;
+    const auto pick = [&](const char* key) -> json
+    {
+        const std::string windowsKey = std::string(key) + "_windows";
+        if(windows && rule.contains(windowsKey))
+            return rule[windowsKey];
+        return rule.value(key, json::array());
+    };
+
+    json resolved = {
+        {"configure", pick("configure")},
+        {"build", pick("build")},
+        {"run", pick("run")},
+        {"format", rule.value("format", "gcc")},
+        {"env", rule.value("env", json::object())},
+    };
+    // Default tools: the first word of every command that is a plain program name.
+    std::vector<std::string> tools;
+    if(rule.contains("tools"))
+        tools = strings(rule["tools"]);
+    else
+    {
+        std::vector<std::vector<std::string>> commands;
+        for(const json& command : resolved["configure"])
+            commands.push_back(strings(command));
+        for(const json& command : resolved["build"])
+            commands.push_back(strings(command));
+        commands.push_back(strings(resolved["run"]));
+        for(const std::vector<std::string>& command : commands)
+        {
+            const std::string& program = command.front();
+            const bool plainName = program.find_first_of("{/\\") == std::string::npos;
+            if(plainName && std::ranges::find(tools, program) == tools.end())
+                tools.push_back(program);
+        }
+    }
+    resolved["tools"] = tools;
+    for(const char* key : {"extensions", "scaffold", "targets", "project_markers"})
+    {
+        if(rule.contains(key))
+            resolved[key] = rule[key];
+    }
+    return resolved;
 }
 
 nlohmann::json toJson(const ResolvedStep& step)
@@ -737,6 +949,7 @@ nlohmann::json toJson(const Detection& detection)
             {"version", language.versionLabel},
             {"monaco_language", language.monacoLanguage},
             {"steps", std::move(steps)},
+            {"run", language.run},
         });
     }
     json extraSteps = json::array();
@@ -749,6 +962,7 @@ nlohmann::json toJson(const Detection& detection)
         {"agent_commands", detection.agentCommands},
         {"scan", {{"extensions", detection.scanExtensions}, {"file_names", detection.scanFileNames}, {"ignore_dirs", detection.scanIgnoreDirs}}},
         {"monaco", detection.monacoByExtension},
+        {"run_files", detection.runFiles},
         {"config", {{"present", detection.config.present}, {"error", detection.config.error}, {"commands", detection.config.commands}}},
         {"profile_errors", detection.profileErrors},
     };

@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { languageForPath } from "../lib/monaco";
 import { editorTheme } from "../lib/theme";
 import { useStore, type OpenFile } from "../store";
+import { useRunStore } from "../runStore";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const EMPTY_MAP: Record<string, string> = {};
@@ -31,10 +32,56 @@ export function FileEditor({ file }: { file: OpenFile }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
+  const [mounted, setMounted] = useState(false);
+
   const onMount: OnMount = (editor, monaco) => {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void useStore.getState().saveFile(pathRef.current));
     editor.focus();
+    setMounted(true);
   };
+
+  // A click on a compile error in the Output panel puts the cursor on that line.
+  const reveal = useRunStore((state) => state.reveal);
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!mounted || !editor || !reveal || reveal.path !== file.path) {
+      return;
+    }
+    editor.revealLineInCenter(reveal.line);
+    editor.setPosition({ lineNumber: reveal.line, column: reveal.column });
+    editor.focus();
+    useRunStore.getState().revealed();
+  }, [mounted, reveal, file.path]);
+
+  // Compile errors and warnings of this file are underlined in the editor.
+  const diagnostics = useRunStore((state) => state.diagnostics);
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    const model = editor?.getModel();
+    if (!mounted || !monaco || !model) {
+      return;
+    }
+    const markers = diagnostics
+      .filter((diagnostic) => diagnostic.file === file.path && diagnostic.line > 0)
+      .map((diagnostic) => {
+        const line = Math.min(diagnostic.line, model.getLineCount());
+        const column = Math.max(1, diagnostic.column);
+        return {
+          severity: diagnostic.level === "error" ? monaco.MarkerSeverity.Error : diagnostic.level === "warning" ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Info,
+          message: diagnostic.message,
+          startLineNumber: line,
+          startColumn: column,
+          endLineNumber: line,
+          endColumn: Math.max(column + 1, model.getLineMaxColumn(line)),
+        };
+      });
+    monaco.editor.setModelMarkers(model, "run", markers);
+  }, [mounted, diagnostics, file.path]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

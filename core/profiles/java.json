@@ -16,6 +16,25 @@
     { "file": "build.gradle", "pattern": "sourceCompatibility\\s*=\\s*['\"]?(?:JavaVersion\\.VERSION_)?(?:1[._])?(\\d+)", "label": "Java {1}" }
   ],
   "steps": [],
+  "run": {
+    "file": [
+      {
+        "extensions": [".java"],
+        "project_markers": ["pom.xml"],
+        "build": [["mvn", "-q", "-B", "compile"]],
+        "run": ["mvn", "-q", "-B", "exec:java", "-Dexec.mainClass={main_class}"],
+        "tools": ["mvn"]
+      },
+      {
+        "extensions": [".java"],
+        "project_markers": ["build.gradle", "build.gradle.kts"],
+        "run": ["./gradlew", "run", "-q", "--console=plain"],
+        "run_windows": ["./gradlew.bat", "run", "-q", "--console=plain"],
+        "tools": []
+      },
+      { "extensions": [".java"], "run": ["java", "{file}"], "tools": ["java"] }
+    ]
+  },
   "variants": [
     {
       "when": ["pom.xml"],

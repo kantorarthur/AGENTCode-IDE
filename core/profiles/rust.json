@@ -43,5 +43,22 @@
       "optional": true
     }
   ],
+  "run": {
+    "file": [
+      {
+        "extensions": [".rs"],
+        "build": [["rustc", "--edition", "2021", "-g", "-o", "{build_dir}/{file_stem}", "{file}"]],
+        "run": ["{build_dir}/{file_stem}"],
+        "format": "rustc",
+        "env": { "CARGO_TERM_COLOR": "never" }
+      }
+    ],
+    "project": {
+      "build": [["cargo", "build", "--target-dir", "{build_dir}"]],
+      "run": ["cargo", "run", "--quiet", "--target-dir", "{build_dir}"],
+      "format": "rustc",
+      "env": { "CARGO_TERM_COLOR": "never" }
+    }
+  },
   "agent_commands": ["cargo", "rustc", "rustfmt"]
 }

@@ -80,6 +80,10 @@
         "$ref": "#/$defs/step"
       }
     },
+    "run": {
+      "description": "The Build and Run buttons: commands for the open file and for the whole project. Placeholders: {root}, {build_dir}, {file}, {file_stem}, {file_dir}, {scaffold_dir}, {target}, {executable}, {main_class}. See docs/profiles.md.",
+      "$ref": "#/$defs/run"
+    },
     "agent_commands": {
       "description": "Programs agents may run without asking (for example pytest, cargo). Only the program name; arguments are free.",
       "type": "array",
@@ -303,6 +307,191 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9._+-]{1,64}$"
           }
+        }
+      }
+    },
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "commandList": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "runFileRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extensions",
+        "run"
+      ],
+      "properties": {
+        "extensions": {
+          "description": "Files this rule runs, with the dot: ['.cpp', '.cc'].",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[A-Za-z0-9+_-]+$"
+          }
+        },
+        "project_markers": {
+          "description": "Use this rule only for files inside a project that has one of these files (pom.xml), looked for in the file's folder and its parents up to the opened folder. {root} is then that project's folder, so the build tool sees the project's dependencies.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fileName"
+          }
+        },
+        "scaffold": {
+          "description": "cmake: the IDE writes a small CMake project for the single file in {scaffold_dir}, so the file builds with whatever compiler CMake finds (MSVC, GCC, Clang).",
+          "enum": [
+            "cmake"
+          ]
+        },
+        "build": {
+          "description": "Commands run in order before 'run'. Their output is parsed with 'format' so compile errors link to the line. If one fails, the program does not start.",
+          "$ref": "#/$defs/commandList"
+        },
+        "build_windows": {
+          "description": "Replaces 'build' on Windows.",
+          "$ref": "#/$defs/commandList"
+        },
+        "configure": {
+          "description": "Commands run only the first time, before 'build', such as CMake's configure step. Run again after the build folder is deleted.",
+          "$ref": "#/$defs/commandList"
+        },
+        "configure_windows": {
+          "description": "Replaces 'configure' on Windows.",
+          "$ref": "#/$defs/commandList"
+        },
+        "run": {
+          "description": "The program to start, with its arguments. It runs in {root} and its input and output are connected to the Output panel.",
+          "$ref": "#/$defs/command"
+        },
+        "run_windows": {
+          "description": "Replaces 'run' on Windows.",
+          "$ref": "#/$defs/command"
+        },
+        "format": {
+          "description": "How to read the build output: gcc (also reads MSVC), msvc, rustc or exit-code.",
+          "enum": [
+            "gcc",
+            "msvc",
+            "rustc",
+            "exit-code"
+          ]
+        },
+        "env": {
+          "description": "Extra environment variables for every command of the rule.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "description": "Programs that must be installed. Default: the first word of every command that is a plain name.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "runProjectRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run"
+      ],
+      "properties": {
+        "when_files": {
+          "description": "Use this rule only if one of these files exists in the project folder.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileName"
+          }
+        },
+        "targets": {
+          "description": "cmake: after configuring, the IDE reads the executable targets from the CMake File API and lets the user pick one; {target} and {executable} name it.",
+          "enum": [
+            "cmake"
+          ]
+        },
+        "build": {
+          "description": "Commands run in order before 'run'. Their output is parsed with 'format' so compile errors link to the line. If one fails, the program does not start.",
+          "$ref": "#/$defs/commandList"
+        },
+        "build_windows": {
+          "description": "Replaces 'build' on Windows.",
+          "$ref": "#/$defs/commandList"
+        },
+        "configure": {
+          "description": "Commands run only the first time, before 'build', such as CMake's configure step. Run again after the build folder is deleted.",
+          "$ref": "#/$defs/commandList"
+        },
+        "configure_windows": {
+          "description": "Replaces 'configure' on Windows.",
+          "$ref": "#/$defs/commandList"
+        },
+        "run": {
+          "description": "The program to start, with its arguments. It runs in {root} and its input and output are connected to the Output panel.",
+          "$ref": "#/$defs/command"
+        },
+        "run_windows": {
+          "description": "Replaces 'run' on Windows.",
+          "$ref": "#/$defs/command"
+        },
+        "format": {
+          "description": "How to read the build output: gcc (also reads MSVC), msvc, rustc or exit-code.",
+          "enum": [
+            "gcc",
+            "msvc",
+            "rustc",
+            "exit-code"
+          ]
+        },
+        "env": {
+          "description": "Extra environment variables for every command of the rule.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "description": "Programs that must be installed. Default: the first word of every command that is a plain name.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "How to build and run the file open in the editor. The first rule whose extensions match is used.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/runFileRule"
+          }
+        },
+        "project": {
+          "description": "How to build and run the project in the folder where the language was detected.",
+          "$ref": "#/$defs/runProjectRule"
         }
       }
     }

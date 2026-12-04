@@ -277,6 +277,73 @@ TEST_F(ProfileTest, ConfigIsReadFromConfigRootOnly)
     EXPECT_TRUE(detection.extraSteps.empty());
 }
 
+TEST(Profiles, RejectsBrokenRunRules)
+{
+    const auto rejects = [](const json& run, std::string_view expected)
+    {
+        json profile = minimalProfile();
+        profile["run"] = run;
+        std::string error;
+        EXPECT_FALSE(parseProfile(profile, "bad.json", error).has_value());
+        EXPECT_NE(error.find(expected), std::string::npos) << error;
+    };
+    rejects(json::parse(R"({"file": [{"run": ["zig", "run", "{file}"]}]})"), "'extensions'");
+    rejects(json::parse(R"({"file": [{"extensions": ["zig"], "run": ["zig"]}]})"), "start with a dot");
+    rejects(json::parse(R"({"project": {"run": []}})"), "'run' must be");
+    rejects(json::parse(R"({"project": {"run": ["x"], "format": "junit"}})"), "'format'");
+    rejects(json::parse(R"({"project": {"run": ["x"], "scaffold": "cmake"}})"), "unknown field 'scaffold'");
+    rejects(json::parse(R"({"debug": {}})"), "unknown field 'debug'");
+}
+
+TEST_F(ProfileTest, CppRunsFilesThroughCmakeAndProjectsByTarget)
+{
+    write("CMakeLists.txt", "project(x)\n");
+    const Detection detection = detect();
+    const json& project = detection.languages.front().run;
+    ASSERT_TRUE(project.is_object());
+    EXPECT_EQ(project["targets"], "cmake");
+    EXPECT_EQ(project["run"][0], "{executable}");
+    EXPECT_EQ(project["tools"], json::array({"cmake"}));
+
+    const auto cppFile = std::ranges::find_if(detection.runFiles, [](const json& rule) { return rule["profile"] == "cpp"; });
+    ASSERT_NE(cppFile, detection.runFiles.end());
+    EXPECT_EQ((*cppFile)["scaffold"], "cmake");
+    EXPECT_NE(std::ranges::find((*cppFile)["extensions"], ".cpp"), (*cppFile)["extensions"].end());
+}
+
+TEST_F(ProfileTest, RunRulesUseWindowsCommandsAndDefaultTools)
+{
+    write("main.py", "print(1)\n");
+    write("pyproject.toml", "[project]\n");
+    const Detection windows = detect(Platform::Windows);
+    EXPECT_EQ(windows.languages.front().run["run"][0], "python");
+    const Detection linux = detect(Platform::Linux);
+    EXPECT_EQ(linux.languages.front().run["run"][0], "python3");
+    EXPECT_EQ(linux.languages.front().run["tools"], json::array({"python3"}));
+    EXPECT_EQ(linux.languages.front().run["env"]["PYTHONUNBUFFERED"], "1");
+
+    // Every profile's file rules are offered, whatever the project's language.
+    const auto goFile = std::ranges::find_if(linux.runFiles, [](const json& rule) { return rule["profile"] == "go"; });
+    EXPECT_NE(goFile, linux.runFiles.end());
+}
+
+TEST_F(ProfileTest, ProjectRunNeedsItsWhenFiles)
+{
+    write("pyproject.toml", "[project]\n");
+    EXPECT_TRUE(detect().languages.front().run.is_null());
+}
+
+TEST_F(ProfileTest, ConfigChangesTheProjectRunCommand)
+{
+    write("go.mod", "module x\n");
+    write(".agentic_ide/config.json", R"({"run": {"go": {"project": {"run": ["go", "run", "./cmd/server"]}}}})");
+    const Detection detection = detect();
+    EXPECT_TRUE(detection.config.error.empty()) << detection.config.error;
+    EXPECT_EQ(detection.languages.front().run["run"][2], "./cmd/server");
+    EXPECT_EQ(detection.languages.front().run["build"][0][0], "go"); // kept from the profile
+    EXPECT_NE(std::ranges::find(detection.config.commands, "go run ./cmd/server"), detection.config.commands.end());
+}
+
 TEST_F(ProfileTest, JsonHasEverythingTheAppUses)
 {
     write("pyproject.toml", "[project]\nrequires-python = \">=3.11\"\n");
@@ -287,6 +354,8 @@ TEST_F(ProfileTest, JsonHasEverythingTheAppUses)
     EXPECT_TRUE(result["languages"][0]["steps"][0].contains("timeout_seconds"));
     EXPECT_TRUE(result["scan"].contains("extensions"));
     EXPECT_TRUE(result["config"].contains("commands"));
+    EXPECT_TRUE(result["languages"][0].contains("run"));
+    EXPECT_FALSE(result["run_files"].empty());
 }
 
 } // namespace

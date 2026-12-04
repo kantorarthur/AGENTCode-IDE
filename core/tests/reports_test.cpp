@@ -52,6 +52,27 @@ TEST(CompilerOutput, ParsesGoAndGoVet)
     EXPECT_EQ(vet.errors, 1u);
 }
 
+TEST(CompilerOutput, ParsesMavenAndJavac)
+{
+    const BuildReport maven = parseCompilerOutput(
+        "[INFO] Compiling 3 source files with javac [debug target 17] to target\\classes\n"
+        "[ERROR] /C:/Users/Kanto/shop/src/main/java/Main.java:[13,47] package com.formdev.flatlaf.intellijthemes does not exist\n"
+        "[WARNING] /home/a/shop/src/main/java/Cart.java:[5,9] unchecked conversion\n"
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile)\n");
+    EXPECT_EQ(maven.errors, 1u);
+    EXPECT_EQ(maven.warnings, 1u);
+    ASSERT_EQ(maven.diagnostics.size(), 2u);
+    EXPECT_EQ(maven.diagnostics[0].file, "C:/Users/Kanto/shop/src/main/java/Main.java");
+    EXPECT_EQ(maven.diagnostics[0].line, 13u);
+    EXPECT_EQ(maven.diagnostics[0].column, 47u);
+    EXPECT_EQ(maven.diagnostics[0].message, "package com.formdev.flatlaf.intellijthemes does not exist");
+
+    const BuildReport javac = parseCompilerOutput("C:\\Users\\Kanto\\shop\\Main.java:13: error: package com.formdev does not exist\n");
+    EXPECT_EQ(javac.errors, 1u);
+    ASSERT_EQ(javac.diagnostics.size(), 1u);
+    EXPECT_EQ(javac.diagnostics[0].line, 13u);
+}
+
 TEST(CompilerOutput, IgnoresTextThatOnlyLooksLikeALocation)
 {
     const BuildReport report = parseCompilerOutput("Started at 12:30:15: building\nok  \texample.com/app\t0.01s\n");
