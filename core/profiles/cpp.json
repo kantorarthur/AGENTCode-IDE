@@ -1,0 +1,194 @@
+{
+  "schema_version": 1,
+  "id": "cpp",
+  "name": "C/C++",
+  "markers": [
+    "CMakeLists.txt"
+  ],
+  "extensions": [
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".c++",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".ipp",
+    ".inl",
+    ".tpp",
+    ".ixx",
+    ".cppm",
+    ".cmake"
+  ],
+  "file_names": [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    ".clang-format",
+    ".clang-tidy"
+  ],
+  "ignore_dirs": [
+    "build",
+    "out",
+    ".cache",
+    "cmake-build-debug",
+    "cmake-build-release",
+    "cmake-build-relwithdebinfo"
+  ],
+  "monaco_language": "cpp",
+  "version": [
+    {
+      "file": "CMakeLists.txt",
+      "pattern": "CMAKE_CXX_STANDARD\\s+(\\d+)",
+      "label": "C++{1}"
+    },
+    {
+      "file": "CMakeLists.txt",
+      "pattern": "cxx_std_(\\d+)",
+      "label": "C++{1}"
+    },
+    {
+      "file": "CMakeLists.txt",
+      "pattern": "CMAKE_C_STANDARD\\s+(\\d+)",
+      "label": "C{1}"
+    }
+  ],
+  "steps": [
+    {
+      "id": "build",
+      "name": "Build",
+      "caption": "CMake, warnings on",
+      "pre": [
+        [
+          "cmake",
+          "-S",
+          "{root}",
+          "-B",
+          "{build_dir}/release",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+          "-DCMAKE_CXX_FLAGS=-Wall -Wextra",
+          "-DCMAKE_C_FLAGS=-Wall -Wextra"
+        ]
+      ],
+      "pre_windows": [
+        [
+          "cmake",
+          "-S",
+          "{root}",
+          "-B",
+          "{build_dir}/release",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+          "-DCMAKE_CXX_FLAGS=/W4 /EHsc",
+          "-DCMAKE_C_FLAGS=/W4"
+        ]
+      ],
+      "run": [
+        "cmake",
+        "--build",
+        "{build_dir}/release",
+        "--parallel",
+        "--config",
+        "Release"
+      ],
+      "format": "gcc",
+      "tools": [
+        "cmake"
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "test",
+      "name": "Tests",
+      "caption": "ctest",
+      "run": [
+        "ctest",
+        "--test-dir",
+        "{build_dir}/release",
+        "-C",
+        "Release",
+        "--output-on-failure",
+        "--output-junit",
+        "{report}"
+      ],
+      "format": "junit",
+      "report": "file",
+      "needs": [
+        "build"
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "sanitizers",
+      "name": "Sanitizers",
+      "caption": "ASan + UBSan",
+      "pre": [
+        [
+          "cmake",
+          "-S",
+          "{root}",
+          "-B",
+          "{build_dir}/sanitize",
+          "-DCMAKE_BUILD_TYPE=Debug",
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer"
+        ],
+        [
+          "cmake",
+          "--build",
+          "{build_dir}/sanitize",
+          "--parallel"
+        ]
+      ],
+      "run": [
+        "ctest",
+        "--test-dir",
+        "{build_dir}/sanitize",
+        "--output-on-failure"
+      ],
+      "format": "sanitizers",
+      "needs": [
+        "test"
+      ],
+      "platforms": [
+        "linux",
+        "macos"
+      ],
+      "timeout_seconds": 3600
+    },
+    {
+      "id": "lint",
+      "name": "clang-tidy",
+      "caption": "changed files",
+      "run": [
+        "clang-tidy",
+        "-p",
+        "{build_dir}/release",
+        "--quiet",
+        "{files}"
+      ],
+      "format": "gcc",
+      "needs": [
+        "build"
+      ],
+      "optional": true,
+      "files_extensions": [
+        ".c",
+        ".cc",
+        ".cpp",
+        ".cxx",
+        ".c++"
+      ]
+    }
+  ],
+  "agent_commands": [
+    "cmake",
+    "ctest",
+    "make",
+    "ninja",
+    "clang-format",
+    "clang-tidy"
+  ]
+}

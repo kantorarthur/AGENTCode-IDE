@@ -1,0 +1,268 @@
+// Typed wrappers around the Tauri commands and the C++ core protocol.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export interface ProjectFile {
+  path: string;
+  bytes: number;
+  tokens: number;
+  /** A source file of a detected language: read and counted in the token estimate. */
+  counted: boolean;
+}
+
+export interface Toolchain {
+  project_name: string;
+  cxx_standard: string;
+  uses_cmake: boolean;
+  has_compile_commands: boolean;
+  has_clang_format: boolean;
+  has_claude_md: boolean;
+}
+
+export interface ScannedLanguage {
+  id: string;
+  name: string;
+  directory: string;
+  version: string;
+}
+
+export interface ProjectScan {
+  files: ProjectFile[];
+  total_bytes: number;
+  total_lines: number;
+  estimated_tokens: number;
+  skipped_files: number;
+  languages: ScannedLanguage[];
+  extensions: string[];
+  toolchain: Toolchain;
+}
+
+/** A language the core recognised, from its profile (core/profiles/*.json). */
+export interface DetectedLanguage {
+  id: string;
+  name: string;
+  directory: string;
+  variant: string;
+  version: string;
+  monaco_language: string;
+}
+
+export interface Detection {
+  languages: DetectedLanguage[];
+  agent_commands: string[];
+  scan: { extensions: string[]; file_names: string[]; ignore_dirs: string[] };
+  /** File extension (".rs") to editor language ("rust"), from every profile. */
+  monaco: Record<string, string>;
+  config: { present: boolean; error: string; commands: string[] };
+  profile_errors: string[];
+}
+
+export interface LintIssue {
+  rule: string;
+  severity: "warning" | "info";
+  message: string;
+  suggestion: string;
+}
+
+export interface LintResult {
+  task_kind: string;
+  issues: LintIssue[];
+}
+
+export interface Forecast {
+  model: string;
+  task_kind: string;
+  prompt_tokens: number;
+  input_tokens_low: number;
+  input_tokens_high: number;
+  output_tokens_low: number;
+  output_tokens_high: number;
+  cost_low: number;
+  cost_high: number;
+  sample_count: number;
+  from_history: boolean;
+}
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  summary: string;
+}
+
+export interface SkillApplyResult {
+  written: string[];
+  removed: string[];
+  kept_modified: string[];
+  claude_md_changed: boolean;
+}
+
+export interface CoreInfo {
+  version: string;
+  scan_backend: string;
+  hardware_threads: number;
+}
+
+export interface TokenCount {
+  tokens: number;
+  exact: boolean;
+}
+
+export type StepStatus = "pass" | "warn" | "fail" | "skipped" | "missing";
+
+export interface StepResult {
+  /** "profile:directory:step", unique within one verification. */
+  key: string;
+  /** Language and folder, like "Rust · backend". */
+  group: string;
+  name: string;
+  status: StepStatus;
+  summary: string;
+  detail: unknown;
+}
+
+export interface PlanEntry {
+  key: string;
+  group: string;
+  name: string;
+  caption: string;
+  optional: boolean;
+}
+
+export interface TrustRequest {
+  hash: string;
+  commands: string[];
+}
+
+export interface VerifyOutcome {
+  needsTrust: TrustRequest | null;
+  steps: StepResult[];
+  warnings: string[];
+}
+
+export interface VerifyPlanEvent {
+  tabId: string;
+  steps: PlanEntry[];
+}
+
+export interface VerifyProgressEvent {
+  tabId: string;
+  step: StepResult;
+}
+
+export interface ToolStatus {
+  tool: string;
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  hint: string;
+  neededBy: string[];
+  optional: boolean;
+}
+
+export interface ChangedFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  original: string;
+  modified: string;
+  too_large: boolean;
+}
+
+export interface ApplyResult {
+  applied: string[];
+  conflicts: string[];
+}
+
+export interface AgentEvent {
+  tabId: string;
+  kind: "message" | "activity" | "result" | "stderr" | "exited" | "stopped" | "error";
+  payload: unknown;
+}
+
+/** Provider-neutral end of a run ("result" events). Claude runs report it inside "message" instead. */
+export interface RunResult {
+  success: boolean;
+  text: string;
+  inputTokens: number;
+  outputTokens: number;
+  turns: number;
+  costUsd: number;
+}
+
+export interface OpenedFile {
+  path: string;
+  content: string;
+  modifiedMs: number;
+  /** Binary, not UTF-8 or cut at 5 MB: shown, but saving would damage the file. */
+  readOnly: boolean;
+  note: string | null;
+}
+
+export interface ChatGPTStatus {
+  connected: boolean;
+  email: string | null;
+  planUsage: boolean;
+}
+
+export interface ChatGPTModel {
+  slug: string;
+  displayName: string;
+}
+
+export interface StartAgentArgs {
+  tabId: string;
+  provider: string;
+  model: string;
+  prompt: string;
+  projectRoot: string;
+  planOnly: boolean;
+  promptTokens: number;
+  cliPath: string | null;
+  codexPath: string | null;
+}
+
+function core<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return invoke<T>("core_call", { method, params });
+}
+
+export const api = {
+  coreInfo: () => core<CoreInfo>("core.info"),
+  scanProject: (root: string, profilesDir: string) => core<ProjectScan>("project.scan", { root, profiles_dir: profilesDir }),
+  lintPrompt: (prompt: string, languages: string[], extensions: string[], knownFiles: string[]) =>
+    core<LintResult>("prompt.lint", { prompt, languages, extensions, known_files: knownFiles }),
+  forecast: (root: string, model: string, prompt: string, promptTokens: number) =>
+    core<Forecast>("forecast.run", { root, model, prompt, prompt_tokens: promptTokens }),
+  skillsCatalog: () => core<{ skills: SkillInfo[] }>("skills.catalog"),
+  skillsInstalled: (root: string) => core<{ installed: string[] }>("skills.installed", { root }),
+  applySkills: (root: string, enabled: string[], cxxStandard: string) =>
+    core<SkillApplyResult>("skills.apply", { root, enabled, cxx_standard: cxxStandard }),
+
+  apiKeyStatus: (provider: string) => invoke<boolean>("api_key_status", { provider }),
+  setApiKey: (provider: string, key: string) => invoke<void>("set_api_key", { provider, key }),
+  deleteApiKey: (provider: string) => invoke<void>("delete_api_key", { provider }),
+  countPromptTokens: (projectRoot: string, model: string, prompt: string) =>
+    invoke<TokenCount>("count_prompt_tokens", { projectRoot, model, prompt }),
+  startAgent: (args: StartAgentArgs) => invoke<{ worktree: string | null }>("start_agent", { args }),
+  stopAgent: (tabId: string) => invoke<boolean>("stop_agent", { tabId }),
+  runVerification: (projectRoot: string, tabId: string, ignoreProjectConfig: boolean) =>
+    invoke<VerifyOutcome>("run_verification", { projectRoot, tabId, ignoreProjectConfig }),
+  cancelVerification: (tabId: string) => invoke<boolean>("cancel_verification", { tabId }),
+  trustProjectConfig: (projectRoot: string, hash: string) => invoke<void>("trust_project_config", { projectRoot, hash }),
+  detectProject: (projectRoot: string) => invoke<Detection>("detect_project", { projectRoot }),
+  toolchainStatus: (projectRoot: string) => invoke<ToolStatus[]>("toolchain_status", { projectRoot }),
+  profilesDirectory: () => invoke<string>("profiles_directory"),
+  changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
+  acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
+    invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),
+  discardAgent: (projectRoot: string, tabId: string) => invoke<void>("discard_agent", { projectRoot, tabId }),
+  readFile: (projectRoot: string, path: string) => invoke<OpenedFile>("read_project_file", { projectRoot, path }),
+  writeFile: (projectRoot: string, path: string, content: string, expectedModifiedMs: number | null) =>
+    invoke<number>("write_project_file", { projectRoot, path, content, expectedModifiedMs }),
+  chatgptStatus: () => invoke<ChatGPTStatus>("chatgpt_status"),
+  chatgptSignIn: () => invoke<ChatGPTStatus>("chatgpt_sign_in"),
+  chatgptSignOut: () => invoke<void>("chatgpt_sign_out"),
+  chatgptModels: () => invoke<ChatGPTModel[]>("chatgpt_models"),
+};
+
+export function errorText(error: unknown): string {
+  return typeof error === "string" ? error : error instanceof Error ? error.message : JSON.stringify(error);
+}

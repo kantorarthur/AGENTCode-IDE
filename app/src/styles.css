@@ -1,0 +1,121 @@
+@import "tailwindcss";
+@import "@fontsource-variable/martian-mono/standard.css";
+@import "@fontsource-variable/jetbrains-mono/index.css";
+
+/* Technical-drawing look: warm paper, black ink, one signal red, thin rules, monospace everywhere. */
+@theme {
+  --color-paper: #e7e5e0;
+  --color-raised: #eeece8;
+  --color-sunk: #dedbd5;
+  --color-rule: #bdb9b1;
+  --color-rule-strong: #8e8a82;
+  --color-ink: #141414;
+  --color-soft: #3b3935;
+  --color-muted: #625e57;
+  --color-faint: #9a958c;
+  --color-signal: #c8221a;
+  --color-signal-line: #e0301f;
+  --color-added: #2f6b45;
+
+  --color-strut-top: #3a3a3a;
+  --color-strut-bottom: #0d0d0d;
+  --color-strut-sheen: #5a5a5a;
+  --color-node: #f4f2ee;
+
+  --font-sans: "JetBrains Mono Variable", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --font-display: "Martian Mono Variable", "JetBrains Mono Variable", monospace;
+}
+
+/* Dark mode: the same drawing on graphite instead of paper. "Ink" becomes the light colour,
+   so every component swaps without its own dark styles. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: #141413;
+  --color-raised: #1c1c1a;
+  --color-sunk: #0e0e0d;
+  --color-rule: #34332f;
+  --color-rule-strong: #5c5a54;
+  --color-ink: #ebe8e1;
+  --color-soft: #c6c2b9;
+  --color-muted: #9d988e;
+  --color-faint: #6e6a63;
+  --color-signal: #ff5a4c;
+  --color-signal-line: #ff4334;
+  --color-added: #6cc492;
+  --color-strut-top: #e4e0d8;
+  --color-strut-bottom: #8c8880;
+  --color-strut-sheen: #ffffff;
+  --color-node: #141413;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  background-color: var(--color-paper);
+}
+
+/* Faint paper grain. */
+body {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+::selection {
+  background: var(--color-signal);
+  color: var(--color-paper);
+}
+
+@layer components {
+  /* Condensed display type for titles, labels and readouts. */
+  .display {
+    font-family: var(--font-display);
+    font-stretch: 75%;
+    text-transform: uppercase;
+  }
+
+  .label {
+    font-family: var(--font-display);
+    font-stretch: 75%;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--color-soft);
+  }
+
+  .readout {
+    font-family: var(--font-display);
+    font-stretch: 75%;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-signal);
+  }
+
+  /* Cut corners top-right and bottom-left, like the reference's primary buttons. */
+  .chamfer {
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  }
+
+  .panel {
+    border: 1px solid var(--color-rule);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--color-raised) 70%, transparent);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-rule);
+  border-radius: 4px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 2px;
+}

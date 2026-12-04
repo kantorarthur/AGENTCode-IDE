@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "python",
+  "name": "Python",
+  "markers": [
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "Pipfile"
+  ],
+  "extensions": [
+    ".py",
+    ".pyi"
+  ],
+  "file_names": [
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "Pipfile",
+    ".python-version"
+  ],
+  "ignore_dirs": [
+    ".venv",
+    "venv",
+    "env",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    "build",
+    "dist"
+  ],
+  "monaco_language": "python",
+  "version": [
+    {
+      "file": ".python-version",
+      "pattern": "^\\s*(\\d+\\.\\d+)",
+      "label": "Python {1}"
+    },
+    {
+      "file": "pyproject.toml",
+      "pattern": "requires-python\\s*=\\s*\"[^0-9]*(\\d+\\.\\d+)",
+      "label": "Python {1}"
+    }
+  ],
+  "steps": [
+    {
+      "id": "test",
+      "name": "Tests",
+      "caption": "pytest",
+      "run": [
+        "pytest",
+        "-q",
+        "--junitxml={report}"
+      ],
+      "format": "junit",
+      "report": "file",
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "lint",
+      "name": "Lint",
+      "caption": "ruff",
+      "run": [
+        "ruff",
+        "check",
+        "--output-format",
+        "sarif",
+        "{files}"
+      ],
+      "format": "sarif",
+      "optional": true
+    },
+    {
+      "id": "types",
+      "name": "Types",
+      "caption": "mypy",
+      "run": [
+        "mypy",
+        "--no-color-output",
+        "--no-error-summary",
+        "{files}"
+      ],
+      "format": "gcc",
+      "optional": true
+    }
+  ],
+  "agent_commands": [
+    "python",
+    "python3",
+    "pytest",
+    "ruff",
+    "mypy",
+    "pip",
+    "uv"
+  ]
+}

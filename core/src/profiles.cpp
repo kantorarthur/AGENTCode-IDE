@@ -1,0 +1,767 @@
+#include "agentcore/profiles.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <regex>
+#include <set>
+#include <span>
+#include <sstream>
+#include <system_error>
+
+namespace agentcore
+{
+
+// Generated at configure time from core/profiles/*.json (see CMakeLists.txt).
+struct BuiltinProfileFile
+{
+    std::string_view name;
+    std::string_view json;
+};
+std::span<const BuiltinProfileFile> builtinProfileFiles() noexcept;
+
+namespace
+{
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+constexpr uint64_t maxVersionFileBytes = uint64_t{1} << 20;
+
+// Folders never searched for markers, whatever the profiles say.
+constexpr std::array<std::string_view, 6> alwaysSkippedDirectories{".git", ".agentic_ide", "node_modules", "target", "build", ".venv"};
+
+constexpr bool isIdentifier(std::string_view text) noexcept
+{
+    if(text.empty() || text.size() > 32 || text.front() < 'a' || text.front() > 'z')
+        return false;
+    for(const char character : text)
+    {
+        const bool allowed = (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '-';
+        if(!allowed)
+            return false;
+    }
+    return true;
+}
+
+static_assert(isIdentifier("cpp"));
+static_assert(!isIdentifier("C++"));
+
+bool isStringArray(const json& value, bool allowEmpty = true)
+{
+    return value.is_array() && (allowEmpty || !value.empty())
+        && std::ranges::all_of(value, [](const json& item) { return item.is_string() && !item.get_ref<const std::string&>().empty(); });
+}
+
+std::vector<std::string> strings(const json& value)
+{
+    std::vector<std::string> result;
+    if(!value.is_array())
+        return result;
+    for(const json& item : value)
+    {
+        if(item.is_string())
+            result.push_back(item.get<std::string>());
+    }
+    return result;
+}
+
+// A file name or "*.ext"; never a path, so profiles cannot point outside the project.
+bool isFileName(std::string_view name) noexcept
+{
+    return !name.empty() && name.find('/') == std::string_view::npos && name.find('\\') == std::string_view::npos && name != "." && name != "..";
+}
+
+bool validateStep(const json& step, std::string_view where, std::vector<std::string>& earlierIds, std::string& error)
+{
+    const auto fail = [&](const std::string& message)
+    {
+        error = std::string(where) + ": " + message;
+        return false;
+    };
+
+    if(!step.is_object())
+        return fail("every step must be an object");
+    if(!step.contains("id") || !step["id"].is_string() || !isIdentifier(step["id"].get<std::string>()))
+        return fail("step 'id' must be lower case letters, digits and '-'");
+    const std::string id = step["id"].get<std::string>();
+    if(std::ranges::find(earlierIds, id) != earlierIds.end())
+        return fail("step id '" + id + "' is used twice");
+    if(!step.contains("name") || !step["name"].is_string() || step["name"].get<std::string>().empty())
+        return fail("step '" + id + "' needs a 'name'");
+    if(!step.contains("run") || !isStringArray(step["run"], false))
+        return fail("step '" + id + "': 'run' must be a non-empty list of strings");
+    if(step.contains("run_windows") && !isStringArray(step["run_windows"], false))
+        return fail("step '" + id + "': 'run_windows' must be a non-empty list of strings");
+    for(const char* key : {"pre", "pre_windows"})
+    {
+        if(!step.contains(key))
+            continue;
+        if(!step[key].is_array() || !std::ranges::all_of(step[key], [](const json& command) { return isStringArray(command, false); }))
+            return fail("step '" + id + "': '" + key + "' must be a list of commands");
+    }
+    if(!step.contains("format") || !step["format"].is_string() || !isStepFormat(step["format"].get<std::string>()))
+        return fail("step '" + id + "': unknown 'format'");
+
+    if(step.contains("caption") && !step["caption"].is_string())
+        return fail("step '" + id + "': 'caption' must be a string");
+    if(step.contains("optional") && !step["optional"].is_boolean())
+        return fail("step '" + id + "': 'optional' must be true or false");
+    if(step.contains("report") && !step["report"].is_string())
+        return fail("step '" + id + "': 'report' must be stdout or file");
+    const std::string report = step.value("report", "stdout");
+    if(report != "stdout" && report != "file")
+        return fail("step '" + id + "': 'report' must be stdout or file");
+    if(report == "file")
+    {
+        const bool mentionsReport = std::ranges::any_of(step["run"], [](const json& argument) { return argument.get<std::string>().find("{report}") != std::string::npos; });
+        if(!mentionsReport)
+            return fail("step '" + id + "': report is 'file' but 'run' never uses {report}");
+    }
+    for(const char* key : {"needs", "tools", "files_extensions", "when_files", "platforms"})
+    {
+        if(step.contains(key) && !isStringArray(step[key]))
+            return fail("step '" + id + "': '" + key + "' must be a list of strings");
+    }
+    for(const std::string& needed : strings(step.value("needs", json::array())))
+    {
+        if(std::ranges::find(earlierIds, needed) == earlierIds.end())
+            return fail("step '" + id + "' needs '" + needed + "', which is not an earlier step");
+    }
+    if(step.contains("timeout_seconds"))
+    {
+        const json& timeout = step["timeout_seconds"];
+        if(!timeout.is_number_integer() || timeout.get<int64_t>() < 5 || timeout.get<int64_t>() > 7200)
+            return fail("step '" + id + "': 'timeout_seconds' must be between 5 and 7200");
+    }
+    if(step.contains("env") && (!step["env"].is_object() || !std::ranges::all_of(step["env"], [](const json& value) { return value.is_string(); })))
+        return fail("step '" + id + "': 'env' must map names to strings");
+
+    earlierIds.push_back(id);
+    return true;
+}
+
+bool validateSteps(const json& steps, std::string_view where, std::string& error)
+{
+    if(!steps.is_array())
+    {
+        error = std::string(where) + ": 'steps' must be a list";
+        return false;
+    }
+    std::vector<std::string> ids;
+    return std::ranges::all_of(steps, [&](const json& step) { return validateStep(step, where, ids, error); });
+}
+
+std::optional<std::string> readSmallFile(const fs::path& path)
+{
+    std::error_code error;
+    if(!fs::is_regular_file(path, error) || fs::file_size(path, error) > maxVersionFileBytes)
+        return std::nullopt;
+    std::ifstream stream(path, std::ios::binary);
+    if(!stream)
+        return std::nullopt;
+    std::ostringstream content;
+    content << stream.rdbuf();
+    return std::move(content).str();
+}
+
+bool fileMatches(const fs::path& directory, std::string_view marker)
+{
+    std::error_code error;
+    if(!marker.starts_with("*."))
+        return fs::exists(directory / std::string(marker), error);
+
+    const std::string_view extension = marker.substr(1);
+    for(const fs::directory_entry& entry : fs::directory_iterator(directory, fs::directory_options::skip_permission_denied, error))
+    {
+        if(entry.is_regular_file(error) && entry.path().filename().string().ends_with(extension))
+            return true;
+    }
+    return false;
+}
+
+bool anyFileMatches(const fs::path& directory, const std::vector<std::string>& names)
+{
+    return std::ranges::any_of(names, [&](const std::string& name) { return fileMatches(directory, name); });
+}
+
+std::string readVersion(const fs::path& directory, const std::vector<VersionRule>& rules)
+{
+    for(const VersionRule& rule : rules)
+    {
+        const std::optional<std::string> text = readSmallFile(directory / rule.file);
+        if(!text)
+            continue;
+        std::smatch match;
+        // Patterns were compiled once when the profile was loaded, so this cannot throw.
+        if(std::regex_search(*text, match, std::regex(rule.pattern, std::regex::ECMAScript)) && match.size() > 1)
+        {
+            std::string label = rule.label;
+            label.replace(label.find("{1}"), 3, match[1].str());
+            return label;
+        }
+    }
+    return {};
+}
+
+void mergeInto(std::vector<std::string>& target, const std::vector<std::string>& values)
+{
+    for(const std::string& value : values)
+    {
+        if(std::ranges::find(target, value) == target.end())
+            target.push_back(value);
+    }
+}
+
+std::string commandText(const std::vector<std::string>& command)
+{
+    std::string text;
+    for(const std::string& argument : command)
+    {
+        if(!text.empty())
+            text += ' ';
+        text += argument.find(' ') == std::string::npos ? argument : "\"" + argument + "\"";
+    }
+    return text;
+}
+
+// Turns a validated step object into a runnable step for this platform. Returns nullopt when the
+// step does not apply here (other platform, or none of its when_files exist).
+std::optional<ResolvedStep> resolveStep(const json& step, const std::string& profileId, const std::vector<std::string>& profileExtensions,
+    const fs::path& directory, const std::string& relativeDirectory, Platform platform)
+{
+    const std::vector<std::string> platforms = strings(step.value("platforms", json::array()));
+    if(!platforms.empty() && std::ranges::find(platforms, std::string(toString(platform))) == platforms.end())
+        return std::nullopt;
+    const std::vector<std::string> whenFiles = strings(step.value("when_files", json::array()));
+    if(!whenFiles.empty() && !anyFileMatches(directory, whenFiles))
+        return std::nullopt;
+
+    const bool windows = platform == Platform::Windows;
+    ResolvedStep resolved;
+    resolved.profileId = profileId;
+    resolved.id = step["id"].get<std::string>();
+    resolved.name = step["name"].get<std::string>();
+    resolved.caption = step.value("caption", "");
+    resolved.run = strings(windows && step.contains("run_windows") ? step["run_windows"] : step["run"]);
+    const json& pre = windows && step.contains("pre_windows") ? step["pre_windows"] : step.value("pre", json::array());
+    for(const json& command : pre)
+        resolved.pre.push_back(strings(command));
+    resolved.format = step["format"].get<std::string>();
+    resolved.report = step.value("report", "stdout");
+    resolved.needs = strings(step.value("needs", json::array()));
+    resolved.tools = step.contains("tools") ? strings(step["tools"]) : std::vector<std::string>{resolved.run.front()};
+    resolved.filesExtensions = step.contains("files_extensions") ? strings(step["files_extensions"]) : profileExtensions;
+    resolved.optional = step.value("optional", false);
+    resolved.timeoutSeconds = step.value("timeout_seconds", 600);
+    if(step.contains("env"))
+    {
+        for(const auto& [name, value] : step["env"].items())
+            resolved.env[name] = value.get<std::string>();
+    }
+    resolved.directory = relativeDirectory;
+    return resolved;
+}
+
+struct ProjectConfig
+{
+    std::string benchmarkTarget; // C++ only: a Google Benchmark target compared against the baseline
+    std::vector<std::string> forcedProfiles;
+    json stepOverrides = json::object();
+    json extraSteps = json::array();
+};
+
+std::optional<ProjectConfig> loadProjectConfig(const fs::path& configRoot, ProjectConfigInfo& info)
+{
+    const fs::path path = configRoot / ".agentic_ide" / "config.json";
+    const std::optional<std::string> text = readSmallFile(path);
+    if(!text)
+        return std::nullopt;
+    info.present = true;
+
+    const json config = json::parse(*text, nullptr, false);
+    if(config.is_discarded() || !config.is_object())
+    {
+        info.error = ".agentic_ide/config.json is not valid JSON";
+        return std::nullopt;
+    }
+
+    ProjectConfig parsed;
+    if(config.contains("profiles"))
+    {
+        if(!isStringArray(config["profiles"]))
+        {
+            info.error = ".agentic_ide/config.json: 'profiles' must be a list of profile ids";
+            return std::nullopt;
+        }
+        parsed.forcedProfiles = strings(config["profiles"]);
+    }
+    if(config.contains("steps"))
+    {
+        if(!config["steps"].is_object() || !std::ranges::all_of(config["steps"], [](const json& perProfile) { return perProfile.is_object(); }))
+        {
+            info.error = ".agentic_ide/config.json: 'steps' must map profile ids to step changes";
+            return std::nullopt;
+        }
+        parsed.stepOverrides = config["steps"];
+    }
+    if(config.contains("benchmark_target"))
+    {
+        const json& target = config["benchmark_target"];
+        const bool valid = target.is_string() && !target.get_ref<const std::string&>().empty()
+            && std::ranges::all_of(target.get_ref<const std::string&>(), [](char character) { return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_' || character == '-'; });
+        if(!valid)
+        {
+            info.error = ".agentic_ide/config.json: 'benchmark_target' must be a CMake target name";
+            return std::nullopt;
+        }
+        parsed.benchmarkTarget = target.get<std::string>();
+        info.commands.push_back("cmake --build <build> --target " + parsed.benchmarkTarget);
+    }
+    if(config.contains("extra_steps"))
+    {
+        std::string error;
+        if(!validateSteps(config["extra_steps"], ".agentic_ide/config.json extra_steps", error))
+        {
+            info.error = error;
+            return std::nullopt;
+        }
+        parsed.extraSteps = config["extra_steps"];
+    }
+
+    // Everything the project can make the IDE run, shown before the user trusts it.
+    for(const auto& [profileId, perStep] : parsed.stepOverrides.items())
+    {
+        for(const auto& [stepId, change] : perStep.items())
+        {
+            for(const char* key : {"pre", "pre_windows"})
+            {
+                if(change.contains(key) && change[key].is_array())
+                {
+                    for(const json& command : change[key])
+                        info.commands.push_back(commandText(strings(command)));
+                }
+            }
+            for(const char* key : {"run", "run_windows"})
+            {
+                if(change.contains(key))
+                    info.commands.push_back(commandText(strings(change[key])));
+            }
+        }
+    }
+    for(const json& step : parsed.extraSteps)
+    {
+        for(const json& command : step.value("pre", json::array()))
+            info.commands.push_back(commandText(strings(command)));
+        info.commands.push_back(commandText(strings(step["run"])));
+    }
+    return parsed;
+}
+
+// Applies the project's changes to one profile's steps; the result is validated again.
+json applyOverrides(const json& steps, const json& overrides, const std::string& profileId, ProjectConfigInfo& info)
+{
+    if(!overrides.contains(profileId))
+        return steps;
+
+    json merged = steps;
+    for(json& step : merged)
+    {
+        const std::string id = step["id"].get<std::string>();
+        if(overrides[profileId].contains(id) && overrides[profileId][id].is_object())
+            step.update(overrides[profileId][id]);
+    }
+    std::string error;
+    if(!validateSteps(merged, ".agentic_ide/config.json steps." + profileId, error))
+    {
+        info.error = error;
+        return steps;
+    }
+    return merged;
+}
+
+// The C++ benchmark step: build one Google Benchmark target and run it with JSON output. The verifier
+// runs google-benchmark steps twice, in the agent's worktree and in a clean checkout of HEAD, and compares.
+json benchmarkStep(const std::string& target)
+{
+    return {
+        {"id", "benchmark"},
+        {"name", "Benchmark"},
+        {"caption", target + " vs HEAD"},
+        {"pre", json::array({
+            json::array({"cmake", "-S", "{root}", "-B", "{build_dir}/bench", "-DCMAKE_BUILD_TYPE=Release"}),
+            json::array({"cmake", "--build", "{build_dir}/bench", "--parallel", "--config", "Release", "--target", target}),
+        })},
+        {"run", json::array({"{build_dir}/bench/" + target, "--benchmark_format=json", "--benchmark_repetitions=3", "--benchmark_report_aggregates_only=true"})},
+        {"format", "google-benchmark"},
+        {"tools", json::array({"cmake"})},
+        {"needs", json::array({"test"})},
+        {"timeout_seconds", 1800},
+    };
+}
+
+std::vector<std::pair<const Profile*, std::string>> findInstances(const fs::path& root, const ProfileRegistry& registry, const std::vector<std::string>& forced)
+{
+    std::vector<std::pair<const Profile*, std::string>> instances;
+    if(!forced.empty())
+    {
+        for(const std::string& id : forced)
+        {
+            if(const Profile* profile = registry.find(id))
+                instances.emplace_back(profile, "");
+        }
+        return instances;
+    }
+
+    std::set<std::string> ignored(alwaysSkippedDirectories.begin(), alwaysSkippedDirectories.end());
+    for(const Profile& profile : registry.profiles())
+        ignored.insert(profile.ignoreDirs.begin(), profile.ignoreDirs.end());
+
+    std::vector<std::string> subdirectories;
+    std::error_code error;
+    for(const fs::directory_entry& entry : fs::directory_iterator(root, fs::directory_options::skip_permission_denied, error))
+    {
+        const std::string name = entry.path().filename().string();
+        if(entry.is_directory(error) && !name.starts_with('.') && !ignored.contains(name))
+            subdirectories.push_back(name);
+    }
+    std::ranges::sort(subdirectories);
+
+    for(const Profile& profile : registry.profiles())
+    {
+        // A marker in the root means one project; otherwise each matching subfolder is its own.
+        if(anyFileMatches(root, profile.markers))
+        {
+            instances.emplace_back(&profile, "");
+            continue;
+        }
+        for(const std::string& subdirectory : subdirectories)
+        {
+            if(anyFileMatches(root / subdirectory, profile.markers))
+                instances.emplace_back(&profile, subdirectory);
+        }
+    }
+    // The root first, then folders by name: the order the UI shows them in.
+    std::ranges::stable_sort(instances, {}, [](const auto& instance) { return instance.second; });
+    return instances;
+}
+
+} // namespace
+
+namespace
+{
+
+std::optional<Profile> parseProfileUnchecked(const json& value, std::string_view source, std::string& error)
+{
+    const auto fail = [&](const std::string& message) -> std::optional<Profile>
+    {
+        error = std::string(source) + ": " + message;
+        return std::nullopt;
+    };
+
+    if(!value.is_object())
+        return fail("a profile must be a JSON object");
+    if(value.value("schema_version", 0) != 1)
+        return fail("'schema_version' must be 1");
+    if(!value.contains("id") || !value["id"].is_string() || !isIdentifier(value["id"].get<std::string>()))
+        return fail("'id' must be lower case letters, digits and '-'");
+    if(!value.contains("name") || !value["name"].is_string() || value["name"].get<std::string>().empty())
+        return fail("'name' is required");
+    if(!value.contains("markers") || !isStringArray(value["markers"], false))
+        return fail("'markers' must be a non-empty list of file names");
+    if(!value.contains("extensions") || !isStringArray(value["extensions"], false))
+        return fail("'extensions' must be a non-empty list");
+    for(const char* key : {"file_names", "ignore_dirs", "agent_commands"})
+    {
+        if(value.contains(key) && !isStringArray(value[key]))
+            return fail(std::string("'") + key + "' must be a list of strings");
+    }
+
+    Profile profile;
+    profile.id = value["id"].get<std::string>();
+    profile.name = value["name"].get<std::string>();
+    profile.source = std::string(source);
+    profile.markers = strings(value["markers"]);
+    profile.extensions = strings(value["extensions"]);
+    profile.fileNames = strings(value.value("file_names", json::array()));
+    profile.ignoreDirs = strings(value.value("ignore_dirs", json::array()));
+    profile.monacoLanguage = value.value("monaco_language", "");
+    profile.agentCommands = strings(value.value("agent_commands", json::array()));
+
+    if(!std::ranges::all_of(profile.markers, isFileName) || !std::ranges::all_of(profile.fileNames, isFileName))
+        return fail("markers and file names must be names, not paths");
+    if(!std::ranges::all_of(profile.extensions, [](const std::string& extension) { return extension.size() >= 2 && extension.front() == '.'; }))
+        return fail("extensions must start with a dot, like \".py\"");
+
+    for(const json& rule : value.value("version", json::array()))
+    {
+        if(!rule.is_object() || !rule.contains("file") || !rule.contains("pattern") || !rule.contains("label"))
+            return fail("each version rule needs 'file', 'pattern' and 'label'");
+        VersionRule parsed{rule["file"].get<std::string>(), rule["pattern"].get<std::string>(), rule["label"].get<std::string>()};
+        if(!isFileName(parsed.file))
+            return fail("version rule file must be a name, not a path");
+        if(parsed.label.find("{1}") == std::string::npos)
+            return fail("version label must contain {1}");
+        try
+        {
+            std::regex compiled(parsed.pattern, std::regex::ECMAScript);
+            if(compiled.mark_count() < 1)
+                return fail("version pattern '" + parsed.pattern + "' has no capture group");
+        }
+        catch(const std::regex_error&)
+        {
+            return fail("version pattern '" + parsed.pattern + "' is not a valid regular expression");
+        }
+        profile.versionRules.push_back(std::move(parsed));
+    }
+
+    if(!value.contains("steps") || !validateSteps(value["steps"], source, error))
+        return error.empty() ? fail("'steps' is required") : std::nullopt;
+    profile.steps = value["steps"];
+
+    for(const json& variant : value.value("variants", json::array()))
+    {
+        if(!variant.is_object() || !variant.contains("when") || !isStringArray(variant["when"], false) || !variant.contains("steps"))
+            return fail("each variant needs 'when' and 'steps'");
+        if(!validateSteps(variant["steps"], std::string(source) + " variant", error))
+            return std::nullopt;
+        Variant parsed;
+        parsed.when = strings(variant["when"]);
+        parsed.name = variant.value("name", "");
+        parsed.steps = variant["steps"];
+        if(variant.contains("agent_commands"))
+            parsed.agentCommands = strings(variant["agent_commands"]);
+        profile.variants.push_back(std::move(parsed));
+    }
+    return profile;
+}
+
+} // namespace
+
+std::optional<Profile> parseProfile(const json& value, std::string_view source, std::string& error)
+{
+    // A user profile with a wrong type somewhere must be reported, never crash the core.
+    try
+    {
+        return parseProfileUnchecked(value, source, error);
+    }
+    catch(const json::exception& problem)
+    {
+        error = std::string(source) + ": " + problem.what();
+        return std::nullopt;
+    }
+}
+
+const Profile* ProfileRegistry::find(std::string_view id) const noexcept
+{
+    const auto found = std::ranges::find(all, id, &Profile::id);
+    return found == all.end() ? nullptr : &*found;
+}
+
+void ProfileRegistry::add(Profile profile)
+{
+    const auto existing = std::ranges::find(all, profile.id, &Profile::id);
+    if(existing != all.end())
+        *existing = std::move(profile);
+    else
+        all.push_back(std::move(profile));
+}
+
+ProfileRegistry ProfileRegistry::load(const std::optional<std::filesystem::path>& userDirectory)
+{
+    ProfileRegistry registry;
+    for(const BuiltinProfileFile& file : builtinProfileFiles())
+    {
+        std::string error;
+        const json value = json::parse(file.json, nullptr, false);
+        if(std::optional<Profile> profile = parseProfile(value, file.name, error))
+            registry.add(std::move(*profile));
+        else
+            registry.problems.push_back(error.empty() ? std::string(file.name) + ": invalid JSON" : error);
+    }
+
+    std::error_code fileError;
+    if(!userDirectory || !fs::is_directory(*userDirectory, fileError))
+        return registry;
+
+    std::vector<fs::path> files;
+    for(const fs::directory_entry& entry : fs::directory_iterator(*userDirectory, fs::directory_options::skip_permission_denied, fileError))
+    {
+        if(entry.is_regular_file(fileError) && entry.path().extension() == ".json")
+            files.push_back(entry.path());
+    }
+    std::ranges::sort(files);
+
+    for(const fs::path& path : files)
+    {
+        const std::string source = path.filename().string();
+        const std::optional<std::string> text = readSmallFile(path);
+        const json value = text ? json::parse(*text, nullptr, false) : json();
+        std::string error;
+        if(value.is_discarded() || !text)
+            registry.problems.push_back(source + ": not valid JSON");
+        else if(std::optional<Profile> profile = parseProfile(value, source, error))
+            registry.add(std::move(*profile));
+        else
+            registry.problems.push_back(error);
+    }
+    return registry;
+}
+
+Detection detectProject(const std::filesystem::path& root, const ProfileRegistry& registry, const std::optional<std::filesystem::path>& configRoot, Platform platform)
+{
+    Detection detection;
+    detection.profileErrors = registry.errors();
+    std::optional<ProjectConfig> config;
+    try
+    {
+        if(configRoot)
+            config = loadProjectConfig(*configRoot, detection.config);
+    }
+    catch(const json::exception& problem)
+    {
+        detection.config.error = std::string(".agentic_ide/config.json: ") + problem.what();
+    }
+    const std::vector<std::string> forced = config ? config->forcedProfiles : std::vector<std::string>{};
+
+    for(const auto& [profile, relativeDirectory] : findInstances(root, registry, forced))
+    {
+        const fs::path directory = relativeDirectory.empty() ? root : root / relativeDirectory;
+        DetectedLanguage language;
+        language.id = profile->id;
+        language.name = profile->name;
+        language.directory = relativeDirectory;
+        language.monacoLanguage = profile->monacoLanguage;
+        language.versionLabel = readVersion(directory, profile->versionRules);
+
+        json steps = profile->steps;
+        std::vector<std::string> agentCommands = profile->agentCommands;
+        for(const Variant& variant : profile->variants)
+        {
+            if(anyFileMatches(directory, variant.when))
+            {
+                steps = variant.steps;
+                language.variant = variant.name;
+                if(variant.agentCommands)
+                    agentCommands = *variant.agentCommands;
+                break;
+            }
+        }
+        if(config)
+        {
+            steps = applyOverrides(steps, config->stepOverrides, profile->id, detection.config);
+            const bool hasTests = std::ranges::any_of(steps, [](const json& step) { return step["id"] == "test"; });
+            if(profile->id == "cpp" && !config->benchmarkTarget.empty() && hasTests)
+                steps.push_back(benchmarkStep(config->benchmarkTarget));
+        }
+
+        for(const json& step : steps)
+        {
+            if(std::optional<ResolvedStep> resolved = resolveStep(step, profile->id, profile->extensions, directory, relativeDirectory, platform))
+                language.steps.push_back(std::move(*resolved));
+        }
+        mergeInto(detection.agentCommands, agentCommands);
+        detection.languages.push_back(std::move(language));
+    }
+
+    if(config)
+    {
+        for(const json& step : config->extraSteps)
+        {
+            if(std::optional<ResolvedStep> resolved = resolveStep(step, "project", {}, root, "", platform))
+                detection.extraSteps.push_back(std::move(*resolved));
+        }
+    }
+
+    // What to scan: the detected languages, or every known language when none matched,
+    // so an unrecognised project still shows its source files.
+    std::vector<const Profile*> scanned;
+    for(const DetectedLanguage& language : detection.languages)
+        scanned.push_back(registry.find(language.id));
+    if(scanned.empty())
+    {
+        for(const Profile& profile : registry.profiles())
+            scanned.push_back(&profile);
+    }
+    for(const Profile* profile : scanned)
+    {
+        mergeInto(detection.scanExtensions, profile->extensions);
+        mergeInto(detection.scanFileNames, profile->fileNames);
+        mergeInto(detection.scanIgnoreDirs, profile->ignoreDirs);
+    }
+    for(const Profile& profile : registry.profiles())
+    {
+        for(const std::string& extension : profile.extensions)
+        {
+            if(!profile.monacoLanguage.empty())
+                detection.monacoByExtension.try_emplace(extension, profile.monacoLanguage);
+        }
+    }
+    return detection;
+}
+
+nlohmann::json toJson(const ResolvedStep& step)
+{
+    return {
+        {"profile", step.profileId},
+        {"id", step.id},
+        {"name", step.name},
+        {"caption", step.caption},
+        {"pre", step.pre},
+        {"run", step.run},
+        {"format", step.format},
+        {"report", step.report},
+        {"needs", step.needs},
+        {"tools", step.tools},
+        {"files_extensions", step.filesExtensions},
+        {"optional", step.optional},
+        {"timeout_seconds", step.timeoutSeconds},
+        {"env", step.env},
+        {"directory", step.directory},
+    };
+}
+
+nlohmann::json toJson(const Detection& detection)
+{
+    json languages = json::array();
+    for(const DetectedLanguage& language : detection.languages)
+    {
+        json steps = json::array();
+        for(const ResolvedStep& step : language.steps)
+            steps.push_back(toJson(step));
+        languages.push_back({
+            {"id", language.id},
+            {"name", language.name},
+            {"directory", language.directory},
+            {"variant", language.variant},
+            {"version", language.versionLabel},
+            {"monaco_language", language.monacoLanguage},
+            {"steps", std::move(steps)},
+        });
+    }
+    json extraSteps = json::array();
+    for(const ResolvedStep& step : detection.extraSteps)
+        extraSteps.push_back(toJson(step));
+
+    return {
+        {"languages", std::move(languages)},
+        {"extra_steps", std::move(extraSteps)},
+        {"agent_commands", detection.agentCommands},
+        {"scan", {{"extensions", detection.scanExtensions}, {"file_names", detection.scanFileNames}, {"ignore_dirs", detection.scanIgnoreDirs}}},
+        {"monaco", detection.monacoByExtension},
+        {"config", {{"present", detection.config.present}, {"error", detection.config.error}, {"commands", detection.config.commands}}},
+        {"profile_errors", detection.profileErrors},
+    };
+}
+
+std::string cxxStandardOf(const Detection& detection)
+{
+    for(const DetectedLanguage& language : detection.languages)
+    {
+        if(language.id == "cpp" && language.versionLabel.starts_with("C++"))
+            return language.versionLabel.substr(3);
+    }
+    return {};
+}
+
+} // namespace agentcore

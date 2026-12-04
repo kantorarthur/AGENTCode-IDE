@@ -1,0 +1,282 @@
+mod agents;
+mod anthropic;
+mod chatgpt;
+mod codex_agent;
+mod core_bridge;
+mod files;
+mod git;
+mod process;
+mod secrets;
+mod toolchain;
+mod trust;
+mod verify;
+
+use agents::{AgentManager, StartAgentArgs, StartedAgent, ANTHROPIC_PROVIDER};
+use core_bridge::CoreBridge;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+
+struct AppState {
+    core: Result<Arc<CoreBridge>, String>,
+    agents: Arc<AgentManager>,
+    chatgpt: Arc<chatgpt::Store>,
+    trust: trust::TrustStore,
+    /// User language profiles (*.json) that add to or replace the built-in ones.
+    profiles_directory: PathBuf,
+    /// One cancel switch per running verification, by tab.
+    verifications: tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+}
+
+impl AppState {
+    fn core(&self) -> Result<Arc<CoreBridge>, String> {
+        self.core.clone()
+    }
+}
+
+#[tauri::command]
+async fn core_call(state: State<'_, AppState>, method: String, params: Value) -> Result<Value, String> {
+    state.core()?.call(&method, params).await
+}
+
+#[tauri::command]
+fn api_key_status(provider: String) -> Result<bool, String> {
+    Ok(secrets::get_api_key(&provider)?.is_some())
+}
+
+#[tauri::command]
+fn set_api_key(provider: String, key: String) -> Result<(), String> {
+    secrets::set_api_key(&provider, &key)
+}
+
+#[tauri::command]
+fn delete_api_key(provider: String) -> Result<(), String> {
+    secrets::delete_api_key(&provider)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenCount {
+    tokens: u64,
+    exact: bool,
+}
+
+/// Exact when an API key is set (Anthropic's free counting endpoint), otherwise the core's estimate.
+#[tauri::command]
+async fn count_prompt_tokens(state: State<'_, AppState>, project_root: String, model: String, prompt: String) -> Result<TokenCount, String> {
+    let memory = tokio::fs::read_to_string(PathBuf::from(&project_root).join("CLAUDE.md"))
+        .await
+        .unwrap_or_default();
+
+    if let Some(key) = secrets::get_api_key(ANTHROPIC_PROVIDER)? {
+        if let Ok(tokens) = anthropic::count_tokens(&key, &model, &prompt, &memory).await {
+            return Ok(TokenCount { tokens, exact: true });
+        }
+    }
+    let estimate = state
+        .core()?
+        .call("tokens.estimate", json!({ "text": format!("{memory}\n{prompt}") }))
+        .await?;
+    Ok(TokenCount {
+        tokens: estimate["tokens"].as_u64().unwrap_or(0),
+        exact: false,
+    })
+}
+
+#[tauri::command]
+async fn start_agent(app: AppHandle, state: State<'_, AppState>, args: StartAgentArgs) -> Result<StartedAgent, String> {
+    let core = state.core()?;
+    state.agents.clone().start(app, core, state.chatgpt.clone(), args).await
+}
+
+#[tauri::command]
+async fn read_project_file(project_root: String, path: String) -> Result<files::OpenedFile, String> {
+    files::read(&PathBuf::from(project_root), &path).await
+}
+
+#[tauri::command]
+async fn write_project_file(project_root: String, path: String, content: String, expected_modified_ms: Option<u64>) -> Result<u64, String> {
+    files::write(&PathBuf::from(project_root), &path, &content, expected_modified_ms).await
+}
+
+#[tauri::command]
+async fn chatgpt_status(state: State<'_, AppState>) -> Result<chatgpt::Status, String> {
+    Ok(chatgpt::status_of(state.chatgpt.load().await.as_ref()))
+}
+
+/// Opens the system browser for "Sign in with ChatGPT" and waits for the loopback redirect.
+#[tauri::command]
+async fn chatgpt_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<chatgpt::Status, String> {
+    use tauri_plugin_opener::OpenerExt;
+    chatgpt::sign_in(&state.chatgpt, |url| {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|error| format!("Cannot open the browser: {error}"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn chatgpt_sign_out(state: State<'_, AppState>) -> Result<(), String> {
+    chatgpt::sign_out(&state.chatgpt).await
+}
+
+#[tauri::command]
+async fn chatgpt_models(state: State<'_, AppState>) -> Result<Vec<chatgpt::Model>, String> {
+    let token = chatgpt::access_token(&state.chatgpt).await?;
+    chatgpt::list_models(&token).await
+}
+
+#[tauri::command]
+async fn stop_agent(state: State<'_, AppState>, tab_id: String) -> Result<bool, String> {
+    Ok(state.agents.stop(&tab_id).await)
+}
+
+#[tauri::command]
+async fn run_verification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_root: String,
+    tab_id: String,
+    ignore_project_config: bool,
+) -> Result<verify::VerifyOutcome, String> {
+    let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
+    {
+        let mut running = state.verifications.lock().await;
+        if running.contains_key(&tab_id) {
+            return Err("Verification is already running for this tab".to_string());
+        }
+        running.insert(tab_id.clone(), cancel_sender);
+    }
+    let request = verify::VerifyRequest {
+        root: PathBuf::from(project_root),
+        tab_id: tab_id.clone(),
+        profiles_directory: state.profiles_directory.clone(),
+        ignore_project_config,
+    };
+    let result = match state.core() {
+        Ok(core) => verify::run_verification(app, core, &state.trust, request, cancel_receiver).await,
+        Err(error) => Err(error),
+    };
+    state.verifications.lock().await.remove(&tab_id);
+    result
+}
+
+#[tauri::command]
+async fn cancel_verification(state: State<'_, AppState>, tab_id: String) -> Result<bool, String> {
+    Ok(match state.verifications.lock().await.get(&tab_id) {
+        Some(sender) => sender.send(true).is_ok(),
+        None => false,
+    })
+}
+
+/// Called from the trust dialog after the user has read the project's commands.
+#[tauri::command]
+async fn trust_project_config(state: State<'_, AppState>, project_root: String, hash: String) -> Result<(), String> {
+    state.trust.trust(&PathBuf::from(project_root), &hash).await
+}
+
+/// Languages, steps and the editor language map for a project (the main folder, not a worktree).
+#[tauri::command]
+async fn detect_project(state: State<'_, AppState>, project_root: String) -> Result<Value, String> {
+    let root = PathBuf::from(project_root);
+    let core = state.core()?;
+    verify::detect(&core, &root, &root, &state.profiles_directory, false).await
+}
+
+#[tauri::command]
+async fn toolchain_status(state: State<'_, AppState>, project_root: String) -> Result<Vec<toolchain::ToolStatus>, String> {
+    let core = state.core()?;
+    toolchain::status(&core, &PathBuf::from(project_root), &state.profiles_directory).await
+}
+
+#[tauri::command]
+fn profiles_directory(state: State<'_, AppState>) -> String {
+    state.profiles_directory.to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+async fn changed_files(project_root: String, tab_id: String) -> Result<Vec<git::ChangedFile>, String> {
+    git::validate_tab_id(&tab_id)?;
+    git::changed_files(&git::worktree_path(&PathBuf::from(project_root), &tab_id)).await
+}
+
+async fn cleanup_tab(root: &std::path::Path, tab_id: &str) -> Result<(), String> {
+    git::remove_worktree(root, tab_id).await?;
+    let _ = tokio::fs::remove_dir_all(git::data_directory(root).join("builds").join(tab_id)).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Result<git::ApplyResult, String> {
+    git::validate_tab_id(&tab_id)?;
+    let root = PathBuf::from(project_root);
+    let result = git::apply_to_root(&root, &git::worktree_path(&root, &tab_id), force).await?;
+    if result.conflicts.is_empty() {
+        cleanup_tab(&root, &tab_id).await?;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn discard_agent(state: State<'_, AppState>, project_root: String, tab_id: String) -> Result<(), String> {
+    state.agents.stop(&tab_id).await;
+    if let Some(sender) = state.verifications.lock().await.get(&tab_id) {
+        let _ = sender.send(true);
+    }
+    cleanup_tab(&PathBuf::from(project_root), &tab_id).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let core = match core_bridge::locate_core() {
+                Some(path) => tauri::async_runtime::block_on(CoreBridge::spawn(path)).map(Arc::new),
+                None => Err("agentcore was not found. Build it with `npm run build:core`.".to_string()),
+            };
+            let data_directory = app.path().app_data_dir().map_err(|error| error.to_string())?;
+            let profiles_directory = data_directory.join("profiles");
+            let _ = std::fs::create_dir_all(&profiles_directory);
+            app.manage(AppState {
+                core,
+                agents: Arc::new(AgentManager::new(profiles_directory.clone())),
+                chatgpt: Arc::new(chatgpt::Store::new(&data_directory)),
+                trust: trust::TrustStore::new(&data_directory),
+                profiles_directory,
+                verifications: tokio::sync::Mutex::new(HashMap::new()),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            core_call,
+            api_key_status,
+            set_api_key,
+            delete_api_key,
+            count_prompt_tokens,
+            start_agent,
+            stop_agent,
+            run_verification,
+            cancel_verification,
+            trust_project_config,
+            detect_project,
+            toolchain_status,
+            profiles_directory,
+            changed_files,
+            accept_agent,
+            discard_agent,
+            chatgpt_status,
+            chatgpt_sign_in,
+            chatgpt_sign_out,
+            chatgpt_models,
+            read_project_file,
+            write_project_file
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Agentic IDE");
+}

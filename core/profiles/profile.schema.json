@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/agentic-ide/agentic-ide/core/profiles/profile.schema.json",
+  "title": "Agentic IDE language profile",
+  "description": "Describes one language for Agentic IDE: how to recognise a project, which files belong to it, and how to build, test, lint and benchmark it. See docs/profiles.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "markers",
+    "extensions",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Version of this schema the profile was written for.",
+      "const": 1
+    },
+    "id": {
+      "description": "Unique, stable identifier. A user profile with the same id replaces the built-in one.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "name": {
+      "description": "Name shown in the IDE.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "markers": {
+      "description": "Files that identify a project of this language, looked for in the project root and one folder below. Exact names, or '*.ext' for any file with that extension.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/fileName"
+      }
+    },
+    "extensions": {
+      "description": "Source file extensions, with the dot.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^\\.[A-Za-z0-9+_-]{1,16}$"
+      }
+    },
+    "file_names": {
+      "description": "Files without a matching extension that still belong to the project, such as CMakeLists.txt or Makefile.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fileName"
+      }
+    },
+    "ignore_dirs": {
+      "description": "Folder names never scanned: build output, virtual environments, caches. Exact names only.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^/\\\\]{1,64}$"
+      }
+    },
+    "monaco_language": {
+      "description": "Monaco editor language id used for highlighting (for example cpp, python, rust, typescript).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "version": {
+      "description": "Where to read the language version. Rules are tried in order; the first match wins.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/versionRule"
+      }
+    },
+    "steps": {
+      "description": "Verification steps, run in this order after an agent finishes.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "agent_commands": {
+      "description": "Programs agents may run without asking (for example pytest, cargo). Only the program name; arguments are free.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._+-]{1,64}$"
+      }
+    },
+    "variants": {
+      "description": "Alternative tool setups chosen by marker file, such as Maven or Gradle for Java. The first variant whose 'when' file exists replaces 'steps' and 'agent_commands'.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/variant"
+      }
+    }
+  },
+  "$defs": {
+    "fileName": {
+      "type": "string",
+      "pattern": "^(\\*\\.[A-Za-z0-9+_.-]{1,24}|[^*/\\\\]{1,128})$"
+    },
+    "versionRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "pattern",
+        "label"
+      ],
+      "properties": {
+        "file": {
+          "description": "File to read, relative to the project root.",
+          "$ref": "#/$defs/fileName"
+        },
+        "pattern": {
+          "description": "ECMAScript regular expression; capture group 1 is the version.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "How to show the version; {1} is replaced by capture group 1. Example: 'C++{1}'.",
+          "type": "string",
+          "pattern": "\\{1\\}"
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "run",
+        "format"
+      ],
+      "properties": {
+        "id": {
+          "description": "build, test, lint, bench, or any other short id. Unique within the profile.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "name": {
+          "description": "Name shown in the verification panel.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "caption": {
+          "description": "One short line under the step result, such as 'ctest' or 'ruff'.",
+          "type": "string",
+          "maxLength": 40
+        },
+        "run": {
+          "description": "Program and arguments, one array item each. No shell: placeholders are expanded per item. See docs/profiles.md for {root}, {build_dir}, {report} and {files}.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "run_windows": {
+          "description": "Replaces 'run' on Windows when the command differs there.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "pre": {
+          "description": "Commands run before 'run', in order, such as configuring a build. If one fails, the step fails and its output is shown. Same placeholders as 'run'.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "pre_windows": {
+          "description": "Replaces 'pre' on Windows.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "format": {
+          "description": "How to read the result. exit-code: pass or fail only. gcc: 'file:line:col: error: text'. msvc: 'file(line,col): error CODE: text' (also TypeScript and C#). rustc: Rust compiler messages. junit: JUnit XML test report. sarif: SARIF lint report. ctest: ctest summary. sanitizers: AddressSanitizer/UBSan/TSan reports. google-benchmark: Google Benchmark JSON, compared against the HEAD baseline.",
+          "enum": [
+            "exit-code",
+            "gcc",
+            "msvc",
+            "rustc",
+            "junit",
+            "sarif",
+            "ctest",
+            "sanitizers",
+            "google-benchmark"
+          ]
+        },
+        "report": {
+          "description": "stdout: parse the program's output (default). file: the program writes a report to {report}, which is parsed instead.",
+          "enum": [
+            "stdout",
+            "file"
+          ],
+          "default": "stdout"
+        },
+        "files_extensions": {
+          "description": "Limits {files} to these extensions (for example only .cpp for clang-tidy, not headers or .cmake). Default: the profile's extensions.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[A-Za-z0-9+_-]{1,16}$"
+          }
+        },
+        "needs": {
+          "description": "Ids of steps that must pass first; if one fails, this step is skipped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "description": "Programs that must be installed. Defaults to the first item of 'run'. Shown in Settings > Toolchain.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "optional": {
+          "description": "If a tool is missing, skip the step instead of failing it.",
+          "type": "boolean",
+          "default": false
+        },
+        "when_files": {
+          "description": "Run only if one of these files exists in the project root (for example tsconfig.json).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileName"
+          }
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 7200,
+          "default": 600
+        },
+        "env": {
+          "description": "Extra environment variables for this step.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "platforms": {
+          "description": "Run only on these platforms (for example sanitizers are not available with MSVC).",
+          "type": "array",
+          "items": {
+            "enum": [
+              "windows",
+              "macos",
+              "linux"
+            ]
+          }
+        }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "when",
+        "steps"
+      ],
+      "properties": {
+        "when": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fileName"
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "agent_commands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._+-]{1,64}$"
+          }
+        }
+      }
+    }
+  }
+}

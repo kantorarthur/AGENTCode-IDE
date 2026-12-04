@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "java",
+  "name": "Java",
+  "markers": ["pom.xml", "build.gradle", "build.gradle.kts"],
+  "extensions": [".java", ".kt", ".kts"],
+  "file_names": ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties"],
+  "ignore_dirs": ["target", "build", ".gradle", "out", ".idea"],
+  "monaco_language": "java",
+  "version": [
+    { "file": "pom.xml", "pattern": "<maven\\.compiler\\.release>(\\d+)<", "label": "Java {1}" },
+    { "file": "pom.xml", "pattern": "<java\\.version>(\\d+)<", "label": "Java {1}" },
+    { "file": "pom.xml", "pattern": "<maven\\.compiler\\.source>(?:1\\.)?(\\d+)<", "label": "Java {1}" },
+    { "file": "build.gradle", "pattern": "JavaLanguageVersion\\.of\\((\\d+)\\)", "label": "Java {1}" },
+    { "file": "build.gradle.kts", "pattern": "JavaLanguageVersion\\.of\\((\\d+)\\)", "label": "Java {1}" },
+    { "file": "build.gradle", "pattern": "sourceCompatibility\\s*=\\s*['\"]?(?:JavaVersion\\.VERSION_)?(?:1[._])?(\\d+)", "label": "Java {1}" }
+  ],
+  "steps": [],
+  "variants": [
+    {
+      "when": ["pom.xml"],
+      "name": "Maven",
+      "steps": [
+        {
+          "id": "build",
+          "name": "Build",
+          "caption": "mvn compile",
+          "run": ["mvn", "-q", "-B", "compile"],
+          "format": "exit-code",
+          "timeout_seconds": 1800
+        },
+        {
+          "id": "test",
+          "name": "Tests",
+          "caption": "mvn test",
+          "run": ["mvn", "-q", "-B", "test"],
+          "format": "exit-code",
+          "needs": ["build"],
+          "timeout_seconds": 1800
+        }
+      ],
+      "agent_commands": ["mvn", "java", "javac"]
+    },
+    {
+      "when": ["build.gradle", "build.gradle.kts"],
+      "name": "Gradle",
+      "steps": [
+        {
+          "id": "build",
+          "name": "Build",
+          "caption": "gradle classes",
+          "run": ["./gradlew", "classes", "--console=plain"],
+          "run_windows": ["./gradlew.bat", "classes", "--console=plain"],
+          "format": "exit-code",
+          "tools": [],
+          "timeout_seconds": 1800
+        },
+        {
+          "id": "test",
+          "name": "Tests",
+          "caption": "gradle test",
+          "run": ["./gradlew", "test", "--console=plain"],
+          "run_windows": ["./gradlew.bat", "test", "--console=plain"],
+          "format": "exit-code",
+          "tools": [],
+          "needs": ["build"],
+          "timeout_seconds": 1800
+        }
+      ],
+      "agent_commands": ["gradle", "gradlew", "java", "javac"]
+    }
+  ]
+}

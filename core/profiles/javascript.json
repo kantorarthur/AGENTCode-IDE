@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "javascript",
+  "name": "JavaScript / TypeScript",
+  "markers": ["package.json"],
+  "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+  "file_names": ["package.json", "tsconfig.json", ".eslintrc.json", "eslint.config.js", "eslint.config.mjs"],
+  "ignore_dirs": ["node_modules", "dist", "build", "coverage", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache"],
+  "monaco_language": "typescript",
+  "version": [
+    { "file": "package.json", "pattern": "\"typescript\"\\s*:\\s*\"[^0-9]*(\\d+\\.\\d+)", "label": "TypeScript {1}" },
+    { "file": "package.json", "pattern": "\"node\"\\s*:\\s*\"[^0-9]*(\\d+)", "label": "Node {1}" }
+  ],
+  "steps": [
+    {
+      "id": "types",
+      "name": "Types",
+      "caption": "tsc --noEmit",
+      "run": ["npx", "--no-install", "tsc", "--noEmit", "--pretty", "false"],
+      "format": "msvc",
+      "tools": ["npx"],
+      "when_files": ["tsconfig.json"]
+    },
+    {
+      "id": "build",
+      "name": "Build",
+      "caption": "npm run build",
+      "run": ["npm", "run", "build", "--if-present"],
+      "format": "exit-code",
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "test",
+      "name": "Tests",
+      "caption": "npm test",
+      "run": ["npm", "test"],
+      "format": "exit-code",
+      "env": { "CI": "true" },
+      "needs": ["build"],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "lint",
+      "name": "Lint",
+      "caption": "eslint",
+      "run": ["npx", "--no-install", "eslint", "{files}"],
+      "format": "exit-code",
+      "tools": ["npx"],
+      "optional": true,
+      "when_files": ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs"]
+    }
+  ],
+  "agent_commands": ["npm", "npx", "node", "pnpm", "yarn", "tsc", "eslint", "vitest", "jest"]
+}

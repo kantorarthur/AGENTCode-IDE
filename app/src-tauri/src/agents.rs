@@ -1,0 +1,383 @@
+//! Runs one agent per tab. The "claude-agent" provider drives the Claude agent CLI in
+//! headless mode (`-p --output-format stream-json`), authenticated with the user's
+//! Anthropic API key, inside the tab's git worktree.
+//!
+//! The "openai-chatgpt" provider runs Codex app-server on the user's ChatGPT plan
+//! (see codex_agent.rs). Both emit the same "agent-event" stream to the UI.
+
+use crate::codex_agent;
+use crate::core_bridge::CoreBridge;
+use crate::{chatgpt, git, secrets};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{oneshot, Mutex};
+
+pub const ANTHROPIC_PROVIDER: &str = "anthropic";
+
+/// Tools an edit run may use without asking. Shell access is limited to read-only git commands
+/// plus the build and test commands of the detected languages (agent_commands in the profiles).
+const EDIT_TOOLS: &[&str] = &["Read", "Edit", "Write", "Glob", "Grep", "Bash(git status:*)", "Bash(git diff:*)"];
+
+/// A command name from a profile becomes a Bash permission. Names with anything but letters,
+/// digits, '-', '_', '.' and '+' are dropped, so a profile cannot widen the pattern.
+fn allowed_tools(agent_commands: &[String]) -> Vec<String> {
+    let mut tools: Vec<String> = EDIT_TOOLS.iter().map(|tool| tool.to_string()).collect();
+    for command in agent_commands {
+        let valid = !command.is_empty()
+            && command.len() <= 40
+            && command
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '+'));
+        let tool = format!("Bash({command}:*)");
+        if valid && !tools.contains(&tool) {
+            tools.push(tool);
+        }
+    }
+    tools
+}
+
+/// The detected languages' agent commands; an empty list (only the base tools) if detection fails.
+async fn agent_commands(core: &CoreBridge, root: &Path, profiles_directory: &Path) -> Vec<String> {
+    let params = json!({ "root": root, "config_root": root, "profiles_dir": profiles_directory });
+    match core.call("project.detect", params).await {
+        Ok(detection) => serde_json::from_value(detection["agent_commands"].clone()).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAgentArgs {
+    pub tab_id: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt: String,
+    pub project_root: String,
+    /// Dry run: the agent only plans (no edits), in the project folder itself.
+    pub plan_only: bool,
+    pub prompt_tokens: u64,
+    pub cli_path: Option<String>,
+    pub codex_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedAgent {
+    pub worktree: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AgentEvent {
+    tab_id: String,
+    kind: String, // "message" (Claude stream-json), "activity", "result", "stderr", "exited", "stopped", "error"
+    payload: Value,
+}
+
+pub struct AgentManager {
+    running: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    profiles_directory: PathBuf,
+}
+
+fn emit(app: &AppHandle, tab_id: &str, kind: &str, payload: Value) {
+    let _ = app.emit(
+        "agent-event",
+        AgentEvent {
+            tab_id: tab_id.to_string(),
+            kind: kind.to_string(),
+            payload,
+        },
+    );
+}
+
+fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(path) = cli_path.filter(|path| !path.trim().is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    // `which` honours PATHEXT, so the npm shim claude.cmd is found on Windows.
+    which::which("claude").map_err(|_| {
+        "The Claude agent CLI was not found. Install it with `npm install -g @anthropic-ai/claude-code` or set its path in Settings.".to_string()
+    })
+}
+
+fn build_command(cli: &Path, args: &StartAgentArgs, directory: &Path, api_key: &str, tools: &[String]) -> Command {
+    let mut command = Command::new(cli);
+    command
+        .current_dir(directory)
+        .arg("-p")
+        .args(["--model", &args.model])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .env("ANTHROPIC_API_KEY", api_key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    if args.plan_only {
+        command.args(["--permission-mode", "plan"]);
+    } else {
+        command.args(["--permission-mode", "acceptEdits"]);
+        command.arg("--allowedTools").args(tools);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
+/// Turns the CLI's final "result" message into a run record for the cost forecast.
+fn run_record(args: &StartAgentArgs, result: &Value) -> Value {
+    let usage = &result["usage"];
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let input_tokens = count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens");
+    let success = result.get("subtype").and_then(Value::as_str) == Some("success")
+        && !result.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+
+    json!({
+        "model": args.model,
+        "prompt": args.prompt,
+        "prompt_tokens": args.prompt_tokens,
+        "input_tokens": input_tokens,
+        "output_tokens": count("output_tokens"),
+        "turns": result.get("num_turns").and_then(Value::as_u64).unwrap_or(0),
+        "cost_usd": result.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
+        "success": success,
+    })
+}
+
+impl AgentManager {
+    pub fn new(profiles_directory: PathBuf) -> Self {
+        Self {
+            running: Mutex::new(HashMap::new()),
+            profiles_directory,
+        }
+    }
+
+    pub async fn start(
+        self: Arc<Self>,
+        app: AppHandle,
+        core: Arc<CoreBridge>,
+        chatgpt_store: Arc<chatgpt::Store>,
+        args: StartAgentArgs,
+    ) -> Result<StartedAgent, String> {
+        git::validate_tab_id(&args.tab_id)?;
+        if self.running.lock().await.contains_key(&args.tab_id) {
+            return Err("This tab already has a running agent".to_string());
+        }
+        match args.provider.as_str() {
+            ANTHROPIC_PROVIDER => {}
+            chatgpt::PROVIDER => return self.start_codex(app, core, chatgpt_store, args).await,
+            other => return Err(format!("Provider '{other}' is not available yet")),
+        }
+
+        let api_key = secrets::get_api_key(ANTHROPIC_PROVIDER)?
+            .ok_or("Add your Anthropic API key in Settings first")?;
+        let cli = resolve_cli(args.cli_path.as_deref())?;
+        let root = PathBuf::from(&args.project_root);
+
+        let (directory, worktree) = if args.plan_only {
+            (root.clone(), None)
+        } else {
+            let path = git::create_worktree(&root, &args.tab_id).await?;
+            (path.clone(), Some(path.to_string_lossy().into_owned()))
+        };
+
+        let tools = allowed_tools(&agent_commands(&core, &root, &self.profiles_directory).await);
+        let mut child = build_command(&cli, &args, &directory, &api_key, &tools)
+            .spawn()
+            .map_err(|error| format!("Cannot start the agent: {error}"))?;
+
+        // The prompt goes through stdin: no quoting problems with batch shims on Windows.
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(args.prompt.as_bytes())
+                .await
+                .map_err(|error| format!("Cannot send the prompt: {error}"))?;
+        }
+        let stdout = child.stdout.take().ok_or("The agent has no stdout")?;
+        let stderr = child.stderr.take().ok_or("The agent has no stderr")?;
+
+        let (stop_sender, mut stop_receiver) = oneshot::channel();
+        self.running.lock().await.insert(args.tab_id.clone(), stop_sender);
+
+        let stderr_app = app.clone();
+        let stderr_tab = args.tab_id.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                emit(&stderr_app, &stderr_tab, "stderr", Value::String(line));
+            }
+        });
+
+        let manager = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            let mut stopped = false;
+            loop {
+                tokio::select! {
+                    line = lines.next_line() => {
+                        let Ok(Some(line)) = line else { break };
+                        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                            emit(&app, &args.tab_id, "stderr", Value::String(line));
+                            continue;
+                        };
+                        if !args.plan_only && message.get("type").and_then(Value::as_str) == Some("result") {
+                            let params = json!({ "root": args.project_root, "run": run_record(&args, &message) });
+                            if let Err(error) = core.call("runs.record", params).await {
+                                emit(&app, &args.tab_id, "error", Value::String(error));
+                            }
+                        }
+                        emit(&app, &args.tab_id, "message", message);
+                    }
+                    _ = &mut stop_receiver => {
+                        let _ = child.kill().await;
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+
+            let code = child.wait().await.ok().and_then(|status| status.code());
+            manager.running.lock().await.remove(&args.tab_id);
+            if stopped {
+                emit(&app, &args.tab_id, "stopped", Value::Null);
+            } else {
+                emit(&app, &args.tab_id, "exited", json!({ "code": code }));
+            }
+        });
+
+        Ok(StartedAgent { worktree })
+    }
+
+    async fn start_codex(
+        self: Arc<Self>,
+        app: AppHandle,
+        core: Arc<CoreBridge>,
+        chatgpt_store: Arc<chatgpt::Store>,
+        args: StartAgentArgs,
+    ) -> Result<StartedAgent, String> {
+        let access_token = chatgpt::access_token(&chatgpt_store).await?;
+        let cli = codex_agent::resolve_cli(args.codex_path.as_deref())?;
+        let root = PathBuf::from(&args.project_root);
+        let (directory, worktree) = if args.plan_only {
+            (root.clone(), None)
+        } else {
+            let path = git::create_worktree(&root, &args.tab_id).await?;
+            (path.clone(), Some(path.to_string_lossy().into_owned()))
+        };
+
+        let (stop_sender, stop_receiver) = oneshot::channel();
+        self.running.lock().await.insert(args.tab_id.clone(), stop_sender);
+
+        let manager = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let job = codex_agent::Run {
+                cli,
+                access_token,
+                model: args.model.clone(),
+                prompt: args.prompt.clone(),
+                directory,
+                plan_only: args.plan_only,
+            };
+            let mut result = None;
+            let outcome = codex_agent::run(job, stop_receiver, |event| match event {
+                codex_agent::Event::Activity(line) => emit(&app, &args.tab_id, "activity", Value::String(line)),
+                codex_agent::Event::Result { success, text, input_tokens, output_tokens } => {
+                    result = Some(json!({
+                        "success": success,
+                        "text": text,
+                        "inputTokens": input_tokens,
+                        "outputTokens": output_tokens,
+                        "turns": 1,
+                        "costUsd": 0.0,
+                    }));
+                }
+            })
+            .await;
+            manager.running.lock().await.remove(&args.tab_id);
+
+            match (outcome, result) {
+                (Err(error), _) if error == "stopped" => emit(&app, &args.tab_id, "stopped", Value::Null),
+                (_, Some(result)) => {
+                    if !args.plan_only {
+                        // Usage is included in the ChatGPT plan, so the recorded cost is zero.
+                        let run = json!({
+                            "model": args.model,
+                            "prompt": args.prompt,
+                            "prompt_tokens": args.prompt_tokens,
+                            "input_tokens": result["inputTokens"],
+                            "output_tokens": result["outputTokens"],
+                            "turns": 1,
+                            "cost_usd": 0.0,
+                            "success": result["success"],
+                        });
+                        if let Err(error) = core.call("runs.record", json!({ "root": args.project_root, "run": run })).await {
+                            emit(&app, &args.tab_id, "error", Value::String(error));
+                        }
+                    }
+                    emit(&app, &args.tab_id, "result", result);
+                }
+                (Err(error), None) => {
+                    emit(&app, &args.tab_id, "error", Value::String(error));
+                    emit(&app, &args.tab_id, "exited", json!({ "code": null }));
+                }
+                (Ok(()), None) => emit(&app, &args.tab_id, "exited", json!({ "code": null })),
+            }
+        });
+
+        Ok(StartedAgent { worktree })
+    }
+
+    pub async fn stop(&self, tab_id: &str) -> bool {
+        match self.running.lock().await.remove(tab_id) {
+            Some(sender) => sender.send(()).is_ok(),
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_commands_become_bash_permissions() {
+        let tools = allowed_tools(&["cargo".to_string(), "npx".to_string(), "rm -rf /".to_string(), "x*".to_string(), "cargo".to_string()]);
+        assert!(tools.contains(&"Bash(cargo:*)".to_string()));
+        assert!(tools.contains(&"Bash(npx:*)".to_string()));
+        assert!(tools.contains(&"Read".to_string()));
+        assert_eq!(tools.iter().filter(|tool| tool.starts_with("Bash(cargo")).count(), 1);
+        assert!(!tools.iter().any(|tool| tool.contains("rm") || tool.contains("x*")));
+    }
+
+    #[test]
+    fn result_message_becomes_run_record() {
+        let args = StartAgentArgs {
+            tab_id: "opus-1".to_string(),
+            provider: ANTHROPIC_PROVIDER.to_string(),
+            model: "claude-opus-5-5".to_string(),
+            prompt: "make it faster".to_string(),
+            project_root: "/tmp".to_string(),
+            plan_only: false,
+            prompt_tokens: 1200,
+            cli_path: None,
+            codex_path: None,
+        };
+        let result = json!({
+            "type": "result", "subtype": "success", "is_error": false, "num_turns": 4, "total_cost_usd": 0.61,
+            "usage": { "input_tokens": 100, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 16000, "output_tokens": 9100 }
+        });
+        let record = run_record(&args, &result);
+        assert_eq!(record["input_tokens"], 18100);
+        assert_eq!(record["output_tokens"], 9100);
+        assert_eq!(record["turns"], 4);
+        assert_eq!(record["success"], true);
+        assert_eq!(record["prompt_tokens"], 1200);
+    }
+}

@@ -1,0 +1,98 @@
+import { useEffect, useRef } from "react";
+import Editor, { type OnMount } from "@monaco-editor/react";
+import { languageForPath } from "../lib/monaco";
+import { editorTheme } from "../lib/theme";
+import { useStore, type OpenFile } from "../store";
+import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
+
+const EMPTY_MAP: Record<string, string> = {};
+
+/** Editor for one project file. Ctrl+S (Cmd+S on macOS) saves. */
+export function FileEditor({ file }: { file: OpenFile }) {
+  const editFile = useStore((state) => state.editFile);
+  const saveFile = useStore((state) => state.saveFile);
+  const reloadFile = useStore((state) => state.reloadFile);
+  const theme = useStore((state) => state.theme);
+  const profileLanguages = useStore((state) => state.detection?.monaco ?? EMPTY_MAP);
+  const dirty = file.content !== file.savedContent;
+
+  // The save shortcut must always save the file shown now, not the one open when the editor mounted.
+  const pathRef = useRef(file.path);
+  pathRef.current = file.path;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void useStore.getState().saveFile(pathRef.current);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const onMount: OnMount = (editor, monaco) => {
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void useStore.getState().saveFile(pathRef.current));
+    editor.focus();
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-6 py-4">
+        <div className="flex flex-col gap-1">
+          <SectionLabel tone={dirty ? "signal" : "ink"}>
+            <span className="normal-case">{file.path}</span>
+          </SectionLabel>
+          <span className={`label !text-[10px] ${dirty || file.readOnly ? "!text-signal" : "!text-muted"}`}>
+            {file.note ?? (dirty ? "Unsaved changes · Ctrl+S to save" : "Saved")}
+          </span>
+        </div>
+        <div className="flex-1" />
+        {!file.readOnly && (
+          <>
+            <OutlineButton disabled={!dirty} onClick={() => void reloadFile(file.path)}>
+              Revert
+            </OutlineButton>
+            <PrimaryButton className="!h-10 min-w-48" disabled={!dirty} onClick={() => void saveFile(file.path)}>
+              Save
+            </PrimaryButton>
+          </>
+        )}
+      </div>
+
+      {file.conflict && (
+        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[13px] text-soft">
+          <span className="flex-1">This file changed on disk since you opened it (another editor or an accepted agent diff).</span>
+          <OutlineButton className="!h-9 !border-signal !text-signal hover:!bg-signal hover:!text-paper" onClick={() => void saveFile(file.path, true)}>
+            Overwrite
+          </OutlineButton>
+          <OutlineButton className="!h-9" onClick={() => void reloadFile(file.path)}>
+            Load disk version
+          </OutlineButton>
+        </div>
+      )}
+
+      <div className="mx-6 mb-6 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-rule bg-raised">
+        <Editor
+          path={file.path}
+          value={file.content}
+          language={file.readOnly ? "plaintext" : languageForPath(file.path, profileLanguages)}
+          theme={editorTheme(theme)}
+          onChange={(value) => editFile(file.path, value ?? "")}
+          onMount={onMount}
+          options={{
+            readOnly: file.readOnly,
+            fontFamily: "JetBrains Mono Variable",
+            fontSize: 13,
+            lineHeight: 21,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            renderLineHighlight: "line",
+            tabSize: 4,
+            automaticLayout: true,
+          }}
+        />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,123 @@
+# Agentic IDE
+
+A desktop IDE for running AI coding agents on projects in any language. You write one prompt, run it on several models at once, and every agent works in its own git worktree. When an agent finishes, the IDE builds, tests and lints its changes before you accept anything.
+
+Languages are described by **profiles**, JSON files that say how to recognise a project and how to build, test and lint it. C/C++, Rust, Python, JavaScript/TypeScript, Go and Java (Maven or Gradle) are built in; adding a language means writing a profile, not code. See [docs/profiles.md](docs/profiles.md).
+
+## Features
+
+- **Two providers.** Claude agents run with an Anthropic API key (Max, Ultra and Team plans include monthly API credits for this). ChatGPT agents run on the user's ChatGPT plan through "Sign in with ChatGPT": the browser opens, the user signs in and allows plan usage, and Codex runs the agent with that token.
+- **Agent tabs.** One tab per model, each in its own `git worktree`, so agents never touch each other's files or your working tree. Compare cost, diffs and verification results side by side, then accept one.
+- **Cost forecast.** Prompt tokens are counted exactly with Anthropic's token counting endpoint; total cost is shown as a range (p50 to p90) learned from your own past runs, with conservative defaults until there are five runs of the same kind.
+- **Predicted outcome.** A dry run with a small model in plan mode shows which files the agent would touch, without editing anything.
+- **Prompt suggestions.** A rule-based linter flags missing targets, missing acceptance criteria, optimizations without a metric, a missing language version and similar gaps. One click appends the fix.
+- **One-click skills (C++ for now).** "Full optimizations", "Strict sanitizers", "Low-latency rules" and "Project code style" are written to `.claude/skills/<name>/SKILL.md` and summarized in a managed block in `CLAUDE.md` and `AGENTS.md`. Skills you edit by hand are never overwritten or deleted.
+- **Automatic verification, per language.** The steps come from the detected profiles: for example CMake build with warnings, ctest, ASan + UBSan and clang-tidy for C++; cargo build, test and clippy for Rust; pytest, Ruff and mypy for Python. Independent steps run at the same time; a repository with `backend/` in Rust and `frontend/` in TypeScript runs both. C++ projects can add a Google Benchmark comparison against a clean `HEAD` baseline.
+- **Toolchain check.** Settings > Toolchain lists the tools the project's languages need, their versions, and how to install the missing ones.
+
+## Architecture
+
+```
+app/                 Tauri 2 desktop app
+  src/               React + TypeScript UI (Tailwind, Monaco diff editor, Zustand)
+  src-tauri/         Rust: process management, git worktrees, API key storage, verification pipeline,
+                     Sign in with ChatGPT (OAuth + PKCE on a loopback port), Codex app-server client
+core/                C++23 compute core ("agentcore"), a sidecar process
+  profiles/          built-in language profiles (JSON) and their schema, compiled into the core
+  include/agentcore  language profiles and detection, text scanning, project scan, pricing,
+                     forecast, prompt linter, report parsers (gcc, msvc, rustc, JUnit XML, SARIF,
+                     ctest, sanitizers), benchmark comparison, skills
+  tools/main.cpp     JSON-lines server on stdin/stdout, served by a thread pool
+  tests/ bench/      GoogleTest suite and Google Benchmark suite
+```
+
+The Rust layer starts processes and talks to the operating system; the C++ core does the parsing and number crunching. They talk over stdin/stdout, one JSON object per line:
+
+```json
+{"id": 7, "method": "prompt.lint", "params": {"prompt": "make it faster", "languages": ["Rust 2021 edition"]}}
+{"id": 7, "result": {"task_kind": "optimize", "issues": [ ... ]}}
+```
+
+## Performance work in the core
+
+Every optimization has a benchmark next to it (`core/bench/core_bench.cpp`). Measured on a 2-core Linux VM with GCC 13, `-O3`, LTO:
+
+| What | Plain version | Optimized | Technique |
+| --- | --- | --- | --- |
+| Token estimation, 64 KB | 495 MiB/s | 9.9 GiB/s | AVX2, 32 bytes per step, runtime CPU dispatch |
+| Token estimation, 16 MB | 529 MiB/s | 5.6 GiB/s | same (memory bound at this size) |
+| Token estimation, 64 MB | 4.1 GiB/s (1 thread) | 6.4 GiB/s (2 threads) | chunks on threads, cache-line padded results |
+| Project scan, 600 files | 6.3 ms (1 thread) | 3.9 ms (4 threads) | work stealing through one atomic counter |
+| Build log parsing | | 6.5 GiB/s | `string_view` everywhere, `memchr`-backed line splitting, one cheap reject per line |
+
+Where a technique does not pay off, it is not used: small inputs stay on one thread, because starting threads costs more than scanning a few megabytes. `constexpr` tables, `static_assert` checks and `std::string_view` are used throughout; `[[likely]]`/`[[unlikely]]` only mark branches whose bias is known (progress lines in build logs, the AVX2 path on modern CPUs). The binary is not built with `-march=native`, because it ships to other machines: the AVX2 path is chosen at runtime.
+
+## Requirements
+
+- CMake 3.25+ and a C++23 compiler: MSVC 17.8+ (Visual Studio 2022), GCC 13+ or Clang 17+ (to build the IDE's core)
+- Rust 1.80+ and Node.js 20+
+- Tauri's platform prerequisites: https://v2.tauri.app/start/prerequisites/
+- For Claude agents: the Claude agent CLI (`npm install -g @anthropic-ai/claude-code`) and an Anthropic API key, entered in Settings and stored in the OS credential store
+- For ChatGPT agents: the Codex CLI (`npm install -g @openai/codex`) and a ChatGPT Go, Plus, Pro or Business plan
+- For verification: the tools of your project's language (Settings > Toolchain shows which)
+
+## Build and run
+
+```bash
+cd app
+npm install
+npm run build:core     # builds core/ in Release and copies it next to the Tauri app
+npm run tauri dev      # development
+npm run tauri build    # installer for your platform
+```
+
+Core tests and benchmarks:
+
+```bash
+cd core
+cmake -S . -B build-dev -DCMAKE_BUILD_TYPE=Release
+cmake --build build-dev --parallel
+./build-dev/agentcore_tests
+./build-dev/agentcore_bench
+```
+
+Backend tests (worktrees, conflict handling when accepting a diff, the verification scheduler with real processes, project config trust, run records, the ChatGPT callback listener and PKCE):
+
+```bash
+cd app/src-tauri
+cargo test
+```
+
+To run whole sample projects through detection and the real tools (one folder per project in `SAMPLES_DIR`):
+
+```bash
+SAMPLES_DIR=/path/to/samples cargo test sample_projects -- --ignored --nocapture
+```
+
+## Project configuration
+
+Optional, in the project you open: `.agentic_ide/config.json`. It can fix the languages, change a step's command, add steps and, for C++, name a benchmark target:
+
+```json
+{ "benchmark_target": "bench_order_book" }
+```
+
+Commands from this file run only after you have seen and trusted them; see [docs/profiles.md](docs/profiles.md#project-settings-agentic_ideconfigjson). The IDE keeps its local data in `.agentic_ide/` (worktrees, build folders, run history) and adds a `.gitignore` there so none of it is committed, except `config.json`.
+
+## Notes before a public release
+
+- **ChatGPT plan usage** follows https://developers.openai.com/siwc/token-sharing-open-source. OpenAI documents it for open-source, locally hosted apps; a paid or remotely hosted version needs OpenAI's interest form first. Credentials are kept in the app's data folder, written atomically and user-only. Review OpenAI's UI/UX guidelines for the sign-in button before release: https://developers.openai.com/siwc/ui-ux-guidelines. The implementation is written from the protocol documentation; no code from OpenAI's devkit (non-commercial license) is included.
+- **Gemini.** Google does not allow third-party apps to use Google AI subscriptions; a Gemini provider would use a Google AI Studio or Vertex AI API key.
+- **Claude subscription login.** Anthropic does not allow third-party apps to offer claude.ai login or subscription rate limits without prior approval (see the note in https://code.claude.com/docs/en/agent-sdk/overview). The app therefore uses API keys. Add subscription login only with Anthropic's approval.
+- **Branding.** The UI calls the provider "Claude Agent". Anthropic's guidelines do not allow presenting it as "Claude Code".
+- **Prices** in `core/include/agentcore/pricing.hpp` were checked on 2026-11-30. The app can override them at runtime (`pricing.set`).
+- **Tested so far:** the core on Linux with GCC 13 (also under ASan + UBSan) and Clang 18; the app on Windows. Verification was run end to end on Linux with passing and failing sample projects in C++, Rust, Python, TypeScript and Go. Java detection is tested, but the Maven run could not download its plugins in the test environment. Sanitizers are Linux and macOS only for now.
+
+## Roadmap
+
+1. Language servers (LSP) for autocomplete and go-to-definition in each language.
+2. Skills for languages other than C++.
+3. Skill buttons that also set up tooling (add a Google Benchmark target and CMake presets).
+4. MSVC sanitizer support (`/fsanitize=address`).
+5. A Gemini provider (API key).
+6. Integrated terminal (xterm.js).

@@ -1,0 +1,235 @@
+# Language profiles
+
+Agentic IDE knows nothing about any language in its code. Everything language-specific lives in
+**profiles**: small JSON files that say how to recognise a project, which files belong to it, and
+how to build, test, lint and benchmark it. Adding a language means writing a profile, not code.
+
+The formal definition is [`core/profiles/profile.schema.json`](../core/profiles/profile.schema.json)
+(JSON Schema 2020-12). Every profile is validated against it when it is loaded.
+
+## Where profiles come from
+
+Three layers, later ones win:
+
+1. **Built-in** profiles in `core/profiles/*.json`, compiled into the app.
+2. **User** profiles in the app's data folder, `profiles/*.json`. A user profile with the same `id`
+   as a built-in one replaces it completely; a new `id` adds a language.
+3. **Project** settings in `.agentic_ide/config.json` inside the project. They can change the
+   commands of a step or add steps. Because a cloned repository could put any command there, the
+   IDE shows these commands and asks once whether to trust them before running anything.
+
+## Detection
+
+When a project is opened, every profile's `markers` are looked for in the project root and one
+folder below (for repositories that keep, for example, `backend/` and `frontend/` side by side).
+A project can match several profiles: a C++ library with Python bindings is both `cpp` and `python`,
+and verification runs the steps of each.
+
+A marker is an exact file name (`Cargo.toml`) or a wildcard on the extension (`*.csproj`).
+
+## Fields
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema_version` | yes | Always `1` for now. |
+| `id` | yes | Unique id, lower case: `cpp`, `python`, `rust`. |
+| `name` | yes | Shown in the IDE: `C/C++`, `Python`. |
+| `markers` | yes | Files that identify the project. |
+| `extensions` | yes | Source extensions, with the dot. These files appear in the explorer and count toward the token estimate. |
+| `file_names` | no | Extra files without such an extension: `CMakeLists.txt`, `Makefile`. |
+| `ignore_dirs` | no | Folders never scanned: `target`, `.venv`, `node_modules`. |
+| `monaco_language` | no | Editor highlighting language: `cpp`, `python`, `rust`, `typescript`. |
+| `version` | no | Rules to read the language version (see below). |
+| `steps` | yes | Verification steps, in order. May be empty. |
+| `agent_commands` | no | Programs Claude agents may run without asking, as `Bash(<name>:*)` permissions. Names with anything but letters, digits, `-`, `_`, `.` and `+` are ignored. |
+| `variants` | no | Alternative tool setups chosen by a marker file (Maven or Gradle). |
+
+### Version rules
+
+Tried in order, the first match wins. `pattern` is an ECMAScript regular expression applied to the
+file; capture group 1 is the version, and `label` shows it with `{1}`.
+
+```json
+"version": [
+  { "file": "CMakeLists.txt", "pattern": "CMAKE_CXX_STANDARD\\s+(\\d+)", "label": "C++{1}" },
+  { "file": "CMakeLists.txt", "pattern": "cxx_std_(\\d+)", "label": "C++{1}" }
+]
+```
+
+The label is used in the top bar, in prompt suggestions ("Use C++23…") and in the rules written to
+`CLAUDE.md` and `AGENTS.md`.
+
+### Steps
+
+Each step runs one program in the agent's worktree, then reads its result.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `build`, `test`, `lint`, `bench`, or any short id. |
+| `name`, `caption` | Text in the verification panel. |
+| `run` | Program and arguments, one item each. There is **no shell**, so quoting works the same on every platform. |
+| `run_windows` | Replaces `run` on Windows when the command differs. |
+| `pre`, `pre_windows` | Commands run before `run`, such as configuring a build. They are part of the same step, so the panel shows one result. |
+| `format` | How to read the result (table below). |
+| `report` | `stdout` (default): parse the output. `file`: the program writes a report to `{report}`. |
+| `files_extensions` | Limits `{files}` to these extensions, for example `.cpp` only for clang-tidy. |
+| `needs` | Steps that must pass first; otherwise this one is skipped. |
+| `tools` | Programs that must be installed (default: the first item of `run`). |
+| `optional` | Advisory: a missing tool skips the step, and a failure shows as a warning instead of failing verification. Use it for linters and type checkers. |
+| `when_files` | Run only if one of these files exists, such as `tsconfig.json`. |
+| `timeout_seconds` | Default 600. |
+| `env` | Extra environment variables. |
+| `platforms` | Restrict to `windows`, `macos`, `linux`. |
+
+Programs are looked up on `PATH` the way the operating system does it, so on Windows `npm`, `mvn`
+or `npx` find their `.cmd` launchers without `run_windows`. A program with a slash in it (`./gradlew`)
+is a path relative to the step's folder. A build output that is not where the step says is searched
+for below that folder, because multi-config generators (Visual Studio, Xcode) add `Release/`.
+
+Placeholders, expanded inside each `run` and `pre` item:
+
+| Placeholder | Value |
+| --- | --- |
+| `{root}` | The step's folder in the worktree being verified: the worktree itself, or the subfolder where the language was detected. Steps also run in this folder. |
+| `{build_dir}` | A build folder for this agent and profile, outside the worktree, so build output never shows up as a change. |
+| `{report}` | A file for tools that write a report. It is deleted before the step runs, so an old report is never read. |
+| `{files}` | The changed files with this profile's extensions (or the step's `files_extensions`), **one argument each**. If there are none, the step is skipped. |
+
+### Formats
+
+A handful of formats cover almost every tool, so new languages rarely need new code.
+
+| Format | Reads | Typical tools |
+| --- | --- | --- |
+| `exit-code` | Pass or fail from the exit code; the log is shown as is. | Anything |
+| `gcc` | `file:line:col: error: text`; the column and the level are optional | GCC, Clang, Go, mypy, javac |
+| `msvc` | `file(line,col): error CODE: text` | MSVC, TypeScript `tsc`, C# |
+| `rustc` | `error[E0425]: text` followed by `--> file:line:col` | rustc, cargo, clippy |
+| `junit` | JUnit XML test report | pytest, Jest, Maven, Gradle, `go-junit-report`, cargo-nextest, ctest |
+| `sarif` | SARIF 2.1 lint report | Ruff, ESLint, Semgrep, CodeQL |
+| `ctest` | ctest summary lines | ctest |
+| `sanitizers` | AddressSanitizer, UBSan, ThreadSanitizer reports | C, C++ |
+| `google-benchmark` | Google Benchmark JSON, compared with the same benchmark built from `HEAD` | C, C++ |
+
+## Example: Python
+
+```json
+{
+  "schema_version": 1,
+  "id": "python",
+  "name": "Python",
+  "markers": ["pyproject.toml", "requirements.txt", "setup.py"],
+  "extensions": [".py", ".pyi"],
+  "ignore_dirs": [".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
+  "monaco_language": "python",
+  "version": [
+    { "file": "pyproject.toml", "pattern": "requires-python\\s*=\\s*\"[^0-9]*([0-9]+\\.[0-9]+)", "label": "Python {1}" }
+  ],
+  "steps": [
+    {
+      "id": "test", "name": "Tests", "caption": "pytest",
+      "run": ["pytest", "-q", "--junitxml={report}"],
+      "format": "junit", "report": "file"
+    },
+    {
+      "id": "lint", "name": "Lint", "caption": "ruff",
+      "run": ["ruff", "check", "--output-format", "sarif", "{files}"],
+      "format": "sarif", "optional": true
+    },
+    {
+      "id": "types", "name": "Types", "caption": "mypy",
+      "run": ["mypy", "{files}"],
+      "format": "gcc", "optional": true
+    }
+  ],
+  "agent_commands": ["python", "pytest", "ruff", "mypy"]
+}
+```
+
+## Example: Java with Maven or Gradle
+
+```json
+{
+  "schema_version": 1,
+  "id": "java",
+  "name": "Java",
+  "markers": ["pom.xml", "build.gradle", "build.gradle.kts"],
+  "extensions": [".java"],
+  "ignore_dirs": ["target", "build", ".gradle"],
+  "monaco_language": "java",
+  "steps": [],
+  "variants": [
+    {
+      "when": ["pom.xml"], "name": "Maven",
+      "steps": [
+        { "id": "test", "name": "Tests", "caption": "mvn test", "run": ["mvn", "-q", "test"], "format": "exit-code" }
+      ],
+      "agent_commands": ["mvn"]
+    },
+    {
+      "when": ["build.gradle", "build.gradle.kts"], "name": "Gradle",
+      "steps": [
+        { "id": "test", "name": "Tests", "caption": "gradle test", "run": ["./gradlew", "test"], "run_windows": ["gradlew.bat", "test"], "format": "exit-code" }
+      ],
+      "agent_commands": ["gradle", "gradlew"]
+    }
+  ]
+}
+```
+
+### Results
+
+Steps whose `needs` have all passed (or only warned) run together, so tests and lint, or two
+languages, run at the same time. A step is:
+
+| Status | When |
+| --- | --- |
+| `pass` | It succeeded with no findings. |
+| `warn` | It succeeded with warnings, or an `optional` step failed. Dependent steps still run. |
+| `fail` | It failed, failing tests were reported, or it ran past `timeout_seconds`. |
+| `missing` | A tool in `tools` is not installed. Settings > Toolchain shows how to install it. |
+| `skipped` | A step it needs did not pass, `{files}` was empty, no tests were found, or the user stopped verification. |
+
+A test report with zero tests is `skipped`, not `pass`: nothing was proven.
+
+## Project settings: `.agentic_ide/config.json`
+
+```json
+{
+  "profiles": ["cpp", "python"],
+  "steps": {
+    "cpp": {
+      "test": { "run": ["ctest", "--test-dir", "{build_dir}", "-L", "fast", "--output-junit", "{report}"], "format": "junit", "report": "file" }
+    }
+  },
+  "extra_steps": [
+    { "id": "e2e", "name": "E2E", "run": ["npm", "run", "e2e"], "format": "exit-code", "timeout_seconds": 1200 }
+  ]
+}
+```
+
+- `profiles` (optional) fixes the languages instead of detecting them.
+- `steps` changes fields of a step of a profile, by profile id and step id. The changed step is
+  validated again; if it is invalid, the profile's own step is used and the error is shown.
+- `extra_steps` adds steps that run after all profile steps. Their `needs` may only name earlier
+  extra steps.
+- `benchmark_target` (C++ only) names a Google Benchmark target. A `benchmark` step builds it in the
+  agent's worktree and in a clean checkout of `HEAD`, runs both and compares them.
+
+Git sees only this file inside `.agentic_ide/` (everything else there is local data), so a team can
+commit it. The file is always read from your project folder, never from an agent's worktree, so an
+agent cannot add commands to its own verification.
+
+Every command this file adds is shown before it first runs, and runs only if you trust it. Trust is
+stored per project as a hash of the commands, outside the project; any change asks again. You can
+also run verification without the file's commands.
+
+## Writing a new profile
+
+1. Copy the closest built-in profile into the user `profiles/` folder and give it a new `id`.
+2. Set `markers`, `extensions` and `ignore_dirs`.
+3. Add steps. If the test runner can write JUnit XML and the linter SARIF, use those formats; any
+   other tool works with `exit-code`.
+4. Open a project of that language. Its steps show up in the verification panel and its tools in
+   Settings > Toolchain, with install hints for the missing ones. If the profile is invalid, a
+   message names the file and the field that is wrong, and the other profiles keep working.

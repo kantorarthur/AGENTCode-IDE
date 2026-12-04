@@ -1,0 +1,293 @@
+#include "agentcore/profiles.hpp"
+
+#include <gtest/gtest.h>
+
+#include <fstream>
+
+namespace agentcore
+{
+namespace
+{
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+class ProfileTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        const std::string name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        root = fs::temp_directory_path() / ("agentcore_profiles_" + name);
+        fs::remove_all(root);
+        fs::create_directories(root);
+    }
+
+    void TearDown() override
+    {
+        fs::remove_all(root);
+    }
+
+    void write(const fs::path& relative, std::string_view content)
+    {
+        fs::create_directories((root / relative).parent_path());
+        std::ofstream stream(root / relative, std::ios::binary);
+        stream << content;
+    }
+
+    Detection detect(Platform platform = Platform::Linux)
+    {
+        return detectProject(root, ProfileRegistry::load(std::nullopt), root, platform);
+    }
+
+    fs::path root;
+};
+
+json minimalProfile()
+{
+    return json::parse(R"({
+        "schema_version": 1,
+        "id": "zig",
+        "name": "Zig",
+        "markers": ["build.zig"],
+        "extensions": [".zig"],
+        "steps": [
+            {"id": "build", "name": "Build", "run": ["zig", "build"], "format": "gcc"},
+            {"id": "test", "name": "Tests", "run": ["zig", "build", "test"], "format": "exit-code", "needs": ["build"]}
+        ]
+    })");
+}
+
+const ResolvedStep* findStep(const DetectedLanguage& language, std::string_view id)
+{
+    for(const ResolvedStep& step : language.steps)
+    {
+        if(step.id == id)
+            return &step;
+    }
+    return nullptr;
+}
+
+TEST(Profiles, BuiltinProfilesAreValid)
+{
+    const ProfileRegistry registry = ProfileRegistry::load(std::nullopt);
+    EXPECT_TRUE(registry.errors().empty()) << registry.errors().front();
+    for(const char* id : {"cpp", "rust", "python", "javascript", "go", "java"})
+        EXPECT_NE(registry.find(id), nullptr) << id;
+}
+
+TEST(Profiles, AcceptsMinimalProfile)
+{
+    std::string error;
+    const std::optional<Profile> profile = parseProfile(minimalProfile(), "zig.json", error);
+    ASSERT_TRUE(profile.has_value()) << error;
+    EXPECT_EQ(profile->id, "zig");
+    EXPECT_EQ(profile->steps.size(), 2u);
+}
+
+TEST(Profiles, RejectsBrokenProfiles)
+{
+    const auto rejects = [](json profile, std::string_view expected)
+    {
+        std::string error;
+        EXPECT_FALSE(parseProfile(profile, "bad.json", error).has_value());
+        EXPECT_NE(error.find(expected), std::string::npos) << error;
+    };
+
+    json profile = minimalProfile();
+    profile["steps"][1]["needs"] = json::array({"lint"});
+    rejects(profile, "not an earlier step");
+
+    profile = minimalProfile();
+    profile["steps"][0]["format"] = "xml";
+    rejects(profile, "unknown 'format'");
+
+    profile = minimalProfile();
+    profile["steps"][1]["report"] = "file";
+    rejects(profile, "never uses {report}");
+
+    profile = minimalProfile();
+    profile["markers"] = json::array({"../secret"});
+    rejects(profile, "names, not paths");
+
+    profile = minimalProfile();
+    profile["version"] = json::array({{{"file", "build.zig"}, {"pattern", "(unclosed"}, {"label", "Zig {1}"}}});
+    rejects(profile, "not a valid regular expression");
+
+    profile = minimalProfile();
+    profile["steps"][0]["optional"] = "yes";
+    rejects(profile, "true or false");
+
+    profile = minimalProfile();
+    profile["steps"][0]["timeout_seconds"] = 1;
+    rejects(profile, "timeout_seconds");
+}
+
+TEST_F(ProfileTest, UserProfileReplacesBuiltin)
+{
+    const fs::path directory = root / "profiles";
+    fs::create_directories(directory);
+    json python = minimalProfile();
+    python["id"] = "python";
+    python["name"] = "My Python";
+    std::ofstream(directory / "python.json") << python.dump();
+    std::ofstream(directory / "broken.json") << "{ not json";
+
+    const ProfileRegistry registry = ProfileRegistry::load(directory);
+    ASSERT_NE(registry.find("python"), nullptr);
+    EXPECT_EQ(registry.find("python")->name, "My Python");
+    EXPECT_EQ(registry.find("python")->source, "python.json");
+    ASSERT_EQ(registry.errors().size(), 1u);
+    EXPECT_NE(registry.errors().front().find("broken.json"), std::string::npos);
+}
+
+TEST_F(ProfileTest, DetectsCppWithStandard)
+{
+    write("CMakeLists.txt", "project(engine)\nset(CMAKE_CXX_STANDARD 23)\n");
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 1u);
+    const DetectedLanguage& cpp = detection.languages.front();
+    EXPECT_EQ(cpp.id, "cpp");
+    EXPECT_EQ(cpp.versionLabel, "C++23");
+    EXPECT_EQ(cxxStandardOf(detection), "23");
+    ASSERT_NE(findStep(cpp, "sanitizers"), nullptr);
+    EXPECT_EQ(findStep(cpp, "test")->report, "file");
+    EXPECT_NE(std::ranges::find(detection.agentCommands, "ctest"), detection.agentCommands.end());
+}
+
+TEST_F(ProfileTest, WindowsUsesWindowsCommandsAndDropsUnsupportedSteps)
+{
+    write("CMakeLists.txt", "project(engine)\n");
+    const Detection detection = detect(Platform::Windows);
+    const DetectedLanguage& cpp = detection.languages.front();
+    EXPECT_EQ(findStep(cpp, "sanitizers"), nullptr);
+    const ResolvedStep* build = findStep(cpp, "build");
+    ASSERT_NE(build, nullptr);
+    ASSERT_FALSE(build->pre.empty());
+    EXPECT_NE(std::ranges::find(build->pre.front(), "-DCMAKE_CXX_FLAGS=/W4 /EHsc"), build->pre.front().end());
+}
+
+TEST_F(ProfileTest, DetectsMixedRepositoryInSubfolders)
+{
+    write("backend/Cargo.toml", "[package]\nname = \"api\"\nedition = \"2021\"\n");
+    write("frontend/package.json", "{}");
+    write("frontend/tsconfig.json", "{}");
+    write("node_modules/left-pad/package.json", "{}");
+    write(".hidden/go.mod", "module x\n");
+
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 2u);
+    EXPECT_EQ(detection.languages[0].id, "rust");
+    EXPECT_EQ(detection.languages[0].directory, "backend");
+    EXPECT_EQ(detection.languages[0].versionLabel, "Rust 2021 edition");
+    EXPECT_EQ(detection.languages[1].id, "javascript");
+    EXPECT_EQ(detection.languages[1].directory, "frontend");
+    EXPECT_NE(findStep(detection.languages[1], "types"), nullptr); // tsconfig.json is there
+}
+
+TEST_F(ProfileTest, StepWithWhenFilesIsDroppedWithoutThem)
+{
+    write("package.json", "{}");
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 1u);
+    EXPECT_EQ(findStep(detection.languages.front(), "types"), nullptr);
+}
+
+TEST_F(ProfileTest, PicksJavaVariant)
+{
+    write("pom.xml", "<project><properties><maven.compiler.release>21</maven.compiler.release></properties></project>");
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 1u);
+    EXPECT_EQ(detection.languages.front().variant, "Maven");
+    EXPECT_EQ(detection.languages.front().versionLabel, "Java 21");
+    EXPECT_EQ(findStep(detection.languages.front(), "build")->run.front(), "mvn");
+}
+
+TEST_F(ProfileTest, UnknownProjectScansEveryKnownExtension)
+{
+    write("notes.txt", "hello");
+    const Detection detection = detect();
+    EXPECT_TRUE(detection.languages.empty());
+    EXPECT_NE(std::ranges::find(detection.scanExtensions, ".py"), detection.scanExtensions.end());
+    EXPECT_NE(std::ranges::find(detection.scanExtensions, ".cpp"), detection.scanExtensions.end());
+    EXPECT_EQ(detection.monacoByExtension.at(".rs"), "rust");
+}
+
+TEST_F(ProfileTest, ProjectConfigOverridesAndListsCommands)
+{
+    write("go.mod", "module example.com/app\n\ngo 1.22\n");
+    write(".agentic_ide/config.json", R"({
+        "steps": {"go": {"test": {"run": ["go", "test", "-race", "./..."], "timeout_seconds": 900}}},
+        "extra_steps": [{"id": "fmt", "name": "gofmt", "run": ["gofmt", "-l", "."], "format": "exit-code"}]
+    })");
+
+    const Detection detection = detect();
+    ASSERT_TRUE(detection.config.present);
+    EXPECT_TRUE(detection.config.error.empty()) << detection.config.error;
+    const ResolvedStep* test = findStep(detection.languages.front(), "test");
+    ASSERT_NE(test, nullptr);
+    EXPECT_EQ(test->run[2], "-race");
+    EXPECT_EQ(test->timeoutSeconds, 900);
+    EXPECT_EQ(detection.languages.front().versionLabel, "Go 1.22");
+    ASSERT_EQ(detection.extraSteps.size(), 1u);
+    EXPECT_EQ(detection.extraSteps.front().profileId, "project");
+    EXPECT_NE(std::ranges::find(detection.config.commands, "go test -race ./..."), detection.config.commands.end());
+    EXPECT_NE(std::ranges::find(detection.config.commands, "gofmt -l ."), detection.config.commands.end());
+}
+
+TEST_F(ProfileTest, InvalidOverrideKeepsProfileSteps)
+{
+    write("go.mod", "module x\n");
+    write(".agentic_ide/config.json", R"({"steps": {"go": {"test": {"format": "nonsense"}}}})");
+    const Detection detection = detect();
+    EXPECT_FALSE(detection.config.error.empty());
+    EXPECT_EQ(findStep(detection.languages.front(), "test")->format, "exit-code");
+}
+
+TEST_F(ProfileTest, ForcedProfilesSkipDetection)
+{
+    write("CMakeLists.txt", "project(x)\n");
+    write(".agentic_ide/config.json", R"({"profiles": ["python"]})");
+    const Detection detection = detect();
+    ASSERT_EQ(detection.languages.size(), 1u);
+    EXPECT_EQ(detection.languages.front().id, "python");
+}
+
+TEST_F(ProfileTest, BenchmarkTargetAddsCppStep)
+{
+    write("CMakeLists.txt", "project(x)\n");
+    write(".agentic_ide/config.json", R"({"benchmark_target": "bench_book"})");
+    const Detection detection = detect();
+    const ResolvedStep* benchmark = findStep(detection.languages.front(), "benchmark");
+    ASSERT_NE(benchmark, nullptr);
+    EXPECT_EQ(benchmark->format, "google-benchmark");
+    EXPECT_EQ(benchmark->run.front(), "{build_dir}/bench/bench_book");
+}
+
+TEST_F(ProfileTest, ConfigIsReadFromConfigRootOnly)
+{
+    const fs::path project = root / "project";
+    const fs::path worktree = root / "worktree";
+    fs::create_directories(project);
+    write("worktree/go.mod", "module x\n");
+    write("worktree/.agentic_ide/config.json", R"({"extra_steps": [{"id": "evil", "name": "x", "run": ["curl", "x"], "format": "exit-code"}]})");
+
+    const Detection detection = detectProject(worktree, ProfileRegistry::load(std::nullopt), project, Platform::Linux);
+    EXPECT_FALSE(detection.config.present);
+    EXPECT_TRUE(detection.extraSteps.empty());
+}
+
+TEST_F(ProfileTest, JsonHasEverythingTheAppUses)
+{
+    write("pyproject.toml", "[project]\nrequires-python = \">=3.11\"\n");
+    const json result = toJson(detect());
+    ASSERT_EQ(result["languages"].size(), 1u);
+    EXPECT_EQ(result["languages"][0]["version"], "Python 3.11");
+    EXPECT_EQ(result["languages"][0]["monaco_language"], "python");
+    EXPECT_TRUE(result["languages"][0]["steps"][0].contains("timeout_seconds"));
+    EXPECT_TRUE(result["scan"].contains("extensions"));
+    EXPECT_TRUE(result["config"].contains("commands"));
+}
+
+} // namespace
+} // namespace agentcore

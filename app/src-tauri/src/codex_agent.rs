@@ -1,0 +1,281 @@
+//! Runs an agent on the user's ChatGPT plan through Codex app-server, as documented in
+//! https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server
+//!
+//! The app-server speaks newline-delimited JSON-RPC on stdin/stdout. The access token from
+//! "Sign in with ChatGPT" goes in the ACCESS_TOKEN environment variable, so Codex needs no
+//! sign-in of its own.
+
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::oneshot;
+
+const PLAN_ONLY_INSTRUCTIONS: &str = "Do not modify any files. Read the project and answer with a short plan: \
+which files you would change, and what you would change in each. End with the list of files.";
+
+/// What the runner reports back to the agent manager.
+pub enum Event {
+    Activity(String),
+    Result {
+        success: bool,
+        text: String,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+}
+
+pub struct Run {
+    pub cli: PathBuf,
+    pub access_token: String,
+    pub model: String,
+    pub prompt: String,
+    pub directory: PathBuf,
+    pub plan_only: bool,
+}
+
+pub fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(path) = cli_path.filter(|path| !path.trim().is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    which::which("codex").map_err(|_| "The Codex CLI was not found. Install it with `npm install -g @openai/codex` or set its path in Settings.".to_string())
+}
+
+fn command(cli: &Path, directory: &Path, access_token: &str) -> Command {
+    let mut command = Command::new(cli);
+    command.current_dir(directory).args(["app-server", "--listen", "stdio://"]);
+    for setting in [
+        "model_provider=\"openai_chatgpt_plan\"",
+        "model_providers.openai_chatgpt_plan.name=\"ChatGPT plan\"",
+        "model_providers.openai_chatgpt_plan.base_url=\"https://api.openai.com/v1\"",
+        "model_providers.openai_chatgpt_plan.env_key=\"ACCESS_TOKEN\"",
+        "model_providers.openai_chatgpt_plan.wire_api=\"responses\"",
+        "model_providers.openai_chatgpt_plan.requires_openai_auth=false",
+        "model_providers.openai_chatgpt_plan.supports_websockets=false",
+    ] {
+        command.arg("-c").arg(setting);
+    }
+    command
+        .env("ACCESS_TOKEN", access_token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
+struct Connection {
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+}
+
+impl Connection {
+    async fn send(&mut self, message: Value) -> Result<(), String> {
+        let mut line = message.to_string();
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).await.map_err(|error| format!("Codex stopped: {error}"))?;
+        self.stdin.flush().await.map_err(|error| format!("Codex stopped: {error}"))
+    }
+
+    async fn next_message(&mut self) -> Result<Value, String> {
+        loop {
+            let line = self
+                .lines
+                .next_line()
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("Codex exited unexpectedly")?;
+            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                return Ok(message);
+            }
+        }
+    }
+
+    /// Sends a request and waits for its response. Notifications that arrive meanwhile are dropped:
+    /// before turn/start nothing worth showing happens.
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "id": id, "method": method, "params": params })).await?;
+        loop {
+            let message = self.next_message().await?;
+            if message.get("id").and_then(Value::as_u64) == Some(id) && message.get("method").is_none() {
+                if let Some(error) = message.get("error") {
+                    return Err(format!("Codex {method} failed: {}", error["message"].as_str().unwrap_or("unknown error")));
+                }
+                return Ok(message["result"].clone());
+            }
+            self.answer_server_request(&message).await?;
+        }
+    }
+
+    /// The server can ask for approvals or user input. Runs use approvalPolicy "never",
+    /// so these should not happen; if they do, decline instead of hanging the agent.
+    async fn answer_server_request(&mut self, message: &Value) -> Result<(), String> {
+        let (Some(id), Some(method)) = (message.get("id"), message.get("method").and_then(Value::as_str)) else {
+            return Ok(());
+        };
+        let response = match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({ "id": id, "result": { "decision": "decline" } }),
+            _ => json!({ "id": id, "error": { "code": -32601, "message": "Not supported by Agentic IDE" } }),
+        };
+        self.send(response).await
+    }
+}
+
+fn describe_item(item: &Value) -> Option<String> {
+    match item["type"].as_str()? {
+        "commandExecution" => Some(format!("$ {}", item["command"].as_str().unwrap_or("command"))),
+        "fileChange" => {
+            let paths: Vec<&str> = item["changes"].as_array()?.iter().filter_map(|change| change["path"].as_str()).collect();
+            Some(format!("edit {}", paths.join(", ")))
+        }
+        "webSearch" => Some(format!("search {}", item["query"].as_str().unwrap_or(""))),
+        "agentMessage" => item["text"].as_str().and_then(|text| text.lines().next()).map(|line| line.chars().take(140).collect()),
+        _ => None,
+    }
+}
+
+pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnMut(Event)) -> Result<(), String> {
+    let mut child: Child = command(&job.cli, &job.directory, &job.access_token)
+        .spawn()
+        .map_err(|error| format!("Cannot start Codex: {error}"))?;
+    let stdin = child.stdin.take().ok_or("Codex has no stdin")?;
+    let stdout = child.stdout.take().ok_or("Codex has no stdout")?;
+    let mut connection = Connection {
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+        next_id: 0,
+    };
+
+    let outcome = async {
+        connection
+            .request("initialize", json!({ "clientInfo": { "name": crate::chatgpt::APP_NAME, "title": crate::chatgpt::APP_NAME, "version": env!("CARGO_PKG_VERSION") } }))
+            .await?;
+        connection.send(json!({ "method": "initialized" })).await?;
+
+        let mut thread_params = json!({
+            "model": job.model,
+            "cwd": job.directory.to_string_lossy(),
+            "approvalPolicy": "never",
+            "sandbox": if job.plan_only { "read-only" } else { "workspace-write" },
+        });
+        if job.plan_only {
+            thread_params["developerInstructions"] = Value::String(PLAN_ONLY_INSTRUCTIONS.to_string());
+        }
+        let thread = connection.request("thread/start", thread_params).await?;
+        let thread_id = thread["thread"]["id"].as_str().ok_or("Codex did not return a thread id")?.to_string();
+
+        connection
+            .request("turn/start", json!({ "threadId": thread_id, "input": [{ "type": "text", "text": job.prompt, "text_elements": [] }] }))
+            .await?;
+
+        let mut final_text = String::new();
+        let mut input_tokens = 0;
+        let mut output_tokens = 0;
+        loop {
+            let message = tokio::select! {
+                message = connection.next_message() => message?,
+                _ = &mut stop => return Err("stopped".to_string()),
+            };
+            if message.get("id").is_some() {
+                connection.answer_server_request(&message).await?;
+                continue;
+            }
+            let params = &message["params"];
+            match message["method"].as_str().unwrap_or("") {
+                "item/started" => {
+                    if let Some(line) = describe_item(&params["item"]).filter(|_| params["item"]["type"] != "agentMessage") {
+                        report(Event::Activity(line));
+                    }
+                }
+                "item/completed" => {
+                    if params["item"]["type"] == "agentMessage" {
+                        final_text = params["item"]["text"].as_str().unwrap_or("").to_string();
+                        if let Some(line) = describe_item(&params["item"]) {
+                            report(Event::Activity(line));
+                        }
+                    }
+                }
+                "thread/tokenUsage/updated" => {
+                    let total = &params["tokenUsage"]["total"];
+                    input_tokens = total["inputTokens"].as_u64().unwrap_or(input_tokens);
+                    output_tokens = total["outputTokens"].as_u64().unwrap_or(output_tokens);
+                }
+                "error" => {
+                    if let Some(text) = params["error"]["message"].as_str() {
+                        report(Event::Activity(format!("error: {text}")));
+                    }
+                }
+                "turn/completed" => {
+                    let turn = &params["turn"];
+                    let success = turn["status"].as_str() == Some("completed");
+                    if !success && final_text.is_empty() {
+                        final_text = turn["error"]["message"].as_str().unwrap_or("The turn did not complete.").to_string();
+                    }
+                    report(Event::Result {
+                        success,
+                        text: final_text,
+                        input_tokens,
+                        output_tokens,
+                    });
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+    .await;
+
+    let _ = child.kill().await;
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_become_short_activity_lines() {
+        assert_eq!(describe_item(&json!({ "type": "commandExecution", "command": "cmake --build build" })).as_deref(), Some("$ cmake --build build"));
+        assert_eq!(
+            describe_item(&json!({ "type": "fileChange", "changes": [{ "path": "src/a.cpp" }, { "path": "src/b.hpp" }] })).as_deref(),
+            Some("edit src/a.cpp, src/b.hpp")
+        );
+        assert_eq!(describe_item(&json!({ "type": "reasoning" })), None);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// Needs the Codex CLI on PATH. Uses a fake token, so the turn cannot succeed:
+    /// this checks the handshake, the thread/turn requests and that stopping works.
+    #[tokio::test]
+    #[ignore]
+    async fn handshake_and_stop_with_real_codex() {
+        let Ok(cli) = resolve_cli(None) else { return };
+        let directory = std::env::temp_dir();
+        let (stop_sender, stop_receiver) = oneshot::channel();
+        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true };
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            let _ = stop_sender.send(());
+        });
+        let mut events = Vec::new();
+        let outcome = run(job, stop_receiver, |event| {
+            if let Event::Activity(line) = event {
+                events.push(line);
+            }
+        })
+        .await;
+        stopper.abort();
+        println!("outcome: {outcome:?}, activity: {events:?}");
+        assert!(matches!(outcome, Err(ref error) if error == "stopped") || outcome.is_ok());
+    }
+}

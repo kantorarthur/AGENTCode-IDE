@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "rust",
+  "name": "Rust",
+  "markers": ["Cargo.toml"],
+  "extensions": [".rs"],
+  "file_names": ["Cargo.toml", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml"],
+  "ignore_dirs": ["target"],
+  "monaco_language": "rust",
+  "version": [
+    { "file": "Cargo.toml", "pattern": "rust-version\\s*=\\s*\"([0-9.]+)\"", "label": "Rust {1}" },
+    { "file": "Cargo.toml", "pattern": "edition\\s*=\\s*\"(\\d+)\"", "label": "Rust {1} edition" }
+  ],
+  "steps": [
+    {
+      "id": "build",
+      "name": "Build",
+      "caption": "cargo build",
+      "run": ["cargo", "build", "--all-targets", "--target-dir", "{build_dir}"],
+      "format": "rustc",
+      "env": { "CARGO_TERM_COLOR": "never" },
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "test",
+      "name": "Tests",
+      "caption": "cargo test",
+      "run": ["cargo", "test", "--target-dir", "{build_dir}"],
+      "format": "exit-code",
+      "env": { "CARGO_TERM_COLOR": "never" },
+      "needs": ["build"],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "lint",
+      "name": "Clippy",
+      "caption": "cargo clippy",
+      "run": ["cargo", "clippy", "--all-targets", "--target-dir", "{build_dir}"],
+      "format": "rustc",
+      "env": { "CARGO_TERM_COLOR": "never" },
+      "needs": ["build"],
+      "tools": ["cargo-clippy"],
+      "optional": true
+    }
+  ],
+  "agent_commands": ["cargo", "rustc", "rustfmt"]
+}

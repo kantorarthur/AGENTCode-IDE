@@ -1,0 +1,21 @@
+# C++ core
+core/build/
+core/build-*/
+core/cmake-build-*/
+
+# App
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/binaries/
+app/src-tauri/gen/
+
+# Local data the IDE writes into projects
+.agentic_ide/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.tsbuildinfo

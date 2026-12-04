@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "go",
+  "name": "Go",
+  "markers": ["go.mod"],
+  "extensions": [".go"],
+  "file_names": ["go.mod", "go.sum", "go.work"],
+  "ignore_dirs": ["vendor"],
+  "monaco_language": "go",
+  "version": [
+    { "file": "go.mod", "pattern": "(?:^|\\n)go\\s+(\\d+\\.\\d+)", "label": "Go {1}" }
+  ],
+  "steps": [
+    {
+      "id": "build",
+      "name": "Build",
+      "caption": "go build",
+      "run": ["go", "build", "./..."],
+      "format": "gcc",
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "test",
+      "name": "Tests",
+      "caption": "go test",
+      "run": ["go", "test", "./..."],
+      "format": "exit-code",
+      "needs": ["build"],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "lint",
+      "name": "Vet",
+      "caption": "go vet",
+      "run": ["go", "vet", "./..."],
+      "format": "gcc",
+      "needs": ["build"]
+    }
+  ],
+  "agent_commands": ["go", "gofmt"]
+}
