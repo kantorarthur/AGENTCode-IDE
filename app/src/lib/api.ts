@@ -45,6 +45,8 @@ export interface DetectedLanguage {
   variant: string;
   version: string;
   monaco_language: string;
+  /** Recognised by its source files: the project has no build file, so verification has no steps. */
+  from_files_only?: boolean;
   /** The project's Build and Run rule for this platform; null when the profile has none. */
   run: { targets?: "cmake" } | null;
 }
@@ -200,6 +202,13 @@ export interface ToolStatus {
   hint: string;
   neededBy: string[];
   optional: boolean;
+  installable: boolean;
+}
+
+export interface MissingTool {
+  tool: string;
+  hint: string;
+  installable: boolean;
 }
 
 export interface ChangedFile {
@@ -297,6 +306,7 @@ export const api = {
   runInput: (text: string) => invoke<boolean>("run_input", { text }),
   runCloseInput: () => invoke<boolean>("run_close_input"),
   runStop: () => invoke<boolean>("run_stop"),
+  installTool: (tool: string) => invoke<void>("install_tool", { tool }),
   runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>

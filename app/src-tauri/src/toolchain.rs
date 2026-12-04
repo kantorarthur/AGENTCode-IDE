@@ -22,38 +22,145 @@ pub struct ToolStatus {
     pub needed_by: Vec<String>,
     /// True when every step that uses it is optional: verification works without it.
     pub optional: bool,
+    /// An Install button can open the installer or the download page.
+    pub installable: bool,
+}
+
+/// The C/C++ compiler is not one program: MSVC (found by CMake through the Visual Studio
+/// installer), GCC or Clang. Profiles name it with this pseudo tool.
+pub const CXX_COMPILER: &str = "c++ compiler";
+
+/// How to install a tool on one platform.
+#[derive(Clone, Copy)]
+enum Install {
+    /// A package-manager command, run in a terminal window the user can see and answer.
+    Command(&'static str),
+    /// No good one-line install: the official download page.
+    Page(&'static str),
+}
+
+struct InstallSpec {
+    windows: Install,
+    mac: Install,
+    linux: Install,
+}
+
+fn install_spec(tool: &str) -> Option<InstallSpec> {
+    use Install::{Command, Page};
+    let spec = |windows, mac, linux| Some(InstallSpec { windows, mac, linux });
+    match tool {
+        CXX_COMPILER => spec(
+            Command("winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override \"--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\""),
+            Command("xcode-select --install"),
+            Command("sudo apt install build-essential"),
+        ),
+        "cmake" | "ctest" => spec(Command("winget install --id Kitware.CMake -e"), Command("brew install cmake"), Command("sudo apt install cmake")),
+        "clang-tidy" | "clang-format" => spec(Command("winget install --id LLVM.LLVM -e"), Command("brew install llvm"), Command("sudo apt install clang-tidy clang-format")),
+        "cargo" | "rustc" | "rustfmt" => spec(Command("winget install --id Rustlang.Rustup -e"), Page("https://rustup.rs"), Page("https://rustup.rs")),
+        "cargo-clippy" => spec(Command("rustup component add clippy"), Command("rustup component add clippy"), Command("rustup component add clippy")),
+        "python" | "python3" => spec(Command("winget install --id Python.Python.3.12 -e"), Command("brew install python"), Command("sudo apt install python3")),
+        "pytest" | "ruff" | "mypy" => {
+            let command = match tool {
+                "pytest" => "python -m pip install pytest",
+                "ruff" => "python -m pip install ruff",
+                _ => "python -m pip install mypy",
+            };
+            spec(Command(command), Command(command), Command(command))
+        }
+        "node" | "npm" | "npx" => spec(Command("winget install --id OpenJS.NodeJS.LTS -e"), Command("brew install node"), Page("https://nodejs.org/en/download")),
+        "pnpm" => spec(Command("npm install -g pnpm"), Command("npm install -g pnpm"), Command("npm install -g pnpm")),
+        "yarn" => spec(Command("npm install -g yarn"), Command("npm install -g yarn"), Command("npm install -g yarn")),
+        "go" | "gofmt" => spec(Command("winget install --id GoLang.Go -e"), Command("brew install go"), Page("https://go.dev/dl")),
+        "mvn" => spec(Command("winget install --id Apache.Maven -e"), Command("brew install maven"), Command("sudo apt install maven")),
+        "gradle" => spec(Page("https://gradle.org/install"), Command("brew install gradle"), Page("https://gradle.org/install")),
+        "java" | "javac" => spec(Command("winget install --id EclipseAdoptium.Temurin.21.JDK -e"), Command("brew install --cask temurin"), Command("sudo apt install openjdk-21-jdk")),
+        _ => None,
+    }
+}
+
+fn install_for_this_platform(tool: &str) -> Option<Install> {
+    let spec = install_spec(tool)?;
+    Some(if cfg!(windows) {
+        spec.windows
+    } else if cfg!(target_os = "macos") {
+        spec.mac
+    } else {
+        spec.linux
+    })
 }
 
 /// How to install a tool, for the current platform. Short enough for one line in the UI.
 pub fn install_hint(tool: &str) -> String {
-    let windows = cfg!(windows);
-    let mac = cfg!(target_os = "macos");
-    let pick = |windows_hint: &str, mac_hint: &str, linux_hint: &str| -> String {
-        if windows {
-            windows_hint.to_string()
-        } else if mac {
-            mac_hint.to_string()
-        } else {
-            linux_hint.to_string()
+    match install_for_this_platform(tool) {
+        Some(Install::Command(command)) if tool == CXX_COMPILER && cfg!(windows) => {
+            format!("Install the Visual Studio Build Tools with the C++ workload: {command}")
         }
+        Some(Install::Command(command)) => command.to_string(),
+        Some(Install::Page(url)) => format!("Download it from {url}"),
+        None => format!("Install {tool} and make sure it is on PATH"),
+    }
+}
+
+pub fn can_install(tool: &str) -> bool {
+    install_for_this_platform(tool).is_some()
+}
+
+/// Shows the install command in a new terminal window, where the user sees what it does and
+/// answers its questions (licence, administrator rights, sudo password); nothing is accepted for them.
+/// Returns the page to open instead when a tool has no install command.
+pub fn install(tool: &str) -> Result<Option<String>, String> {
+    let install = install_for_this_platform(tool).ok_or_else(|| format!("No installer is known for {tool}"))?;
+    let command = match install {
+        Install::Page(url) => return Ok(Some(url.to_string())),
+        Install::Command(command) => command,
     };
-    match tool {
-        "cmake" | "ctest" => pick("winget install Kitware.CMake", "brew install cmake", "sudo apt install cmake (or your distribution's package)"),
-        "clang-tidy" | "clang-format" => pick("winget install LLVM.LLVM", "brew install llvm", "sudo apt install clang-tidy"),
-        "cargo" | "rustc" | "rustfmt" => "Install Rust with rustup: https://rustup.rs".to_string(),
-        "cargo-clippy" => "rustup component add clippy".to_string(),
-        "python" | "python3" => pick("winget install Python.Python.3.12", "brew install python", "sudo apt install python3"),
-        "pytest" => "pip install pytest (inside the project's virtual environment)".to_string(),
-        "ruff" => "pip install ruff".to_string(),
-        "mypy" => "pip install mypy".to_string(),
-        "node" | "npm" | "npx" => pick("winget install OpenJS.NodeJS.LTS", "brew install node", "Install Node.js LTS: https://nodejs.org"),
-        "pnpm" => "npm install -g pnpm".to_string(),
-        "yarn" => "npm install -g yarn".to_string(),
-        "go" | "gofmt" => pick("winget install GoLang.Go", "brew install go", "Install Go: https://go.dev/dl"),
-        "mvn" => pick("winget install Apache.Maven (needs a JDK)", "brew install maven", "sudo apt install maven"),
-        "gradle" => "Use the project's Gradle wrapper (gradlew) or install Gradle: https://gradle.org/install".to_string(),
-        "java" | "javac" => pick("winget install EclipseAdoptium.Temurin.21.JDK", "brew install --cask temurin", "sudo apt install openjdk-21-jdk"),
-        _ => format!("Install {tool} and make sure it is on PATH"),
+    open_terminal(command, &format!("Install {tool}"))?;
+    Ok(None)
+}
+
+fn open_terminal(command: &str, title: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // "start" opens a new console window; "cmd /k" keeps it open to read the result.
+        std::process::Command::new("cmd")
+            .raw_arg(format!("/c start \"{title}\" cmd /k {command}"))
+            .spawn()
+            .map_err(|error| format!("Cannot open a terminal: {error}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = title;
+        let script = format!("tell application \"Terminal\" to do script \"{}\"", command.replace('\\', "\\\\").replace('"', "\\\""));
+        std::process::Command::new("osascript")
+            .args(["-e", &script, "-e", "tell application \"Terminal\" to activate"])
+            .spawn()
+            .map_err(|error| format!("Cannot open Terminal: {error}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = title;
+        let shell = format!("{command}; echo; echo 'Done. You can close this window.'; exec bash");
+        let terminals: [(&str, &[&str]); 5] = [
+            ("x-terminal-emulator", &["-e", "bash", "-c"]),
+            ("gnome-terminal", &["--", "bash", "-c"]),
+            ("konsole", &["-e", "bash", "-c"]),
+            ("xfce4-terminal", &["-x", "bash", "-c"]),
+            ("xterm", &["-e", "bash", "-c"]),
+        ];
+        for (terminal, arguments) in terminals {
+            if let Ok(path) = which::which(terminal) {
+                std::process::Command::new(path)
+                    .args(arguments)
+                    .arg(&shell)
+                    .spawn()
+                    .map_err(|error| format!("Cannot open {terminal}: {error}"))?;
+                return Ok(());
+            }
+        }
+        Err(format!("No terminal found. Run this yourself: {command}"))
     }
 }
 
@@ -67,6 +174,9 @@ fn version_arguments(tool: &str) -> &'static [&'static str] {
 }
 
 async fn tool_version(path: &Path, tool: &str) -> Option<String> {
+    if tool == CXX_COMPILER && path.is_dir() {
+        return Some(format!("MSVC · {}", path.file_name()?.to_string_lossy()));
+    }
     let mut command = crate::process::command(&path.to_string_lossy(), &std::env::temp_dir());
     command.args(version_arguments(tool));
     let output = tokio::time::timeout(VERSION_TIMEOUT, command.output()).await.ok()?.ok()?;
@@ -77,7 +187,109 @@ async fn tool_version(path: &Path, tool: &str) -> Option<String> {
 }
 
 pub fn find_tool(tool: &str) -> Option<PathBuf> {
-    which::which(tool).ok()
+    if let Some(found) = find_tool_once(tool) {
+        return Some(found);
+    }
+    // A tool installed while the app runs is on the new PATH only, which this process has not seen.
+    if refresh_path() {
+        return find_tool_once(tool);
+    }
+    None
+}
+
+fn find_tool_once(tool: &str) -> Option<PathBuf> {
+    if tool == CXX_COMPILER {
+        return find_cxx_compiler();
+    }
+    let path = which::which(tool).ok()?;
+    if is_store_stub(&path) {
+        return None;
+    }
+    Some(path)
+}
+
+/// MSVC is found the way CMake finds it, through the Visual Studio installer; otherwise any
+/// GCC or Clang on PATH counts.
+fn find_cxx_compiler() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let program_files = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Program Files (x86)"));
+        let vswhere = program_files.join("Microsoft Visual Studio\\Installer\\vswhere.exe");
+        if vswhere.is_file() {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new(&vswhere)
+                .args(["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
+                .creation_flags(0x0800_0000)
+                .output()
+                .ok()?;
+            let installation = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if output.status.success() && !installation.is_empty() {
+                return Some(PathBuf::from(installation));
+            }
+        }
+    }
+    ["c++", "g++", "clang++", "cl"].iter().find_map(|name| which::which(name).ok())
+}
+
+/// Windows ships "python.exe" placeholders that only open the Microsoft Store. They are not Python.
+fn is_store_stub(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let text = path.to_string_lossy().to_lowercase();
+    let name = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !text.contains("\\microsoft\\windowsapps\\") || !name.starts_with("python") {
+        return false;
+    }
+    static CHECKED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, bool>>> = std::sync::Mutex::new(None);
+    if let Some(known) = CHECKED.lock().ok().and_then(|cache| cache.as_ref().and_then(|map| map.get(path).copied())) {
+        return known;
+    }
+    // The placeholder prints "Python was not found" and exits with 9009; a Store-installed Python answers.
+    let stub = !std::process::Command::new(path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if let Ok(mut cache) = CHECKED.lock() {
+        cache.get_or_insert_with(Default::default).insert(path.to_path_buf(), stub);
+    }
+    stub
+}
+
+/// Windows: reads PATH again from the registry, at most every 10 seconds. Returns true when it changed.
+fn refresh_path() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::sync::Mutex;
+        use std::time::Instant;
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        {
+            let Ok(mut last) = LAST.lock() else { return false };
+            if last.is_some_and(|time| time.elapsed() < Duration::from_secs(10)) {
+                return false;
+            }
+            *last = Some(Instant::now());
+        }
+        let script = "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')";
+        let Ok(output) = std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000).output() else {
+            return false;
+        };
+        let fresh = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let current = std::env::var("PATH").unwrap_or_default();
+        if !output.status.success() || fresh.is_empty() || fresh == current {
+            return false;
+        }
+        std::env::set_var("PATH", fresh);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Every tool named by the detected steps, with where it is and its version.
@@ -103,6 +315,19 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
                 entry.1 &= optional;
             }
         }
+        // The Run button needs its tools too.
+        let profile = language["id"].as_str().unwrap_or("");
+        let run_rules = std::iter::once(&language["run"]).chain(detection["run_files"].as_array().into_iter().flatten().filter(|rule| rule["profile"] == profile));
+        for rule in run_rules.filter(|rule| rule.is_object()) {
+            for tool in rule["tools"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let entry = tools.entry(tool.to_string()).or_insert_with(|| (Vec::new(), true));
+                let label = format!("{name} · Run");
+                if !entry.0.contains(&label) {
+                    entry.0.push(label);
+                }
+                entry.1 = false;
+            }
+        }
     }
 
     let checks = tools.into_iter().map(|(tool, (needed_by, optional))| async move {
@@ -113,6 +338,7 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
         };
         ToolStatus {
             hint: install_hint(&tool),
+            installable: can_install(&tool),
             found: path.is_some(),
             path: path.map(|path| path.to_string_lossy().into_owned()),
             version,
@@ -134,6 +360,23 @@ mod tests {
             assert!(!install_hint(tool).starts_with("Install ") || install_hint(tool).contains("http"), "{tool}: {}", install_hint(tool));
         }
         assert_eq!(install_hint("zig"), "Install zig and make sure it is on PATH");
+    }
+
+    #[test]
+    fn compilers_and_installers_are_known() {
+        // This machine has GCC; on Windows the Visual Studio installer is asked instead.
+        if cfg!(unix) && which::which("c++").is_ok() {
+            assert!(find_tool(CXX_COMPILER).is_some());
+        }
+        assert!(can_install(CXX_COMPILER));
+        assert!(can_install("mvn"));
+        assert!(!can_install("zig"));
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            // No install command on Linux: the download page is opened instead of a terminal.
+            assert_eq!(install("gradle").unwrap().as_deref(), Some("https://gradle.org/install"));
+            assert_eq!(install_hint(CXX_COMPILER), "sudo apt install build-essential");
+        }
+        assert!(install("zig").is_err());
     }
 
     #[test]

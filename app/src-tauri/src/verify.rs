@@ -627,7 +627,21 @@ pub async fn run_verification(
 
     let plan = plan_from_detection(&detection)?;
     if plan.is_empty() {
-        warnings.push("No language profile matched this project, so there is nothing to verify. Add a profile or .agentic_ide/config.json.".to_string());
+        let from_files: Vec<&str> = detection["languages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|language| language["from_files_only"].as_bool().unwrap_or(false))
+            .filter_map(|language| language["name"].as_str())
+            .collect();
+        warnings.push(if from_files.is_empty() {
+            "No language profile matched this project, so there is nothing to verify. Add a profile or .agentic_ide/config.json.".to_string()
+        } else {
+            format!(
+                "This is {} code without a build file (such as CMakeLists.txt or pyproject.toml), so there is nothing to build or test. Add one, or set the steps in .agentic_ide/config.json.",
+                from_files.join(" and ")
+            )
+        });
     }
     let entries: Vec<PlanEntry> = plan
         .iter()

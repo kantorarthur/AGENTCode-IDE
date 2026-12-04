@@ -223,6 +223,16 @@ fn run_targets(project_root: String, profile: String, directory: String) -> Vec<
     run::known_targets(&PathBuf::from(project_root), &profile, &directory)
 }
 
+/// Opens the installer for a missing tool in a terminal window, or returns its download page.
+#[tauri::command]
+fn install_tool(app: AppHandle, tool: String) -> Result<(), String> {
+    if let Some(page) = toolchain::install(&tool)? {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(page, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn profiles_directory(state: State<'_, AppState>) -> String {
     state.profiles_directory.to_string_lossy().into_owned()
@@ -303,6 +313,7 @@ pub fn run() {
             run_close_input,
             run_stop,
             run_targets,
+            install_tool,
             changed_files,
             accept_agent,
             discard_agent,

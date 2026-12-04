@@ -1,10 +1,33 @@
 import { useEffect, useState } from "react";
-import { errorText } from "../lib/api";
+import { api, errorText } from "../lib/api";
 import { useStore } from "../store";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass =
   "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[13px] text-ink outline-none placeholder:text-faint focus:border-ink";
+
+/** Opens the tool's installer in a terminal window (or its download page). */
+function InstallButton({ tool }: { tool: string }) {
+  const [opened, setOpened] = useState(false);
+  const setNotice = useStore((state) => state.setNotice);
+  if (opened) {
+    return <span className="shrink-0 text-[11px] text-muted">Opened · Check again when done</span>;
+  }
+  return (
+    <button
+      className="label shrink-0 !text-[10px] !text-signal hover:underline"
+      title="Opens a terminal window that runs the command; you answer its questions there"
+      onClick={() =>
+        void api
+          .installTool(tool)
+          .then(() => setOpened(true))
+          .catch((error: unknown) => setNotice(errorText(error)))
+      }
+    >
+      Install…
+    </button>
+  );
+}
 
 /** What the detected languages need on this machine, with install hints for what is missing. */
 function ToolchainSection() {
@@ -42,7 +65,7 @@ function ToolchainSection() {
         <>
           <p className="text-[12px] leading-[1.7] text-muted">
             {detection && detection.languages.length > 0
-              ? `${detection.languages.map((language) => language.version || language.name).join(", ")}. `
+              ? `${detection.languages.map((language) => `${language.version || language.name}${language.from_files_only ? " (no build file)" : ""}`).join(", ")}. `
               : "No language profile matched this project. "}
             {missing > 0 ? `${missing} required tool${missing === 1 ? " is" : "s are"} missing: verification cannot run those steps.` : "Verification runs with the tools below."}
           </p>
@@ -54,10 +77,13 @@ function ToolchainSection() {
                 {tool.found ? (
                   <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{tool.version ?? "installed"}</span>
                 ) : (
-                  <span className={`min-w-0 flex-1 text-[12px] leading-relaxed select-text ${tool.optional ? "text-muted" : "text-signal"}`}>
-                    {tool.optional ? "Optional · " : ""}
-                    {tool.hint}
-                  </span>
+                  <>
+                    <span className={`min-w-0 flex-1 text-[12px] leading-relaxed select-text ${tool.optional ? "text-muted" : "text-signal"}`}>
+                      {tool.optional ? "Optional · " : ""}
+                      {tool.hint}
+                    </span>
+                    {tool.installable && <InstallButton tool={tool.tool} />}
+                  </>
                 )}
               </div>
             ))}
@@ -107,7 +133,7 @@ export function SettingsDialog() {
   };
 
   return (
-    <div className="fixed inset-0 flex items-center justify-center bg-black/45 p-6" onClick={() => setSettingsOpen(false)}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onClick={() => setSettingsOpen(false)}>
       <div
         role="dialog"
         aria-modal="true"

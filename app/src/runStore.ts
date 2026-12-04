@@ -2,7 +2,7 @@
 // profiles' "run" sections; the backend streams output, diagnostics and the exit as run-* events.
 
 import { create } from "zustand";
-import { api, errorText, type RunDiagnostic, type RunExit, type RunTarget } from "./lib/api";
+import { api, errorText, type MissingTool, type RunDiagnostic, type RunExit, type RunTarget } from "./lib/api";
 import { useStore } from "./store";
 
 export interface OutputChunk {
@@ -36,6 +36,8 @@ interface RunState {
   chunks: OutputChunk[];
   diagnostics: RunDiagnostic[];
   exit: RunExit | null;
+  /** A tool the run needs and could not find, with how to install it. */
+  missingTool: MissingTool | null;
   /** null: the file in the editor when it can run, otherwise the first project. */
   choice: RunChoice | null;
   targets: Record<string, RunTarget[]>;
@@ -93,6 +95,7 @@ export const useRunStore = create<RunState>((set, get) => ({
   chunks: [],
   diagnostics: [],
   exit: null,
+  missingTool: null,
   choice: null,
   targets: {},
   outputOpen: false,
@@ -207,7 +210,7 @@ export const useRunStore = create<RunState>((set, get) => ({
     }
 
     const choice = option.choice;
-    set((state) => ({ chunks: [], diagnostics: [], exit: null, running: true, outputOpen: true, title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
+    set((state) => ({ chunks: [], diagnostics: [], exit: null, missingTool: null, running: true, outputOpen: true, title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
     try {
       const runId = await api.runStart({
         projectRoot: main.projectRoot,
@@ -290,6 +293,9 @@ export const useRunStore = create<RunState>((set, get) => ({
         }));
         break;
       }
+      case "run-missing-tool":
+        set({ missingTool: payload as unknown as MissingTool });
+        break;
       case "run-exit":
         set({ running: false, exit: payload as unknown as RunExit });
         break;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { RunExit } from "../lib/api";
+import { api, errorText, type MissingTool, type RunExit } from "../lib/api";
 import { DEFAULT_OUTPUT_HEIGHT, useRunStore, type OutputChunk } from "../runStore";
 import { Splitter } from "./Splitter";
 
@@ -33,6 +33,39 @@ function statusText(running: boolean, exit: RunExit | null): { text: string; ala
   }
 }
 
+const toolNames: Record<string, string> = { "c++ compiler": "A C/C++ compiler" };
+
+/** What is missing, how to install it, and a button that opens the installer in a terminal. */
+function MissingToolBanner({ missing }: { missing: MissingTool }) {
+  const [state, setState] = useState<"idle" | "opened" | "failed">("idle");
+  const [error, setError] = useState("");
+  const name = toolNames[missing.tool] ?? missing.tool;
+  const install = async () => {
+    try {
+      await api.installTool(missing.tool);
+      setState("opened");
+    } catch (problem) {
+      setError(errorText(problem));
+      setState("failed");
+    }
+  };
+  return (
+    <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-signal-line px-5 py-2.5">
+      <span className="text-[12.5px] text-signal">{name} is not installed.</span>
+      <code className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[12px] text-soft select-text" title={missing.hint}>
+        {missing.hint}
+      </code>
+      {missing.installable && state !== "opened" && (
+        <button onClick={() => void install()} className="h-8 rounded-[3px] bg-ink px-3 text-[12px] font-medium text-paper hover:bg-soft" title="Opens a terminal window that runs this command; you answer its questions there">
+          Install…
+        </button>
+      )}
+      {state === "opened" && <span className="text-[12px] text-muted">Finish the installer in the new window, then press Run again.</span>}
+      {state === "failed" && <span className="text-[12px] text-signal">{error}</span>}
+    </div>
+  );
+}
+
 /** Compile errors, program output and an input line for the program. */
 export function OutputPanel() {
   const outputOpen = useRunStore((state) => state.outputOpen);
@@ -48,6 +81,7 @@ export function OutputPanel() {
   const closeInput = useRunStore((state) => state.closeInput);
   const clear = useRunStore((state) => state.clear);
   const openDiagnostic = useRunStore((state) => state.openDiagnostic);
+  const missingTool = useRunStore((state) => state.missingTool);
   const [input, setInput] = useState("");
 
   // Follow new output, unless the user scrolled up to read.
@@ -104,6 +138,8 @@ export function OutputPanel() {
             </svg>
           </button>
         </div>
+
+        {missingTool && <MissingToolBanner key={missingTool.tool} missing={missingTool} />}
 
         {diagnostics.length > 0 && (
           <ul aria-label="Problems" className="max-h-[40%] shrink-0 overflow-y-auto border-b border-rule py-1">

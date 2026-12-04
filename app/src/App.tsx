@@ -64,7 +64,7 @@ function AppShell() {
       listen<AgentEvent>("agent-event", (event) => useStore.getState().handleAgentEvent(event.payload)),
       listen<VerifyPlanEvent>("verify-plan", (event) => useStore.getState().handleVerifyPlan(event.payload)),
       listen<VerifyProgressEvent>("verify-progress", (event) => useStore.getState().handleVerifyProgress(event.payload)),
-      ...["run-started", "run-output", "run-diagnostics", "run-targets", "run-exit"].map((name) =>
+      ...["run-started", "run-output", "run-diagnostics", "run-targets", "run-missing-tool", "run-exit"].map((name) =>
         listen<Record<string, unknown>>(name, (event) => useRunStore.getState().handleEvent(name, event.payload)),
       ),
     ];
@@ -115,7 +115,7 @@ function AppShell() {
         <Welcome />
       )}
       {notice && (
-        <div role="status" className="panel fixed bottom-5 left-1/2 flex max-w-xl -translate-x-1/2 items-start gap-3 !bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.18)]">
+        <div role="status" className="panel fixed bottom-5 left-1/2 z-[100] flex max-w-xl -translate-x-1/2 items-start gap-3 !bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.18)]">
           <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-signal-line" />
           <span className="flex-1 text-[13px] leading-relaxed text-soft">{notice}</span>
           <button className="text-muted hover:text-ink" onClick={() => setNotice(null)} aria-label="Dismiss">

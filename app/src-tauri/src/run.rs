@@ -290,6 +290,11 @@ impl Runner {
         self.emit("run-output", json!({ "stream": stream, "text": text }));
     }
 
+    /// Lets the Output panel offer an Install button.
+    fn missing_tool(&self, tool: &str) {
+        self.emit("run-missing-tool", json!({ "tool": tool, "hint": toolchain::install_hint(tool), "installable": toolchain::can_install(tool) }));
+    }
+
     fn info(&mut self, text: &str) {
         self.output("info", &format!("{text}\n"));
     }
@@ -627,6 +632,7 @@ async fn perform_steps(
 
     for tool in strings(&rule["tools"]) {
         if toolchain::find_tool(&tool).is_none() {
+            runner.missing_tool(&tool);
             return Err(format!("{tool} is not installed. {}", toolchain::install_hint(&tool)));
         }
     }
@@ -659,6 +665,10 @@ async fn perform_steps(
                 Finished::Exited(Some(0)) => {}
                 Finished::Exited(code) => {
                     runner.diagnostics(&context.core, &format, &log, &working_directory, &root).await;
+                    if cmake_found_no_compiler(&log) {
+                        runner.info(&format!("CMake found no C/C++ compiler. {}", toolchain::install_hint(toolchain::CXX_COMPILER)));
+                        runner.missing_tool(toolchain::CXX_COMPILER);
+                    }
                     return Ok(("build-failed", code));
                 }
             }
@@ -715,6 +725,13 @@ async fn perform_steps(
         Finished::Stopped => ("stopped", None),
         Finished::Exited(code) => ("exited", code),
     })
+}
+
+/// CMake's messages when no compiler is installed (or Visual Studio has no C++ workload).
+fn cmake_found_no_compiler(log: &str) -> bool {
+    ["No CMAKE_CXX_COMPILER could be found", "No CMAKE_C_COMPILER could be found", "could not find any instance of Visual Studio", "No C++ compiler", "CMAKE_CXX_COMPILER not set"]
+        .iter()
+        .any(|message| log.contains(message))
 }
 
 /// The CMake targets already known for a project, without building (empty until the first build).
@@ -791,6 +808,13 @@ mod tests {
         assert_eq!(plain.rule["run"][0], "java");
         assert_eq!(plain.values.main_class, "Script");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cmake_messages_about_missing_compilers_are_recognised() {
+        assert!(cmake_found_no_compiler("CMake Error at CMakeLists.txt:2 (project):\n  No CMAKE_CXX_COMPILER could be found.\n"));
+        assert!(cmake_found_no_compiler("Generator\n\n    Visual Studio 17 2022\n\n  could not find any instance of Visual Studio.\n"));
+        assert!(!cmake_found_no_compiler("-- Configuring done (0.2s)\n"));
     }
 
     #[test]
