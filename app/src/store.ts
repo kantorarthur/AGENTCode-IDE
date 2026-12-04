@@ -224,6 +224,11 @@ let forecastTimer: ReturnType<typeof setTimeout> | undefined;
 
 const initialSettings = loadSettings();
 
+/** A skill limited to some languages fits only a project where one of them was detected. */
+export function skillFitsProject(skill: SkillInfo, detection: Detection | null): boolean {
+  return skill.only_for.length === 0 || (detection?.languages ?? []).some((language) => skill.only_for.includes(language.id));
+}
+
 export const useStore = create<State>((set, get) => {
   const updateTab = (tabId: string, change: (tab: AgentTab) => Partial<AgentTab>) =>
     set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, ...change(tab) } : tab)) }));
@@ -711,8 +716,14 @@ export const useStore = create<State>((set, get) => {
     },
 
     toggleSkill: async (id) => {
-      const { projectRoot, installedSkills } = get();
+      const { projectRoot, installedSkills, skillCatalog, detection } = get();
       if (!projectRoot) {
+        return;
+      }
+      const skill = skillCatalog.find((candidate) => candidate.id === id);
+      const turningOn = !installedSkills.includes(id);
+      if (turningOn && skill && !skillFitsProject(skill, detection)) {
+        set({ notice: `${skill.name} is only for C and C++ projects.` });
         return;
       }
       const enabled = installedSkills.includes(id) ? installedSkills.filter((skill) => skill !== id) : [...installedSkills, id];

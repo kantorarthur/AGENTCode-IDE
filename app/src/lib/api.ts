@@ -132,6 +132,12 @@ export interface SkillInfo {
   id: string;
   name: string;
   summary: string;
+  /** Exactly the SKILL.md written to .claude/skills/<id>/ for the agents. */
+  content: string;
+  /** The line added to CLAUDE.md and AGENTS.md when the skill is on. */
+  memory_line: string;
+  /** Language profile ids the skill is meant for; empty means any project. */
+  only_for: string[];
 }
 
 export interface SkillApplyResult {

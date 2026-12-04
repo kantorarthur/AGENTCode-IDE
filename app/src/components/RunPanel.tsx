@@ -1,5 +1,8 @@
+import { useState } from "react";
+import type { SkillInfo } from "../lib/api";
 import { CHATGPT_PROVIDER, formatTokens, formatUsd } from "../lib/models";
-import { allModels, useStore } from "../store";
+import { allModels, skillFitsProject, useStore } from "../store";
+import { SkillDialog } from "./SkillDialog";
 import { indexLabel, OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 export function RunPanel({ width }: { width: number }) {
@@ -198,6 +201,8 @@ function SkillsSection() {
   const installed = useStore((state) => state.installedSkills);
   const busy = useStore((state) => state.skillsBusy);
   const toggleSkill = useStore((state) => state.toggleSkill);
+  const detection = useStore((state) => state.detection);
+  const [viewing, setViewing] = useState<SkillInfo | null>(null);
 
   return (
     <div className="panel flex flex-col">
@@ -207,30 +212,47 @@ function SkillsSection() {
       <div className="grid grid-cols-2">
         {catalog.map((skill, index) => {
           const enabled = installed.includes(skill.id);
+          // A skill for other languages cannot be turned on in this project (it can always be turned off).
+          const fits = skillFitsProject(skill, detection);
+          const locked = !enabled && !fits;
           return (
-            <button
-              key={skill.id}
-              role="switch"
-              aria-checked={enabled}
-              disabled={busy}
-              onClick={() => void toggleSkill(skill.id)}
-              className={`flex min-h-24 flex-col items-start gap-2 border-t border-rule p-4 text-left transition hover:bg-paper/70 disabled:opacity-60 ${index % 2 === 1 ? "border-l" : ""}`}
-            >
-              <span className="flex w-full items-center justify-between">
-                <span className={`label !text-[10px] ${enabled ? "!text-signal" : "!text-muted"}`}>{enabled ? "Engaged" : "Off"}</span>
-                <span aria-hidden="true" className={`relative h-3 w-6 rounded-full border ${enabled ? "border-signal-line bg-signal-line" : "border-rule-strong"}`}>
-                  <span className={`absolute top-[1px] h-2 w-2 rounded-full transition-all ${enabled ? "left-[13px] bg-paper" : "left-[1px] bg-rule-strong"}`} />
+            <div key={skill.id} className={`relative border-t border-rule ${index % 2 === 1 ? "border-l" : ""}`}>
+              <button
+                role="switch"
+                aria-checked={enabled}
+                disabled={busy || locked}
+                title={locked ? "Only for C and C++ projects" : undefined}
+                onClick={() => void toggleSkill(skill.id)}
+                className="flex min-h-24 w-full flex-col items-start gap-2 p-4 pr-10 text-left transition hover:bg-paper/70 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+              >
+                <span className="flex items-center gap-2.5">
+                  <span aria-hidden="true" className={`relative h-3 w-6 rounded-full border ${enabled ? "border-signal-line bg-signal-line" : "border-rule-strong"}`}>
+                    <span className={`absolute top-[1px] h-2 w-2 rounded-full transition-all ${enabled ? "left-[13px] bg-paper" : "left-[1px] bg-rule-strong"}`} />
+                  </span>
+                  <span className={`label !text-[10px] ${enabled ? "!text-signal" : "!text-muted"}`}>{enabled ? "Engaged" : locked ? "C/C++ only" : "Off"}</span>
                 </span>
-              </span>
-              <span className="display text-[14px] leading-tight font-medium tracking-[0.04em]">{skill.name}</span>
-              <span className="text-[11.5px] leading-snug text-muted">{skill.summary}</span>
-            </button>
+                <span className="display text-[14px] leading-tight font-medium tracking-[0.04em]">{skill.name}</span>
+                <span className="text-[11.5px] leading-snug text-muted">{skill.summary}</span>
+              </button>
+              <button
+                aria-label={`Show what ${skill.name} gives the agents`}
+                title="Show what the agents read"
+                onClick={() => setViewing(skill)}
+                className="absolute top-3 right-3 flex h-6 w-6 items-center justify-center rounded-[3px] text-muted transition hover:bg-paper hover:text-ink"
+              >
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                  <path d="M6 3h8l4 4v14H6z" />
+                  <path d="M14 3v4h4M9 12h6M9 16h6" />
+                </svg>
+              </button>
+            </div>
           );
         })}
       </div>
       <div className="border-t border-rule px-4 py-3 text-[11px] leading-[1.7] text-muted">
         Writes .claude/skills/&lt;name&gt;/SKILL.md and one line per skill in CLAUDE.md and AGENTS.md.
       </div>
+      {viewing && <SkillDialog skill={viewing} onClose={() => setViewing(null)} />}
     </div>
   );
 }
