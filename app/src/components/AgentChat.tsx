@@ -1,16 +1,16 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffEditor } from "@monaco-editor/react";
-import type { ChangedFile, SkillInfo } from "../lib/api";
+import type { ChangedFile } from "../lib/api";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
 import { CHATGPT_PROVIDER, formatTokens, formatUsd } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { editorTheme } from "../lib/theme";
-import { modelLabel, skillFitsProject, useStore, type AgentTab } from "../store";
+import { modelLabel, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
 import { formatDuration, isBusy } from "./agentStatus";
 import { Icon } from "./icons";
-import { SkillDialog } from "./SkillDialog";
+import { Dropdown, MenuItem } from "./ui";
 import { VerificationPanel } from "./VerificationPanel";
 
 const EMPTY_MAP: Record<string, string> = {};
@@ -46,6 +46,8 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
   const [conflicts, setConflicts] = useState<string[]>([]);
   const [accepting, setAccepting] = useState(false);
   const diffs = useDiffs(tab.changes);
+  // The selected agent's message box is the one the suggestions and the cost estimate are for.
+  const selected = useStore((state) => state.activeTabId === tab.id);
 
   const busy = isBusy(tab);
   const working = tab.status === "starting" || tab.status === "running";
@@ -53,6 +55,11 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
   const added = [...diffs.values()].reduce((total, diff) => total + diff.added, 0);
   const removed = [...diffs.values()].reduce((total, diff) => total + diff.removed, 0);
   const showingDiff = diffView?.tabId === tab.id && tab.changes.length > 0;
+
+  const startNewChat = () => window.confirm(`Start a new chat with ${tab.name}? It forgets this conversation; its changes stay.`) && newChat(tab.id);
+  const remove = () => window.confirm(`Remove ${tab.name}? Its chat and the changes you have not accepted are deleted.`) && void removeAgent(tab.id);
+  const stop = () => void (tab.status === "verifying" ? cancelVerification(tab.id) : stopAgent(tab.id));
+  const discard = () => window.confirm(`Discard the changes ${tab.name} made since you last accepted?`) && void resetChanges(tab.id);
 
   const accept = async (force: boolean) => {
     setAccepting(true);
@@ -66,51 +73,66 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="@container flex shrink-0 items-center gap-4 border-b border-rule px-[18px] py-2.5 text-[14px] whitespace-nowrap text-muted [&>button]:shrink-0">
-        <span className="flex min-w-[90px] items-center gap-[7px] text-soft" title={`The git branch of this agent's worktree: agentic/${tab.id}`}>
+        <span className="flex min-w-0 items-center gap-[7px] text-soft @min-[400px]:min-w-[90px]" title={`The git branch of this agent's worktree: agentic/${tab.id}`}>
           <Icon name="branch" size={15} />
-          <span className="truncate font-[family-name:var(--font-mono)] text-[13.5px]">agentic/{tab.id}</span>
+          <span className="hidden truncate font-[family-name:var(--font-mono)] text-[13.5px] @min-[400px]:inline">agentic/{tab.id}</span>
         </span>
         <span className="flex-1" />
         {tab.changes.length > 0 && (
-          <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13.5px]">
+          <span className="hidden shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] @min-[400px]:inline">
             <span className="hidden @min-[720px]:inline">
               {tab.changes.length} file{tab.changes.length === 1 ? "" : "s"}{" "}
             </span>
             <span className="text-ok">+{added}</span> <span className="text-signal">−{removed}</span>
           </span>
         )}
-        <button
-          className="text-action"
-          disabled={busy || tab.messages.length === 0}
-          title="Start a new conversation; the agent's changes stay"
-          onClick={() => window.confirm(`Start a new chat with ${tab.name}? It forgets this conversation; its changes stay.`) && newChat(tab.id)}
-        >
+        <button className="text-action hidden @min-[600px]:block" disabled={busy || tab.messages.length === 0} title="Start a new conversation; the agent's changes stay" onClick={startNewChat}>
           New chat
         </button>
-        <button
-          className="text-action hover:!text-signal"
-          title="Remove the agent, its chat and the changes you have not accepted"
-          onClick={() => window.confirm(`Remove ${tab.name}? Its chat and the changes you have not accepted are deleted.`) && void removeAgent(tab.id)}
-        >
+        <button className="text-action hidden hover:!text-signal @min-[600px]:block" title="Remove the agent, its chat and the changes you have not accepted" onClick={remove}>
           Remove
         </button>
-        <span className="vertical-rule !mx-0" />
-        <button
-          className="ghost-button"
-          disabled={!busy}
-          title={tab.status === "verifying" ? "Stop building and testing" : "Stop the agent"}
-          onClick={() => void (tab.status === "verifying" ? cancelVerification(tab.id) : stopAgent(tab.id))}
-        >
+        <span className="vertical-rule !mx-0 hidden @min-[600px]:block" />
+        <button className="ghost-button hidden @min-[460px]:flex" disabled={!busy} title={tab.status === "verifying" ? "Stop building and testing" : "Stop the agent"} onClick={stop}>
           Stop
         </button>
         <button
-          className="ghost-button"
+          className="ghost-button hidden @min-[460px]:flex"
           disabled={busy || accepting || tab.changes.length === 0}
           title="Throws away what the agent changed since you last accepted; the agent and its chat stay"
-          onClick={() => window.confirm(`Discard the changes ${tab.name} made since you last accepted?`) && void resetChanges(tab.id)}
+          onClick={discard}
         >
           Discard
         </button>
+        {/* In a narrow group the actions that do not fit are in this menu. */}
+        <div className="@min-[600px]:hidden">
+          <Dropdown
+            align="right"
+            width={220}
+            trigger={({ open, toggle }) => (
+              <button aria-label={`More actions for ${tab.name}`} aria-pressed={open} onClick={toggle} className="icon-button !h-[30px]">
+                <Icon name="dots" size={16} />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                <MenuItem disabled={busy || tab.messages.length === 0} onClick={() => (close(), startNewChat())}>
+                  New chat
+                </MenuItem>
+                <MenuItem danger onClick={() => (close(), remove())}>
+                  Remove agent
+                </MenuItem>
+                <MenuItem disabled={!busy} onClick={() => (close(), stop())}>
+                  Stop
+                </MenuItem>
+                <MenuItem disabled={busy || accepting || tab.changes.length === 0} onClick={() => (close(), discard())}>
+                  Discard changes
+                </MenuItem>
+              </>
+            )}
+          </Dropdown>
+        </div>
         <button className="ink-button" disabled={!canAccept || accepting} title="Copy the agent's changes into your project" onClick={() => void accept(false)}>
           Accept diff
         </button>
@@ -137,15 +159,15 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
         <Transcript tab={tab} diffs={diffs} working={working} />
       )}
 
-      <SuggestionStrip />
-      <Composer tab={tab} />
+      {selected && <SuggestionStrip />}
+      <Composer tab={tab} selected={selected} />
       <ComposerBar tab={tab} />
     </div>
   );
 }
 
 /** Text of a message: `code` spans and ``` blocks in the mono font, the rest as written. */
-function MessageText({ text }: { text: string }) {
+export function MessageText({ text }: { text: string }) {
   const parts = text.split(/(```[\s\S]*?```)/g);
   return (
     <>
@@ -235,7 +257,6 @@ function Steps({ activity }: { activity: string[] }) {
 function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string, LineDiff>; working: boolean }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
   const catalog = useStore((state) => state.skillCatalog);
-  const dryRun = useStore((state) => state.dryRun);
   const busy = isBusy(tab);
   const now = useNow(busy);
   const scroller = useRef<HTMLDivElement>(null);
@@ -249,7 +270,7 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
     if (element && stick.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [tab.messages.length, tab.activity.length, tab.changes, tab.verification.length, tab.status, dryRun.status]);
+  }, [tab.messages.length, tab.activity.length, tab.changes, tab.verification.length, tab.status]);
 
   return (
     <div
@@ -309,8 +330,6 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
         )}
 
         <VerificationPanel tab={tab} />
-
-        {dryRun.status !== "idle" && <PredictionCard />}
 
         {busy && (
           <div className="flex items-center gap-[9px] text-[15px] text-soft">
@@ -445,27 +464,6 @@ function DiffPane({ tab, diffs, path, onBack, onSelect }: { tab: AgentTab; diffs
   );
 }
 
-/** The plan from "Predict outcome": what the agent would do, without editing anything. */
-function PredictionCard() {
-  const dryRun = useStore((state) => state.dryRun);
-  return (
-    <div className="overflow-hidden rounded-[8px] border border-rule">
-      <div className="flex items-center gap-2.5 bg-sunk px-3.5 py-[9px]">
-        <Icon name="chart" size={15} className="text-soft" />
-        <span className="label !text-[11px] !text-soft">Predicted outcome</span>
-        <span className="text-[13px] text-faint">plan only · nothing is edited</span>
-        <span className="flex-1" />
-        <button aria-label="Close the prediction" className="text-faint hover:text-ink" onClick={() => useStore.setState({ dryRun: { tabId: null, status: "idle", text: "" } })}>
-          <Icon name="close" size={13} strokeWidth={2.2} />
-        </button>
-      </div>
-      <div className={`max-h-72 overflow-y-auto px-3.5 py-3 text-[14.5px] leading-[1.65] whitespace-pre-wrap ${dryRun.status === "failed" ? "text-signal" : "text-soft"}`}>
-        {dryRun.status === "running" ? "Planning…" : <MessageText text={dryRun.text} />}
-      </div>
-    </div>
-  );
-}
-
 /** One suggestion at a time for the message being written, with Apply. */
 function SuggestionStrip() {
   const lint = useStore((state) => state.lint);
@@ -505,36 +503,15 @@ function SuggestionStrip() {
   );
 }
 
-function SkillChip({ skill, enabled, locked, onToggle, onEdit }: { skill: SkillInfo; enabled: boolean; locked: boolean; onToggle: () => void; onEdit: () => void }) {
-  return (
-    <span
-      className={`flex h-[27px] items-center rounded-full border text-[13px] whitespace-nowrap transition ${
-        enabled ? "border-signal-line bg-signal-line/12 text-ink" : "border-rule text-muted hover:border-ink hover:text-ink"
-      } ${locked ? "opacity-45" : ""}`}
-    >
-      <button role="switch" aria-checked={enabled} disabled={locked} title={locked ? "Only for C and C++ projects" : skill.summary} onClick={onToggle} className="flex h-full items-center gap-1.5 pr-1 pl-2.5 disabled:cursor-not-allowed">
-        {enabled && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-signal-line" />}
-        {skill.name}
-      </button>
-      <button aria-label={`Show or edit what ${skill.name} tells the agent`} title="Show or edit what the agent reads" onClick={onEdit} className="flex h-full items-center pr-2.5 pl-0.5 text-faint hover:text-ink">
-        <Icon name="pencil" size={12} />
-      </button>
-    </span>
-  );
-}
-
-/** The message box, with the agent's skills as switches and the estimated cost of the message. */
-function Composer({ tab }: { tab: AgentTab }) {
-  const prompt = useStore((state) => state.prompt);
+/** The message box and the estimated cost of the message. With the editor split, each agent's
+ * box keeps its own text; the selected agent's text is the store's prompt. */
+function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
+  const prompt = useStore((state) => (selected ? state.prompt : (state.drafts[tab.id] ?? "")));
   const setPrompt = useStore((state) => state.setPrompt);
   const sendMessage = useStore((state) => state.sendMessage);
   const stopAgent = useStore((state) => state.stopAgent);
   const forecast = useStore((state) => state.forecasts[tab.model]);
   const tokenCount = useStore((state) => state.tokenCount);
-  const catalog = useStore((state) => state.skillCatalog);
-  const detection = useStore((state) => state.detection);
-  const setAgentSkills = useStore((state) => state.setAgentSkills);
-  const [editing, setEditing] = useState<SkillInfo | "new" | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const busy = isBusy(tab);
   const working = tab.status === "starting" || tab.status === "running";
@@ -548,10 +525,9 @@ function Composer({ tab }: { tab: AgentTab }) {
     }
   }, [prompt]);
 
-  const toggle = (id: string) => setAgentSkills(tab.id, tab.skills.includes(id) ? tab.skills.filter((skill) => skill !== id) : [...tab.skills, id]);
-  const shown = catalog.filter((skill) => tab.skills.includes(skill.id) || skillFitsProject(skill, detection));
-  const estimate =
-    tab.provider === CHATGPT_PROVIDER
+  const estimate = !selected
+    ? null
+    : tab.provider === CHATGPT_PROVIDER
       ? { text: "Plan", title: "Runs on your ChatGPT plan" }
       : forecast
         ? {
@@ -567,7 +543,14 @@ function Composer({ tab }: { tab: AgentTab }) {
         id="prompt"
         aria-label={`Message to ${tab.name}`}
         value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
+        onChange={(event) => {
+          const text = event.target.value;
+          if (selected) {
+            setPrompt(text);
+          } else {
+            useStore.setState((state) => ({ drafts: { ...state.drafts, [tab.id]: text } }));
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
@@ -585,21 +568,7 @@ function Composer({ tab }: { tab: AgentTab }) {
         className="block w-full resize-none bg-transparent text-[15.5px] leading-[1.55] text-ink outline-none placeholder:text-faint own-focus"
       />
       <div className="mt-1.5 flex items-center gap-2.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          {shown.map((skill) => (
-            <SkillChip
-              key={skill.id}
-              skill={skill}
-              enabled={tab.skills.includes(skill.id)}
-              locked={!tab.skills.includes(skill.id) && !skillFitsProject(skill, detection)}
-              onToggle={() => toggle(skill.id)}
-              onEdit={() => setEditing(skill)}
-            />
-          ))}
-          <button onClick={() => setEditing("new")} className="flex h-[27px] items-center rounded-full border border-dashed border-rule px-2.5 text-[13px] whitespace-nowrap text-muted hover:border-ink hover:text-ink">
-            + Add skill
-          </button>
-        </div>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-faint">Ctrl+Enter to send · skills on the right</span>
         {estimate && (
           <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13px] whitespace-nowrap text-faint" title={estimate.title}>
             {estimate.text}
@@ -621,7 +590,6 @@ function Composer({ tab }: { tab: AgentTab }) {
           </button>
         )}
       </div>
-      {editing && <SkillDialog skill={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }
@@ -647,10 +615,8 @@ function ComposerBar({ tab }: { tab: AgentTab }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
   const verifyOnFinish = useStore((state) => state.settings.verifyOnFinish);
   const setVerifyOnFinish = useStore((state) => state.setVerifyOnFinish);
-  const runDryRun = useStore((state) => state.runDryRun);
-  const dryRun = useStore((state) => state.dryRun);
-  const prompt = useStore((state) => state.prompt);
   const tokenCount = useStore((state) => state.tokenCount);
+  const selected = useStore((state) => state.activeTabId === tab.id);
   const pending = tab.started && (tab.skills.length !== tab.skillsSent.length || tab.skills.some((id) => !tab.skillsSent.includes(id)));
 
   return (
@@ -664,13 +630,9 @@ function ComposerBar({ tab }: { tab: AgentTab }) {
         <Icon name={verifyOnFinish ? "check" : "circle"} size={15} className={verifyOnFinish ? "text-ok" : "text-faint"} />
         Verify on finish
       </BarItem>
-      <BarItem boxed title="See which files the agent would touch and its plan, without editing anything" disabled={!prompt.trim() || dryRun.status === "running"} onClick={() => void runDryRun()}>
-        <Icon name="chart" size={15} />
-        {dryRun.status === "running" ? "Predicting…" : "Predict outcome"}
-      </BarItem>
       {pending && <span className="truncate text-[13px] text-signal">Skill changes apply with the next message</span>}
       <span className="flex-1" />
-      {tokenCount && <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13px]">{formatTokens(tokenCount.tokens)} tok in prompt</span>}
+      {selected && tokenCount && <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13px]">{formatTokens(tokenCount.tokens)} tok in prompt</span>}
     </div>
   );
 }

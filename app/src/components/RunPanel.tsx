@@ -1,10 +1,13 @@
 import { useState } from "react";
+import type { SkillInfo } from "../lib/api";
 import { CHATGPT_PROVIDER, formatUsd } from "../lib/models";
-import { modelLabel, useStore, type AgentTab } from "../store";
+import { modelLabel, skillFitsProject, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
 import { agentState, AgentStatusIcon, isBusy, lastActivityAt, lastTask, timeAgo } from "./agentStatus";
 import { Icon } from "./icons";
 import { folderName } from "./ProjectMenu";
+import { SkillDialog } from "./SkillDialog";
+import { MessageText } from "./AgentChat";
 
 const needsAttention = (tab: AgentTab) => isBusy(tab) || agentState(tab).pill !== null;
 
@@ -48,14 +51,13 @@ function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolea
 export function RunPanel({ width }: { width: number }) {
   const tabs = useStore((state) => state.tabs);
   const activeTabId = useStore((state) => state.activeTabId);
-  const activeFilePath = useStore((state) => state.activeFilePath);
-  const closedTabIds = useStore((state) => state.closedTabIds);
   const selectTab = useStore((state) => state.selectTab);
   const projectRoot = useStore((state) => state.projectRoot);
   const setDeployOpen = useUiStore((state) => state.setDeployOpen);
   const [attentionOnly, setAttentionOnly] = useState(false);
 
   const shown = attentionOnly ? tabs.filter(needsAttention) : tabs;
+  const selectedAgent = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const total = tabs.reduce((sum, tab) => sum + (tab.costUsd ?? 0), 0);
   const projectName = projectRoot ? folderName(projectRoot) : "";
 
@@ -84,7 +86,7 @@ export function RunPanel({ width }: { width: number }) {
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-3">
         {tabs.length === 0 ? (
           <p className="px-4 py-2 text-[14px] leading-[1.7] text-muted">
             {projectRoot ? "No agents yet. Deploy one, give it a name and the skills it needs, then chat with it in the middle." : "Open a project to deploy agents on it."}
@@ -94,10 +96,12 @@ export function RunPanel({ width }: { width: number }) {
         ) : (
           <ul role="listbox" aria-label="Select agent" className="flex flex-col">
             {shown.map((tab) => (
-              <AgentRow key={tab.id} tab={tab} selected={tab.id === activeTabId && !activeFilePath && !closedTabIds.includes(tab.id)} onSelect={() => selectTab(tab.id)} />
+              <AgentRow key={tab.id} tab={tab} selected={tab.id === activeTabId} onSelect={() => selectTab(tab.id)} />
             ))}
           </ul>
         )}
+        {selectedAgent && <AgentSkills key={selectedAgent.id} agent={selectedAgent} />}
+        {selectedAgent && <PredictedOutcome agent={selectedAgent} />}
       </div>
 
       {projectRoot && (
@@ -108,5 +112,112 @@ export function RunPanel({ width }: { width: number }) {
         </div>
       )}
     </aside>
+  );
+}
+
+/** The selected agent's skills as large cards, switched on and off here. A change made during a
+ * conversation is told to the agent with the next message. */
+function AgentSkills({ agent }: { agent: AgentTab }) {
+  const catalog = useStore((state) => state.skillCatalog);
+  const detection = useStore((state) => state.detection);
+  const setAgentSkills = useStore((state) => state.setAgentSkills);
+  // A skill open in the editor; "new" adds one.
+  const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
+  const pending = agent.started && (agent.skills.length !== agent.skillsSent.length || agent.skills.some((id) => !agent.skillsSent.includes(id)));
+  const toggle = (id: string) => setAgentSkills(agent.id, agent.skills.includes(id) ? agent.skills.filter((skill) => skill !== id) : [...agent.skills, id]);
+
+  return (
+    <section aria-label={`${agent.name}'s skills`} className="mt-3 border-t border-rule px-4 pt-4">
+      <div className="mb-3 flex items-baseline gap-2">
+        <h3 className="min-w-0 truncate text-[15.5px] font-[650]">{agent.name}'s skills</h3>
+        <span className="flex-1" />
+        {pending && <span className="shrink-0 text-[12.5px] text-signal">Applies with the next message</span>}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {catalog.map((skill) => {
+          const enabled = agent.skills.includes(skill.id);
+          // A skill for other languages cannot be turned on in this project (it can always be turned off).
+          const locked = !enabled && !skillFitsProject(skill, detection);
+          return (
+            <div
+              key={skill.id}
+              className={`relative rounded-[8px] border transition ${enabled ? "border-signal-line/70 bg-signal-line/[0.06]" : "border-rule hover:border-rule-strong"} ${locked ? "opacity-50" : ""}`}
+            >
+              <button
+                role="switch"
+                aria-checked={enabled}
+                aria-label={skill.name}
+                disabled={locked}
+                title={locked ? "Only for C and C++ projects" : undefined}
+                onClick={() => toggle(skill.id)}
+                className="flex min-h-[112px] w-full flex-col items-start gap-1.5 p-3.5 pr-10 text-left disabled:cursor-not-allowed"
+              >
+                <span className="flex items-center gap-2">
+                  <span aria-hidden="true" className={`relative h-4 w-[30px] rounded-full border transition ${enabled ? "border-signal-line bg-signal-line" : "border-rule-strong"}`}>
+                    <span className={`absolute top-[2px] h-2.5 w-2.5 rounded-full transition-all ${enabled ? "left-[16px] bg-paper" : "left-[2px] bg-rule-strong"}`} />
+                  </span>
+                  <span className={`text-[11.5px] font-semibold tracking-[0.05em] uppercase ${enabled ? "text-signal" : "text-faint"}`}>{enabled ? "Engaged" : locked ? "C/C++ only" : "Off"}</span>
+                </span>
+                <span className="mt-0.5 text-[16px] leading-tight font-semibold text-ink">{skill.name}</span>
+                <span className="text-[13.5px] leading-snug text-muted">{skill.summary}</span>
+              </button>
+              <button
+                aria-label={`Show or edit what ${skill.name} tells the agent`}
+                title="Show or edit what the agent reads"
+                onClick={() => setViewing(skill)}
+                className="absolute top-2.5 right-2.5 grid h-7 w-7 place-items-center rounded-[5px] text-faint transition hover:bg-sunk hover:text-ink"
+              >
+                <Icon name="pencil" size={14} />
+              </button>
+            </div>
+          );
+        })}
+        <button
+          onClick={() => setViewing("new")}
+          className="flex min-h-[112px] flex-col items-start justify-center gap-1 rounded-[8px] border border-dashed border-rule p-3.5 text-left text-muted transition hover:border-ink hover:text-ink"
+        >
+          <Icon name="plus" size={20} />
+          <span className="text-[16px] font-semibold text-ink">Add skill</span>
+          <span className="text-[13.5px] leading-snug">Your own rules for agents</span>
+        </button>
+      </div>
+      <p className="mt-2.5 text-[12.5px] leading-[1.6] text-faint">Only {agent.name} reads these; nothing is written into your project.</p>
+      {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
+    </section>
+  );
+}
+
+/** A plan for the message being written to the selected agent: which files it would touch, with
+ * nothing edited. */
+function PredictedOutcome({ agent }: { agent: AgentTab }) {
+  const dryRun = useStore((state) => state.dryRun);
+  const runDryRun = useStore((state) => state.runDryRun);
+  const prompt = useStore((state) => state.prompt);
+  return (
+    <section aria-label="Predicted outcome" className="mt-4 border-t border-rule px-4 pt-4">
+      <div className="mb-2 flex items-baseline gap-2">
+        <h3 className="text-[15.5px] font-[650]">Predicted outcome</h3>
+        <span className="flex-1" />
+        <span className="label !text-[11px] !text-faint">Plan only</span>
+      </div>
+      {dryRun.status === "idle" && (
+        <p className="text-[13.5px] leading-[1.65] text-muted">See which files {agent.name} would touch for the message you are writing, and its plan, without editing anything.</p>
+      )}
+      {dryRun.status === "running" && <p className="text-[13.5px] text-signal">Planning…</p>}
+      {(dryRun.status === "done" || dryRun.status === "failed") && (
+        <div className={`max-h-64 overflow-y-auto rounded-[8px] border border-rule bg-paper px-3 py-2.5 text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap ${dryRun.status === "failed" ? "text-signal" : "text-soft"}`}>
+          <MessageText text={dryRun.text} />
+        </div>
+      )}
+      <button
+        className="pane-button mt-3"
+        disabled={!prompt.trim() || dryRun.status === "running"}
+        title={prompt.trim() ? undefined : `Write a message to ${agent.name} first`}
+        onClick={() => void runDryRun()}
+      >
+        <Icon name="chart" size={15} />
+        {dryRun.status === "idle" ? "Predict" : dryRun.status === "running" ? "Predicting…" : "Predict again"}
+      </button>
+    </section>
   );
 }

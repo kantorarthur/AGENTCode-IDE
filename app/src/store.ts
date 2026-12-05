@@ -24,6 +24,8 @@ import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./li
 import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
+import * as groups from "./lib/editorGroups";
+import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
 
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
@@ -148,11 +150,15 @@ interface State {
   forecasts: Record<string, Forecast>;
 
   tabs: AgentTab[];
+  /** The selected agent: its skills on the right, its changes marked in the tree. */
   activeTabId: string | null;
-  /** Agents whose tab is closed in the editor bar; they keep running and stay in the agents list. */
-  closedTabIds: string[];
   openFiles: OpenFile[];
+  /** The file in the focused group, or else the last one shown. */
   activeFilePath: string | null;
+  /** The editor area: side-by-side groups of file and agent tabs. */
+  layout: Layout;
+  /** Messages being written to agents other than the selected one; the selected one's is `prompt`. */
+  drafts: Record<string, string>;
   dryRun: DryRun;
 
   /** Built-in skills (with the user's edits) followed by the user's own. */
@@ -178,9 +184,16 @@ interface State {
   removeAgent: (tabId: string) => Promise<void>;
   runDryRun: () => Promise<void>;
   stopAgent: (tabId: string) => Promise<void>;
+  /** Selects an agent and shows its chat; selecting the agent whose chat is shown closes it. */
   selectTab: (tabId: string | null) => void;
-  /** Closes an agent's tab above the editor without removing the agent. Selecting the agent opens it again. */
+  /** Closes an agent's chat tab without removing the agent. Selecting the agent opens it again. */
   closeAgentTab: (tabId: string) => void;
+  /** Shows a file or agent tab (in a given group, or where it fits). */
+  showPane: (key: PaneKey, groupId?: string) => void;
+  /** A dragged tab dropped beside a group or into it. */
+  dropPane: (key: PaneKey, groupId: string, zone: DropZone) => void;
+  focusGroup: (groupId: string) => void;
+  resizeGroups: (index: number, share: number) => void;
   openFile: (path: string) => Promise<void>;
   openExternalFile: (path: string, external: ExternalSource) => Promise<void>;
   openProfile: (id: string) => Promise<void>;
@@ -359,6 +372,36 @@ export const useStore = create<State>((set, get) => {
 
   const knownFiles = () => get().scan?.files.map((file) => file.path) ?? [];
 
+  /** Puts a new editor layout in place and keeps the active file and agent in step with it: the
+   * focused group's tab becomes the active file or agent. When the selected agent changes, the
+   * message being written goes to the old agent's draft and the new agent's draft comes back. */
+  const commit = (layout: Layout, extra: Partial<State> = {}) => {
+    const state = get();
+    const focused = layout.groups.find((group) => group.id === layout.focused);
+    const item = focused?.active ? parseKey(focused.active) : null;
+    const shownFiles = visibleKeys(layout)
+      .map(parseKey)
+      .flatMap((shown) => (shown.kind === "file" ? [shown.path] : []));
+    const activeFilePath =
+      item?.kind === "file" ? item.path : state.activeFilePath && shownFiles.includes(state.activeFilePath) ? state.activeFilePath : (shownFiles[0] ?? null);
+    const activeTabId = "activeTabId" in extra ? (extra.activeTabId ?? null) : item?.kind === "agent" ? item.id : state.activeTabId;
+    const change: Partial<State> = { ...extra, layout, activeFilePath, activeTabId };
+    const switched = activeTabId !== state.activeTabId;
+    if (switched) {
+      const drafts = state.activeTabId ? { ...state.drafts, ...extra.drafts, [state.activeTabId]: state.prompt } : { ...state.drafts, ...extra.drafts };
+      change.drafts = drafts;
+      change.prompt = activeTabId ? (drafts[activeTabId] ?? "") : "";
+      change.lint = null;
+      change.tokenCount = null;
+      change.forecasts = {};
+    }
+    set(change);
+    if (switched) {
+      void get().refreshLint();
+      void get().refreshForecast();
+    }
+  };
+
   // Without verification on finish, the changes are still listed for review.
   const refreshChanges = async (tabId: string) => {
     const root = get().projectRoot;
@@ -392,7 +435,10 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       const tabs = saved.filter((agent) => agent && typeof agent.id === "string").map((agent) => newTab({ ...agent, messages: agent.messages ?? [], skills: agent.skills ?? [] }));
-      set({ tabs, activeTabId: tabs[0]?.id ?? null });
+      set({ tabs });
+      if (tabs[0]) {
+        commit(groups.show(get().layout, agentKey(tabs[0].id)), { activeTabId: tabs[0].id });
+      }
       // Changes an agent made before the app closed are still in its worktree.
       for (const tab of tabs) {
         api
@@ -466,7 +512,8 @@ export const useStore = create<State>((set, get) => {
 
     tabs: [],
     activeTabId: null,
-    closedTabIds: [],
+    layout: groups.emptyLayout(),
+    drafts: {},
     openFiles: [],
     activeFilePath: null,
     dryRun: { tabId: null, status: "idle", text: "" },
@@ -502,7 +549,7 @@ export const useStore = create<State>((set, get) => {
         scanning: true,
         scan: null,
         toolchain: null,
-        ...(reopening ? {} : { tabs: [], activeTabId: null, closedTabIds: [], openFiles: [], activeFilePath: null, detection: null }),
+        ...(reopening ? {} : { tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, layout: groups.emptyLayout(), drafts: {}, prompt: "", detection: null }),
       });
       try {
         const [scan, detection] = await Promise.all([api.scanProject(root, get().profilesDir), api.detectProject(root)]);
@@ -599,14 +646,18 @@ export const useStore = create<State>((set, get) => {
         messages: [],
         costUsd: null,
       });
-      set((state) => ({ tabs: [...state.tabs, tab], activeTabId: tab.id, activeFilePath: null }));
+      set((state) => ({ tabs: [...state.tabs, tab] }));
+      commit(groups.show(get().layout, agentKey(tab.id)), { activeTabId: tab.id });
       saveAgents();
       void get().refreshForecast();
       return tab.id;
     },
 
     sendMessage: async (tabId) => {
-      const { projectRoot, prompt, tokenCount, settings, skillCatalog } = get();
+      const { projectRoot, tokenCount, settings, skillCatalog } = get();
+      // The selected agent's message is `prompt`; another agent's is its draft.
+      const selected = tabId === get().activeTabId;
+      const prompt = selected ? get().prompt : (get().drafts[tabId] ?? "");
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const text = prompt.trim();
       if (!projectRoot || !tab || !text || ["starting", "running", "verifying"].includes(tab.status)) {
@@ -626,7 +677,11 @@ export const useStore = create<State>((set, get) => {
         skillsSent: current.skills,
         messages: [...current.messages, ...(note ? [{ role: "note" as const, text: note, at: Date.now() }] : []), { role: "user", text, at: Date.now() }],
       }));
-      set({ prompt: "", lint: null, forecasts: {}, tokenCount: null });
+      if (selected) {
+        set({ prompt: "", lint: null, forecasts: {}, tokenCount: null });
+      } else {
+        set((state) => ({ drafts: { ...state.drafts, [tabId]: "" } }));
+      }
       saveAgents();
       try {
         await api.startAgent({
@@ -719,29 +774,36 @@ export const useStore = create<State>((set, get) => {
     },
 
     selectTab: (tabId) => {
-      // Selecting the agent that is already selected closes its chat.
-      if (tabId !== null && tabId === get().activeTabId && get().activeFilePath === null) {
-        set({ activeTabId: null });
-        void get().refreshForecast();
+      const { layout, activeTabId } = get();
+      if (tabId === null) {
+        commit(layout, { activeTabId: null });
         return;
       }
-      set((state) => ({ activeTabId: tabId, activeFilePath: null, closedTabIds: state.closedTabIds.filter((id) => id !== tabId) }));
-      void get().refreshForecast();
+      const key = agentKey(tabId);
+      // Selecting the agent that is already selected, with its chat on screen, closes the chat.
+      if (tabId === activeTabId && visibleKeys(layout).includes(key)) {
+        commit(groups.remove(layout, key), { activeTabId: null });
+        return;
+      }
+      commit(groups.show(layout, key), { activeTabId: tabId });
     },
 
-    closeAgentTab: (tabId) => {
-      set((state) => {
-        const closedTabIds = [...state.closedTabIds.filter((id) => id !== tabId), tabId];
-        if (state.activeTabId !== tabId) {
-          return { closedTabIds };
-        }
-        // The closed agent was on screen: show the next open agent, else the last open file.
-        const nextAgent = state.tabs.find((tab) => !closedTabIds.includes(tab.id))?.id ?? null;
-        const activeFilePath = state.activeFilePath ?? (nextAgent ? null : (state.openFiles[state.openFiles.length - 1]?.path ?? null));
-        return { closedTabIds, activeTabId: nextAgent, activeFilePath };
-      });
-      void get().refreshForecast();
+    closeAgentTab: (tabId) => commit(groups.remove(get().layout, agentKey(tabId))),
+
+    showPane: (key, groupId) => {
+      const item = parseKey(key);
+      commit(groups.show(get().layout, key, groupId), item.kind === "agent" ? { activeTabId: item.id } : {});
     },
+
+    dropPane: (key, groupId, zone) => commit(groups.drop(get().layout, key, groupId, zone)),
+
+    focusGroup: (groupId) => {
+      if (get().layout.focused !== groupId) {
+        commit(groups.focus(get().layout, groupId));
+      }
+    },
+
+    resizeGroups: (index, share) => set((state) => ({ layout: groups.resize(state.layout, index, share) })),
 
     openFile: async (path) => {
       const { projectRoot, openFiles } = get();
@@ -749,18 +811,17 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       if (openFiles.some((file) => file.path === path)) {
-        set({ activeFilePath: path });
+        commit(groups.show(get().layout, fileKey(path)));
         return;
       }
       try {
         const opened = await api.readFile(projectRoot, path);
-        set((state) => ({
+        commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
-            ...state.openFiles,
+            ...get().openFiles,
             { path, content: opened.content, savedContent: opened.content, modifiedMs: opened.modifiedMs, conflict: false, readOnly: opened.readOnly, note: opened.note },
           ],
-          activeFilePath: path,
-        }));
+        });
       } catch (error) {
         set({ alert: errorText(error) });
       }
@@ -768,18 +829,17 @@ export const useStore = create<State>((set, get) => {
 
     openExternalFile: async (path, external) => {
       if (get().openFiles.some((file) => file.path === path)) {
-        set({ activeFilePath: path });
+        commit(groups.show(get().layout, fileKey(path)));
         return;
       }
       try {
         const content = await api.readExternalFile(path);
-        set((state) => ({
+        commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
-            ...state.openFiles,
+            ...get().openFiles,
             { path, content, savedContent: content, modifiedMs: 0, conflict: false, readOnly: true, note: "Outside the project · read-only", external },
           ],
-          activeFilePath: path,
-        }));
+        });
       } catch (error) {
         set({ alert: errorText(error) });
       }
@@ -788,14 +848,14 @@ export const useStore = create<State>((set, get) => {
     openProfile: async (id) => {
       const path = profilePath(id);
       if (get().openFiles.some((file) => file.path === path)) {
-        set({ activeFilePath: path, settingsOpen: false });
+        commit(groups.show(get().layout, fileKey(path)), { settingsOpen: false });
         return;
       }
       try {
         const opened = await api.profileOpen(id);
-        set((state) => ({
+        commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
-            ...state.openFiles,
+            ...get().openFiles,
             {
               path,
               content: opened.content,
@@ -807,9 +867,8 @@ export const useStore = create<State>((set, get) => {
               profile: { id, custom: opened.custom },
             },
           ],
-          activeFilePath: path,
           settingsOpen: false,
-        }));
+        });
       } catch (error) {
         set({ alert: errorText(error) });
       }
@@ -837,12 +896,7 @@ export const useStore = create<State>((set, get) => {
       if (file && file.content !== file.savedContent && !window.confirm(`${path} has unsaved changes. Close it anyway?`)) {
         return;
       }
-      set((state) => {
-        const openFiles = state.openFiles.filter((candidate) => candidate.path !== path);
-        const index = state.openFiles.findIndex((candidate) => candidate.path === path);
-        const neighbour = openFiles[Math.min(index, openFiles.length - 1)]?.path ?? null;
-        return { openFiles, activeFilePath: state.activeFilePath === path ? neighbour : state.activeFilePath };
-      });
+      commit(groups.remove(get().layout, fileKey(path)), { openFiles: get().openFiles.filter((candidate) => candidate.path !== path) });
     },
 
     editFile: (path, content) =>
@@ -1018,13 +1072,11 @@ export const useStore = create<State>((set, get) => {
           set({ alert: errorText(error) });
         }
       }
-      set((state) => {
-        const tabs = state.tabs.filter((tab) => tab.id !== tabId);
-        return {
-          tabs,
-          closedTabIds: state.closedTabIds.filter((id) => id !== tabId),
-          activeTabId: state.activeTabId === tabId ? (tabs.find((tab) => !state.closedTabIds.includes(tab.id))?.id ?? null) : state.activeTabId,
-        };
+      const { [tabId]: _removed, ...drafts } = get().drafts;
+      commit(groups.remove(get().layout, agentKey(tabId)), {
+        tabs: get().tabs.filter((tab) => tab.id !== tabId),
+        drafts,
+        ...(get().activeTabId === tabId ? { activeTabId: null } : {}),
       });
     },
 

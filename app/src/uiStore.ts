@@ -61,6 +61,10 @@ interface UiState {
   diffView: { tabId: string; path: string | null } | null;
   setDiffView: (view: { tabId: string; path: string | null } | null) => void;
 
+  /** A tab is being dragged: the editor groups show where it can be dropped. */
+  draggingPane: boolean;
+  setDraggingPane: (dragging: boolean) => void;
+
   deployOpen: boolean;
   setDeployOpen: (open: boolean) => void;
   /** "new" opens the skill editor on an empty skill. */
@@ -97,6 +101,9 @@ export const useUiStore = create<UiState>((set) => ({
 
   diffView: null,
   setDiffView: (diffView) => set({ diffView }),
+
+  draggingPane: false,
+  setDraggingPane: (draggingPane) => set({ draggingPane }),
 
   deployOpen: false,
   setDeployOpen: (deployOpen) => set({ deployOpen }),

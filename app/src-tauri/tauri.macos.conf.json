@@ -8,7 +8,8 @@
         "height": 900,
         "minWidth": 960,
         "minHeight": 600,
-        "decorations": true
+        "decorations": true,
+        "dragDropEnabled": false
       }
     ]
   }

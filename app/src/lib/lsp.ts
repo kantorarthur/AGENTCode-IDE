@@ -11,6 +11,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, type LspMissing } from "./api";
 import { languageForPath } from "./monaco";
+import { fileKey } from "./editorGroups";
 import { useStore, type OpenFile } from "../store";
 import { useRunStore } from "../runStore";
 
@@ -627,7 +628,7 @@ async function applyWorkspaceEdit(edit: any): Promise<number> {
     changed += 1;
   }
   if (active) {
-    useStore.setState({ activeFilePath: active });
+    useStore.getState().showPane(fileKey(active));
   }
   return changed;
 }

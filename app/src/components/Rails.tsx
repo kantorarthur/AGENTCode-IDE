@@ -3,6 +3,7 @@ import * as monaco from "monaco-editor";
 import { useStore } from "../store";
 import { useRunStore } from "../runStore";
 import { activeEditor, useUiStore } from "../uiStore";
+import { agentKey } from "../lib/editorGroups";
 import { Icon, type IconName } from "./icons";
 
 function RailButton({ icon, label, pressed, onClick, disabled = false, badge, edge = "left" }: { icon: IconName; label: string; pressed?: boolean; onClick: () => void; disabled?: boolean; badge?: string | number | null; edge?: "left" | "right" }) {
@@ -82,7 +83,7 @@ export function RightRail() {
   const agentsOpen = useUiStore((state) => state.layout.agentsOpen);
   const setLayout = useUiStore((state) => state.setLayout);
   const setDiffView = useUiStore((state) => state.setDiffView);
-  const selectTab = useStore((state) => state.selectTab);
+  const showPane = useStore((state) => state.showPane);
   const active = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
   return (
@@ -95,9 +96,7 @@ export function RightRail() {
         disabled={!active || active.changes.length === 0}
         onClick={() => {
           if (active) {
-            if (activeFilePath || useStore.getState().closedTabIds.includes(active.id)) {
-              selectTab(active.id);
-            }
+            showPane(agentKey(active.id));
             setDiffView({ tabId: active.id, path: null });
           }
         }}

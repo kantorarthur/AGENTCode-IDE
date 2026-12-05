@@ -29,7 +29,8 @@ export function FileEditor({ file }: { file: OpenFile }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      // With the editor split, only the file in the focused group is saved.
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && useStore.getState().activeFilePath === pathRef.current) {
         event.preventDefault();
         void useStore.getState().saveFile(pathRef.current);
       }
@@ -52,6 +53,9 @@ export function FileEditor({ file }: { file: OpenFile }) {
   const onMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     activeEditor.current = editor;
+    editor.onDidFocusEditorText(() => {
+      activeEditor.current = editor;
+    });
     monacoRef.current = monaco;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void useStore.getState().saveFile(pathRef.current));
     editor.focus();
@@ -99,16 +103,16 @@ export function FileEditor({ file }: { file: OpenFile }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-4 border-b border-rule px-[18px] py-2.5 text-[14px] whitespace-nowrap text-muted">
+      <div className="@container flex shrink-0 items-center gap-4 border-b border-rule px-[18px] py-2.5 text-[14px] whitespace-nowrap text-muted [&>button]:shrink-0">
         <span className="flex min-w-0 items-center gap-[7px] text-soft">
           <Icon name="file" size={15} style={{ color: language?.color }} className={language ? "" : "text-faint"} />
           <span className="truncate font-[family-name:var(--font-mono)] text-[13.5px]">{file.path}</span>
         </span>
-        <span className={`truncate text-[13.5px] ${dirty || file.readOnly ? "text-signal" : "text-faint"}`}>{file.note ?? (dirty ? "Unsaved · Ctrl+S to save" : "Saved")}</span>
+        <span className={`hidden truncate text-[13.5px] @min-[480px]:inline ${dirty || file.readOnly ? "text-signal" : "text-faint"}`}>{file.note ?? (dirty ? "Unsaved · Ctrl+S to save" : "Saved")}</span>
         <span className="flex-1" />
         {!file.readOnly && (
           <>
-            <button className="ghost-button" disabled={!dirty} onClick={() => void reloadFile(file.path)}>
+            <button className="ghost-button hidden @min-[360px]:flex" disabled={!dirty} onClick={() => void reloadFile(file.path)}>
               Revert
             </button>
             <button className="ink-button" disabled={!dirty} onClick={() => void saveFile(file.path)}>
