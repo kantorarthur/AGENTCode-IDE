@@ -34,6 +34,8 @@ export function AgentWorkspace() {
   const tabs = useStore((state) => state.tabs);
   const activeTabId = useStore((state) => state.activeTabId);
   const selectTab = useStore((state) => state.selectTab);
+  const closeAgentTab = useStore((state) => state.closeAgentTab);
+  const closedTabIds = useStore((state) => state.closedTabIds);
   const chatgptModels = useStore((state) => state.chatgptModels);
   const openFiles = useStore((state) => state.openFiles);
   const activeFilePath = useStore((state) => state.activeFilePath);
@@ -68,56 +70,70 @@ export function AgentWorkspace() {
             );
           })}
           {tabs.map((tab, index) => {
+            if (closedTabIds.includes(tab.id)) {
+              return null;
+            }
             const selected = !activeFile && tab.id === activeTabId;
             return (
-              <button
-                key={tab.id}
-                role="tab"
-                aria-selected={selected}
-                onClick={() => selectTab(tab.id)}
-                className={`relative flex min-w-52 flex-col items-start gap-1.5 border-r border-rule px-5 pt-4 pb-3.5 text-left transition ${
-                  selected ? "bg-raised" : "hover:bg-raised/60"
-                }`}
-              >
+              <div key={tab.id} className={`relative flex min-w-52 border-r border-rule transition ${selected ? "bg-raised" : "hover:bg-raised/60"}`}>
                 {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-signal-line" />}
-                <span className="label !text-[11px] !text-muted">
-                  Agent_{indexLabel(index)} · {modelLabel({ chatgptModels }, tab.model)}
-                </span>
-                <span className="flex w-full items-baseline justify-between gap-4">
-                  <span className="max-w-56 truncate text-[16px] font-semibold">{tab.name}</span>
-                  {tab.costUsd !== null && <span className="readout text-[14px]">{formatUsd(tab.costUsd)}</span>}
-                </span>
-                <span className="label flex items-center gap-2 !text-[11px]">
-                  <StatusDot status={tab.status} />
-                  {statusText[tab.status]}
-                  {tab.turns > 0 && ` · ${tab.turns} turns`}
-                </span>
-              </button>
+                <button
+                  role="tab"
+                  aria-selected={selected}
+                  // Here a click only brings the agent forward; the X closes its tab.
+                  onClick={() => !selected && selectTab(tab.id)}
+                  className="flex flex-1 flex-col items-start gap-1.5 pt-4 pr-2 pb-3.5 pl-5 text-left"
+                >
+                  <span className="label !text-[11px] !text-muted">
+                    Agent_{indexLabel(index)} · {modelLabel({ chatgptModels }, tab.model)}
+                  </span>
+                  <span className="flex w-full items-baseline justify-between gap-4">
+                    <span className="max-w-56 truncate text-[16px] font-semibold">{tab.name}</span>
+                    {tab.costUsd !== null && <span className="readout text-[14px]">{formatUsd(tab.costUsd)}</span>}
+                  </span>
+                  <span className="label flex items-center gap-2 !text-[11px]">
+                    <StatusDot status={tab.status} />
+                    {statusText[tab.status]}
+                    {tab.turns > 0 && ` · ${tab.turns} turns`}
+                  </span>
+                </button>
+                <button
+                  aria-label={`Close the tab of ${tab.name}`}
+                  title="Close this tab; the agent stays in the list on the right"
+                  onClick={() => closeAgentTab(tab.id)}
+                  className="self-start px-3 pt-4 text-muted hover:text-signal"
+                >
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </div>
             );
           })}
         </div>
         <RunToolbar />
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        {activeFile ? <FileEditor file={activeFile} /> : active ? <TabView tab={active} /> : projectRoot ? <EmptyState /> : <Welcome />}
+        {activeFile ? <FileEditor file={activeFile} /> : active && !closedTabIds.includes(active.id) ? <TabView tab={active} /> : projectRoot ? <EmptyState agents={tabs.length} /> : <Welcome />}
       </div>
       <OutputPanel />
     </section>
   );
 }
 
-function EmptyState() {
+function EmptyState({ agents }: { agents: number }) {
   return (
     <div className="flex flex-1 flex-col justify-center gap-6 px-12">
       <SectionLabel>Standing by</SectionLabel>
       <h2 className="display text-[clamp(40px,5vw,76px)] leading-[0.95] font-medium">
-        No agents
+        {agents > 0 ? "No agent" : "No agents"}
         <br />
-        deployed
+        {agents > 0 ? "open" : "deployed"}
       </h2>
       <p className="max-w-md text-[14px] leading-[1.8] text-soft">
-        Deploy an agent on the right, give it a name and its skills, and chat with it. Each agent works in its own git worktree, and every change is
-        built, tested and measured before you accept it.
+        {agents > 0
+          ? "Select an agent on the right to open its tab and chat with it again. Closing a tab does not stop or remove the agent."
+          : "Deploy an agent on the right, give it a name and its skills, and chat with it. Each agent works in its own git worktree, and every change is built, tested and measured before you accept it."}
       </p>
     </div>
   );

@@ -358,6 +358,33 @@ async fn agents_save(project_root: String, agents: Value) -> Result<(), String> 
     std::fs::rename(&temporary, &file).map_err(|error| error.to_string())
 }
 
+/// The user's own skills and their edits to the built-in ones, kept in the app's data folder
+/// (skills.json next to the profiles folder), so they are there in every project.
+fn user_skills_file(state: &AppState) -> PathBuf {
+    state.profiles_directory.parent().map(|folder| folder.join("skills.json")).unwrap_or_else(|| state.profiles_directory.join("skills.json"))
+}
+
+#[tauri::command]
+fn user_skills_load(state: State<'_, AppState>) -> Result<Value, String> {
+    let file = user_skills_file(&state);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| format!("{} is damaged: {error}", file.display())),
+        Err(_) => Ok(json!({ "custom": [], "overrides": {} })),
+    }
+}
+
+#[tauri::command]
+fn user_skills_save(state: State<'_, AppState>, skills: Value) -> Result<(), String> {
+    let file = user_skills_file(&state);
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    let temporary = file.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&skills).map_err(|error| error.to_string())?;
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, &file).map_err(|error| error.to_string())
+}
+
 /// A language profile to edit: the user's copy, or the built-in text to start one from.
 #[tauri::command]
 async fn profile_open(state: State<'_, AppState>, id: String) -> Result<profile_files::ProfileFile, String> {
@@ -456,6 +483,8 @@ pub fn run() {
             profile_save,
             profile_reset,
             profiles_list,
+            user_skills_load,
+            user_skills_save,
             accept_agent,
             discard_agent,
             chatgpt_status,

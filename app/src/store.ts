@@ -16,6 +16,7 @@ import {
   type TokenCount,
   type ToolStatus,
   type TrustRequest,
+  type UserSkills,
   type VerifyPlanEvent,
   type VerifyProgressEvent,
 } from "./lib/api";
@@ -145,11 +146,20 @@ interface State {
 
   tabs: AgentTab[];
   activeTabId: string | null;
+  /** Agents whose tab is closed in the editor bar; they keep running and stay in the agents list. */
+  closedTabIds: string[];
   openFiles: OpenFile[];
   activeFilePath: string | null;
   dryRun: DryRun;
 
+  /** Built-in skills (with the user's edits) followed by the user's own. */
   skillCatalog: SkillInfo[];
+  builtinSkills: SkillInfo[];
+  userSkills: UserSkills;
+  /** Adds a skill (no id) or saves changes to one. */
+  saveSkill: (skill: { id?: string; name: string; summary: string; content: string }) => Promise<void>;
+  /** Built-in: back to the shipped text. The user's own: deleted. */
+  resetOrDeleteSkill: (id: string) => Promise<void>;
 
   initialize: () => Promise<void>;
   openProject: (root: string) => Promise<void>;
@@ -166,6 +176,8 @@ interface State {
   runDryRun: () => Promise<void>;
   stopAgent: (tabId: string) => Promise<void>;
   selectTab: (tabId: string | null) => void;
+  /** Closes an agent's tab above the editor without removing the agent. Selecting the agent opens it again. */
+  closeAgentTab: (tabId: string) => void;
   openFile: (path: string) => Promise<void>;
   openExternalFile: (path: string, external: ExternalSource) => Promise<void>;
   openProfile: (id: string) => Promise<void>;
@@ -273,6 +285,15 @@ function skillChangeMessage(before: string[], after: string[], catalog: SkillInf
     parts.push(`The user turned off these skills. Stop following them: ${removed.map(name).join(", ")}.`);
   }
   return parts.join("\n\n");
+}
+
+/** The built-in skills with the user's edits, then the user's own skills. */
+function mergeSkills(builtins: SkillInfo[], user: UserSkills): SkillInfo[] {
+  const edited = builtins.map((skill) => {
+    const override = user.overrides[skill.id];
+    return override ? { ...skill, ...override } : skill;
+  });
+  return [...edited, ...user.custom.map((skill) => ({ ...skill, memory_line: skill.memory_line ?? "", only_for: skill.only_for ?? [] }))];
 }
 
 /** What an agent's skills add to its system prompt. */
@@ -424,22 +445,26 @@ export const useStore = create<State>((set, get) => {
 
     tabs: [],
     activeTabId: null,
+    closedTabIds: [],
     openFiles: [],
     activeFilePath: null,
     dryRun: { tabId: null, status: "idle", text: "" },
 
     skillCatalog: [],
+    builtinSkills: [],
+    userSkills: { custom: [], overrides: {} },
 
     initialize: async () => {
       try {
-        const [info, catalog, keySet, chatgpt, profilesDir] = await Promise.all([
+        const [info, catalog, keySet, chatgpt, profilesDir, userSkills] = await Promise.all([
           api.coreInfo(),
           api.skillsCatalog(),
           api.apiKeyStatus(ANTHROPIC_PROVIDER),
           api.chatgptStatus(),
           api.profilesDirectory(),
+          api.userSkillsLoad().catch(() => ({ custom: [], overrides: {} }) as UserSkills),
         ]);
-        set({ backend: info.scan_backend, skillCatalog: catalog.skills, apiKeySet: keySet, chatgpt, profilesDir });
+        set({ backend: info.scan_backend, builtinSkills: catalog.skills, userSkills, skillCatalog: mergeSkills(catalog.skills, userSkills), apiKeySet: keySet, chatgpt, profilesDir });
         if (chatgpt.connected && chatgpt.planUsage) {
           await loadChatGPTModels();
         }
@@ -456,7 +481,7 @@ export const useStore = create<State>((set, get) => {
         scanning: true,
         scan: null,
         toolchain: null,
-        ...(reopening ? {} : { tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, detection: null }),
+        ...(reopening ? {} : { tabs: [], activeTabId: null, closedTabIds: [], openFiles: [], activeFilePath: null, detection: null }),
       });
       try {
         const [scan, detection] = await Promise.all([api.scanProject(root, get().profilesDir), api.detectProject(root)]);
@@ -679,7 +704,21 @@ export const useStore = create<State>((set, get) => {
         void get().refreshForecast();
         return;
       }
-      set({ activeTabId: tabId, activeFilePath: null });
+      set((state) => ({ activeTabId: tabId, activeFilePath: null, closedTabIds: state.closedTabIds.filter((id) => id !== tabId) }));
+      void get().refreshForecast();
+    },
+
+    closeAgentTab: (tabId) => {
+      set((state) => {
+        const closedTabIds = [...state.closedTabIds.filter((id) => id !== tabId), tabId];
+        if (state.activeTabId !== tabId) {
+          return { closedTabIds };
+        }
+        // The closed agent was on screen: show the next open agent, else the last open file.
+        const nextAgent = state.tabs.find((tab) => !closedTabIds.includes(tab.id))?.id ?? null;
+        const activeFilePath = state.activeFilePath ?? (nextAgent ? null : (state.openFiles[state.openFiles.length - 1]?.path ?? null));
+        return { closedTabIds, activeTabId: nextAgent, activeFilePath };
+      });
       void get().refreshForecast();
     },
 
@@ -960,7 +999,11 @@ export const useStore = create<State>((set, get) => {
       }
       set((state) => {
         const tabs = state.tabs.filter((tab) => tab.id !== tabId);
-        return { tabs, activeTabId: state.activeTabId === tabId ? (tabs[0]?.id ?? null) : state.activeTabId };
+        return {
+          tabs,
+          closedTabIds: state.closedTabIds.filter((id) => id !== tabId),
+          activeTabId: state.activeTabId === tabId ? (tabs.find((tab) => !state.closedTabIds.includes(tab.id))?.id ?? null) : state.activeTabId,
+        };
       });
     },
 
@@ -1040,6 +1083,52 @@ export const useStore = create<State>((set, get) => {
       const line = describeMessage(message);
       if (line) {
         updateTab(event.tabId, (tab) => ({ activity: [...tab.activity.slice(-199), line] }));
+      }
+    },
+
+    saveSkill: async (skill) => {
+      const { userSkills, builtinSkills } = get();
+      const name = skill.name.trim();
+      if (!name || !skill.content.trim()) {
+        set({ alert: "A skill needs a name and its instructions." });
+        return;
+      }
+      let next: UserSkills;
+      if (skill.id && builtinSkills.some((builtin) => builtin.id === skill.id)) {
+        next = { ...userSkills, overrides: { ...userSkills.overrides, [skill.id]: { name, summary: skill.summary.trim(), content: skill.content } } };
+      } else if (skill.id && userSkills.custom.some((custom) => custom.id === skill.id)) {
+        next = {
+          ...userSkills,
+          custom: userSkills.custom.map((custom) => (custom.id === skill.id ? { ...custom, name, summary: skill.summary.trim(), content: skill.content } : custom)),
+        };
+      } else {
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "skill";
+        const id = `custom-${slug}-${Date.now().toString(36)}`;
+        next = { ...userSkills, custom: [...userSkills.custom, { id, name, summary: skill.summary.trim(), content: skill.content, memory_line: "", only_for: [] }] };
+      }
+      try {
+        await api.userSkillsSave(next);
+        set({ userSkills: next, skillCatalog: mergeSkills(builtinSkills, next) });
+      } catch (error) {
+        set({ alert: errorText(error) });
+      }
+    },
+
+    resetOrDeleteSkill: async (id) => {
+      const { userSkills, builtinSkills } = get();
+      const overrides = { ...userSkills.overrides };
+      delete overrides[id];
+      const next: UserSkills = { custom: userSkills.custom.filter((custom) => custom.id !== id), overrides };
+      try {
+        await api.userSkillsSave(next);
+        set({ userSkills: next, skillCatalog: mergeSkills(builtinSkills, next) });
+        // A deleted skill leaves the agents that had it.
+        if (!builtinSkills.some((builtin) => builtin.id === id)) {
+          set((state) => ({ tabs: state.tabs.map((tab) => ({ ...tab, skills: tab.skills.filter((skill) => skill !== id) })) }));
+          saveAgents();
+        }
+      } catch (error) {
+        set({ alert: errorText(error) });
       }
     },
 

@@ -61,6 +61,17 @@ export function colorLanguageForPath(path: string, editorLanguage: string): stri
   return editorLanguage;
 }
 
+/** Languages whose files are the project's code: the explorer draws them as boxes; config, data
+ * and docs (JSON, YAML, Markdown, CMake, scripts…) stay plain rows so the code stands out. */
+const SOURCE_LANGUAGES = new Set([
+  "cpp", "c", "objective-c", "rust", "python", "typescript", "javascript", "go", "java", "kotlin", "scala", "csharp", "fsharp",
+  "swift", "dart", "ruby", "php", "lua", "html", "css", "scss", "less", "systemverilog", "mips",
+]);
+
+export function isSourceLanguage(language: string): boolean {
+  return SOURCE_LANGUAGES.has(language);
+}
+
 /** Colour and display name for an editor language, or null for plain text and unknown files. */
 export function languageColor(language: string, theme: Theme): { name: string; color: string } | null {
   const entry = COLORS[language];

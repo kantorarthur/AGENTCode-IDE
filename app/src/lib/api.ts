@@ -140,6 +140,13 @@ export interface SkillInfo {
   only_for: string[];
 }
 
+/** The user's skills and edits to built-in ones (skills.json in the app's data folder). */
+export interface UserSkills {
+  custom: SkillInfo[];
+  /** Built-in skill id -> the edited name, summary and text. */
+  overrides: Record<string, { name: string; summary: string; content: string }>;
+}
+
 export interface SkillApplyResult {
   written: string[];
   removed: string[];
@@ -382,6 +389,8 @@ export const api = {
   profileOpen: (id: string) => invoke<ProfileFile>("profile_open", { id }),
   profileSave: (id: string, content: string) => invoke<void>("profile_save", { id, content }),
   profileReset: (id: string) => invoke<void>("profile_reset", { id }),
+  userSkillsLoad: () => invoke<UserSkills>("user_skills_load"),
+  userSkillsSave: (skills: UserSkills) => invoke<void>("user_skills_save", { skills }),
   profilesList: () => invoke<{ profiles: ProfileSummary[]; errors: string[] }>("profiles_list"),
   chatgptStatus: () => invoke<ChatGPTStatus>("chatgpt_status"),
   chatgptSignIn: () => invoke<ChatGPTStatus>("chatgpt_sign_in"),

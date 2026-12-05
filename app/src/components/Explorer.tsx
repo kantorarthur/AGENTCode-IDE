@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ProjectFile } from "../lib/api";
-import { colorLanguageForPath, languageColor } from "../lib/fileColors";
+import { colorLanguageForPath, isSourceLanguage, languageColor } from "../lib/fileColors";
 import { formatTokens } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { chooseProject } from "../lib/project";
@@ -185,7 +185,10 @@ export function Explorer({ width }: { width: number }) {
           const isActive = node.path === activeFilePath;
           const isOpen = openFiles.some((candidate) => candidate.path === node.path);
           const isDirty = openFiles.some((candidate) => candidate.path === node.path && candidate.content !== candidate.savedContent);
-          const language = languageColor(colorLanguageForPath(node.path, languageForPath(node.path, profileLanguages)), theme);
+          const languageId = colorLanguageForPath(node.path, languageForPath(node.path, profileLanguages));
+          const language = languageColor(languageId, theme);
+          // Code files are boxes; everything else is a plain row, so the code stands out.
+          const boxed = isSourceLanguage(languageId);
           const size = file.counted ? `~${file.tokens} tokens` : `${formatBytes(file.bytes)} · not counted in the token estimate`;
           const title = [node.path, language?.name, size].filter(Boolean).join(" · ");
           return (
@@ -203,15 +206,23 @@ export function Explorer({ width }: { width: number }) {
               <button
                 role="treeitem"
                 onClick={() => void openFile(node.path)}
-                style={language ? { borderLeftColor: language.color, borderLeftWidth: 3 } : undefined}
+                style={boxed && language ? { borderLeftColor: language.color, borderLeftWidth: 3 } : undefined}
                 className={`my-[2px] flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-[4px] text-left text-[13.5px] transition ${
-                  isActive
-                    ? "border-ink bg-ink text-paper"
-                    : isChanged
-                      ? "border-signal-line bg-raised text-signal hover:bg-paper"
-                      : isOpen
-                        ? "border-ink bg-raised text-ink"
-                        : "border-rule-strong/70 bg-raised/60 text-soft hover:border-ink hover:text-ink"
+                  boxed
+                    ? isActive
+                      ? "border-ink bg-ink text-paper"
+                      : isChanged
+                        ? "border-signal-line bg-raised text-signal hover:bg-paper"
+                        : isOpen
+                          ? "border-ink bg-raised text-ink"
+                          : "border-rule-strong/70 bg-raised/60 text-soft hover:border-ink hover:text-ink"
+                    : isActive
+                      ? "border-transparent bg-sunk text-ink"
+                      : isChanged
+                        ? "border-transparent text-signal hover:bg-raised/60"
+                        : isOpen
+                          ? "border-transparent text-ink hover:bg-raised/60"
+                          : "border-transparent text-muted hover:bg-raised/60 hover:text-ink"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">

@@ -164,8 +164,8 @@ function ChatSection({ agent }: { agent: AgentTab }) {
         </div>
       </div>
 
-      <div aria-label="Conversation" className="flex max-h-[46vh] min-h-24 flex-col gap-3 overflow-y-auto border-t border-rule px-4 py-4">
-        {agent.messages.length === 0 && !busy && <p className="text-[13.5px] leading-[1.7] text-muted">Say what {agent.name} should do. Every message continues the same conversation.</p>}
+      {(agent.messages.length > 0 || busy) && (
+      <div aria-label="Conversation" className="flex max-h-[46vh] flex-col gap-3 overflow-y-auto border-t border-rule px-4 py-4">
         {agent.messages.map((message, index) =>
           message.role === "note" ? (
             <div key={index} className="label self-center !text-[10.5px] !text-muted">
@@ -190,6 +190,7 @@ function ChatSection({ agent }: { agent: AgentTab }) {
         )}
         <div ref={end} />
       </div>
+      )}
 
       <div className="flex flex-col gap-3 border-t border-rule p-4">
         <textarea
@@ -228,7 +229,8 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
   const catalog = useStore((state) => state.skillCatalog);
   const detection = useStore((state) => state.detection);
   const setAgentSkills = useStore((state) => state.setAgentSkills);
-  const [viewing, setViewing] = useState<SkillInfo | null>(null);
+  // A skill open in the editor; "new" adds one.
+  const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
   const pending = agent.started && (agent.skills.length !== agent.skillsSent.length || agent.skills.some((id) => !agent.skillsSent.includes(id)));
 
   const toggle = (id: string) => setAgentSkills(agent.id, agent.skills.includes(id) ? agent.skills.filter((skill) => skill !== id) : [...agent.skills, id]);
@@ -265,8 +267,8 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
                 <span className="text-[12.5px] leading-snug text-muted">{skill.summary}</span>
               </button>
               <button
-                aria-label={`Show what ${skill.name} tells the agent`}
-                title="Show what the agent reads"
+                aria-label={`Show or edit what ${skill.name} tells the agent`}
+                title="Show or edit what the agent reads"
                 onClick={() => setViewing(skill)}
                 className="absolute top-3 right-3 flex h-6 w-6 items-center justify-center rounded-[3px] text-muted transition hover:bg-paper hover:text-ink"
               >
@@ -278,9 +280,19 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
             </div>
           );
         })}
+        <div className={`border-t border-rule ${catalog.length % 2 === 1 ? "border-l" : ""}`}>
+          <button
+            onClick={() => setViewing("new")}
+            className="flex min-h-24 w-full flex-col items-start justify-center gap-1.5 p-4 text-left text-muted transition hover:bg-paper/70 hover:text-ink"
+          >
+            <span className="text-[20px] leading-none">+</span>
+            <span className="text-[14px] font-semibold">Add skill</span>
+            <span className="text-[12.5px] leading-snug">Your own rules for agents</span>
+          </button>
+        </div>
       </div>
       <div className="border-t border-rule px-4 py-3 text-[12px] leading-[1.7] text-muted">Only {agent.name} reads these; nothing is written into your project.</div>
-      {viewing && <SkillDialog skill={viewing} onClose={() => setViewing(null)} />}
+      {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
     </div>
   );
 }

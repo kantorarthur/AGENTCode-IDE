@@ -21,7 +21,8 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
   const [name, setName] = useState(agent?.name ?? `Agent ${tabs.length + 1}`);
   const [model, setModel] = useState(agent?.model ?? models[1]?.id ?? models[0]?.id ?? "");
   const [skills, setSkills] = useState<string[]>(agent?.skills ?? []);
-  const [viewing, setViewing] = useState<SkillInfo | null>(null);
+  // A skill open in the editor; "new" adds one.
+  const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -129,8 +130,8 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
                     </label>
                     <button
                       type="button"
-                      aria-label={`Show what ${skill.name} tells the agent`}
-                      title="Show what the agent reads"
+                      aria-label={`Show or edit what ${skill.name} tells the agent`}
+                      title="Show or edit what the agent reads"
                       onClick={() => setViewing(skill)}
                       className="flex h-6 w-6 items-center justify-center rounded-[3px] text-muted transition hover:bg-paper hover:text-ink"
                     >
@@ -143,6 +144,9 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
                 );
               })}
             </div>
+            <button type="button" onClick={() => setViewing("new")} className="label self-start !text-[11.5px] !text-signal hover:underline">
+              + Add skill
+            </button>
           </section>
         </div>
 
@@ -155,7 +159,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
           </PrimaryButton>
         </div>
       </form>
-      {viewing && <SkillDialog skill={viewing} onClose={() => setViewing(null)} />}
+      {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
     </div>,
     document.body,
   );
