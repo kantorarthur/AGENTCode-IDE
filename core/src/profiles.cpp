@@ -87,7 +87,7 @@ bool validateRunRule(const json& rule, bool fileRule, const std::string& where, 
     if(!rule.is_object())
         return fail("a run rule must be an object");
 
-    static const std::set<std::string, std::less<>> common{"build", "build_windows", "configure", "configure_windows", "run", "run_windows", "format", "env", "tools"};
+    static const std::set<std::string, std::less<>> common{"build", "build_windows", "configure", "configure_windows", "run", "run_windows", "format", "env", "tools", "debug"};
     for(const auto& [key, value] : rule.items())
     {
         const bool known = common.contains(key) || (fileRule && (key == "extensions" || key == "scaffold" || key == "project_markers"))
@@ -115,6 +115,28 @@ bool validateRunRule(const json& rule, bool fileRule, const std::string& where, 
         return fail("'env' must map names to strings");
     if(rule.contains("tools") && !isStringArray(rule["tools"]))
         return fail("'tools' must be a list of strings");
+    if(rule.contains("debug"))
+    {
+        const json& debug = rule["debug"];
+        if(!debug.is_object())
+            return fail("'debug' must be an object");
+        static const std::set<std::string, std::less<>> debugKeys{"adapter", "program", "args", "cwd", "launch"};
+        for(const auto& [key, value] : debug.items())
+        {
+            if(!debugKeys.contains(key))
+                return fail("unknown field 'debug." + key + "'");
+        }
+        if(!debug.contains("adapter") || !isStringArray(debug["adapter"], false))
+            return fail("'debug.adapter' must be a non-empty list of debugger names");
+        if(!debug.contains("program") || !debug["program"].is_string() || debug["program"].get<std::string>().empty())
+            return fail("'debug.program' must name the program or file to debug");
+        if(debug.contains("args") && !isStringArray(debug["args"]))
+            return fail("'debug.args' must be a list of strings");
+        if(debug.contains("cwd") && !debug["cwd"].is_string())
+            return fail("'debug.cwd' must be a string");
+        if(debug.contains("launch") && !debug["launch"].is_object())
+            return fail("'debug.launch' must be an object");
+    }
     if(fileRule)
     {
         if(!rule.contains("extensions") || !isStringArray(rule["extensions"], false))
@@ -1073,7 +1095,7 @@ nlohmann::json resolveRunRule(const nlohmann::json& rule, Platform platform)
         }
     }
     resolved["tools"] = tools;
-    for(const char* key : {"extensions", "scaffold", "targets", "project_markers"})
+    for(const char* key : {"extensions", "scaffold", "targets", "project_markers", "debug"})
     {
         if(rule.contains(key))
             resolved[key] = rule[key];

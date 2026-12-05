@@ -5,6 +5,8 @@ import { Splitter } from "./Splitter";
 import { useStore } from "../store";
 import { ProblemsView, useProblems } from "./ProblemsView";
 import { TerminalView } from "./TerminalView";
+import { DebugView } from "./DebugView";
+import { useDebugStore } from "../lib/debug";
 import { useBinding, useShortcutLabel } from "../lib/shortcuts";
 
 const streamClass: Record<OutputChunk["stream"], string> = {
@@ -41,13 +43,15 @@ const toolNames: Record<string, string> = { "c++ compiler": "A C/C++ compiler" }
 
 /** What is missing, how to install it, and a button that opens the installer in a terminal. */
 function MissingToolBanner({ missing }: { missing: MissingTool }) {
-  const [state, setState] = useState<"idle" | "opened" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "installing" | "opened" | "installed" | "failed">("idle");
   const [error, setError] = useState("");
   const name = toolNames[missing.tool] ?? missing.tool;
   const install = async () => {
     try {
-      await api.installTool(missing.tool);
-      setState("opened");
+      setState("installing");
+      // debugpy and delve are downloaded by Agentic IDE; the others open their installer.
+      const outcome = await api.installTool(missing.tool);
+      setState(outcome === "installed" ? "installed" : "opened");
     } catch (problem) {
       setError(errorText(problem));
       setState("failed");
@@ -59,12 +63,14 @@ function MissingToolBanner({ missing }: { missing: MissingTool }) {
       <code className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[13px] text-soft select-text" title={missing.hint}>
         {missing.hint}
       </code>
-      {missing.installable && state !== "opened" && (
+      {missing.installable && (state === "idle" || state === "failed") && (
         <button onClick={() => void install()} className="h-8 rounded-[3px] bg-ink px-3 text-[13px] font-medium text-paper hover:bg-soft" title="Opens a terminal window that runs this command; you answer its questions there">
           Install…
         </button>
       )}
+      {state === "installing" && <span className="text-[13px] text-muted">Installing…</span>}
       {state === "opened" && <span className="text-[13px] text-muted">Finish the installer in the new window, then press Run again.</span>}
+      {state === "installed" && <span className="text-[13px] text-ok">Installed. Press Run or Debug again.</span>}
       {state === "failed" && <span className="text-[13px] text-signal">{error}</span>}
     </div>
   );
@@ -94,6 +100,7 @@ export function OutputPanel() {
   const projectRoot = useStore((state) => state.projectRoot);
   const [restartSignal, setRestartSignal] = useState(0);
   const problemCount = useProblems().length;
+  const debugPhase = useDebugStore((state) => state.phase);
 
   // Follow new output, unless the user scrolled up to read.
   const outputRef = useRef<HTMLPreElement>(null);
@@ -128,7 +135,7 @@ export function OutputPanel() {
       <section aria-label="Output" className={`shrink-0 flex-col bg-raised/40 ${outputOpen ? "flex" : "hidden"}`} style={{ height }}>
         <div className="flex shrink-0 items-center gap-4 border-b border-rule px-4">
           <div role="tablist" aria-label="Bottom panel" className="flex items-stretch gap-1 self-stretch">
-            {(["output", "problems", "terminal"] as const).map((tab) => (
+            {(["output", "problems", "terminal", "debug"] as const).map((tab) => (
               <button
                 key={tab}
                 role="tab"
@@ -137,6 +144,7 @@ export function OutputPanel() {
                 className={`relative flex items-center gap-1.5 px-2.5 py-2.5 text-[12px] font-semibold tracking-[0.05em] uppercase transition ${bottomTab === tab ? "text-ink" : "text-muted hover:text-ink"}`}
               >
                 {tab}
+                {tab === "debug" && debugPhase === "paused" && <span aria-label="paused" className="h-1.5 w-1.5 rounded-full bg-warn" />}
                 {tab === "problems" && problemCount > 0 && (
                   <span className="rounded-full bg-signal-line/15 px-1.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tracking-normal text-signal">{problemCount}</span>
                 )}
@@ -177,6 +185,7 @@ export function OutputPanel() {
         </div>
 
         {bottomTab === "problems" && <ProblemsView />}
+        {bottomTab === "debug" && <DebugView />}
         <TerminalView visible={outputOpen && bottomTab === "terminal"} restartSignal={restartSignal} />
 
         {bottomTab === "output" && (

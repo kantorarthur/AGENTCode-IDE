@@ -369,6 +369,24 @@ TEST(Profiles, RejectsBrokenRunRules)
     rejects(json::parse(R"({"project": {"run": ["x"], "format": "junit"}})"), "'format'");
     rejects(json::parse(R"({"project": {"run": ["x"], "scaffold": "cmake"}})"), "unknown field 'scaffold'");
     rejects(json::parse(R"({"debug": {}})"), "unknown field 'debug'");
+    rejects(json::parse(R"({"project": {"run": ["x"], "debug": {"program": "x"}}})"), "'debug.adapter'");
+    rejects(json::parse(R"({"project": {"run": ["x"], "debug": {"adapter": ["gdb"]}}})"), "'debug.program'");
+    rejects(json::parse(R"({"project": {"run": ["x"], "debug": {"adapter": ["gdb"], "program": "x", "stopOnEntry": true}}})"), "unknown field 'debug.stopOnEntry'");
+}
+
+TEST_F(ProfileTest, RunRulesSayHowToDebug)
+{
+    write("CMakeLists.txt", "project(x)\n");
+    const Detection detection = detect();
+    const json& project = detection.languages.front().run;
+    EXPECT_EQ(project["debug"]["adapter"][0], "lldb-dap");
+    EXPECT_EQ(project["debug"]["program"], "{executable}");
+    for(const std::string profile : {"cpp", "python", "rust", "go"})
+    {
+        const auto rule = std::ranges::find_if(detection.runFiles, [&](const json& candidate) { return candidate["profile"] == profile; });
+        ASSERT_NE(rule, detection.runFiles.end()) << profile;
+        EXPECT_TRUE((*rule)["debug"].contains("adapter")) << profile;
+    }
 }
 
 TEST_F(ProfileTest, CppRunsFilesThroughCmakeAndProjectsByTarget)

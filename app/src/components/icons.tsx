@@ -65,6 +65,44 @@ const paths: Record<string, ReactNode> = {
   ),
   pencil: <path d="M14 6l4 4-9 9H5v-4z" />,
   play: <path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" />,
+  bug: (
+    <>
+      <path d="M8 9.5a4 4 0 0 1 8 0V15a4 4 0 0 1-8 0z" />
+      <path d="M9.5 6.5 8 4.5M14.5 6.5 16 4.5M12 10v9M4 12h4M16 12h4M4.5 17.5 8 16M19.5 17.5 16 16M4.5 7.5 8 9.5M19.5 7.5 16 9.5" />
+    </>
+  ),
+  continue: (
+    <>
+      <path d="M5 5v14" />
+      <path d="M9 5v14l10-7z" fill="currentColor" stroke="none" />
+    </>
+  ),
+  pause: <path d="M8 5v14M16 5v14" />,
+  stepOver: (
+    <>
+      <path d="M4 13a8 8 0 0 1 15-3.5" />
+      <path d="m20 5-.6 5-5-1" />
+      <circle cx="12" cy="18" r="1.6" fill="currentColor" stroke="none" />
+    </>
+  ),
+  stepInto: (
+    <>
+      <path d="M12 3v10M7.5 8.5 12 13l4.5-4.5" />
+      <circle cx="12" cy="18.5" r="1.6" fill="currentColor" stroke="none" />
+    </>
+  ),
+  stepOut: (
+    <>
+      <path d="M12 14V4M7.5 8.5 12 4l4.5 4.5" />
+      <circle cx="12" cy="18.5" r="1.6" fill="currentColor" stroke="none" />
+    </>
+  ),
+  restart: (
+    <>
+      <path d="M5 12a7 7 0 1 0 2.1-5" />
+      <path d="M5 4v4h4" />
+    </>
+  ),
   stop: <rect x="5" y="5" width="14" height="14" rx="1" />,
   stopFilled: <rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor" stroke="none" />,
   panelBottom: (

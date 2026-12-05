@@ -10,7 +10,7 @@
 
 import { create } from "zustand";
 
-export type ShortcutGroup = "Code navigation" | "Editing" | "AI suggestions" | "Run and build" | "Files and project" | "Agents";
+export type ShortcutGroup = "Code navigation" | "Editing" | "AI suggestions" | "Run and build" | "Debug" | "Files and project" | "Agents";
 
 export interface ShortcutCommand {
   id: string;
@@ -62,9 +62,17 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: "editor.action.inlineSuggest.hide", label: "Hide the suggestion", group: "AI suggestions", scope: "editor", defaultBinding: "Escape", when: "inlineSuggestionVisible" },
   { id: "editor.action.inlineSuggest.trigger", label: "Ask for a suggestion now", group: "AI suggestions", scope: "editor", defaultBinding: "Alt+\\", when: "editorTextFocus && !editorReadonly" },
 
-  { id: "run.start", label: "Build and run", group: "Run and build", scope: "app", defaultBinding: "F5" },
-  { id: "run.stop", label: "Stop the program", group: "Run and build", scope: "app", defaultBinding: "Shift+F5" },
+  { id: "run.start", label: "Build and run without the debugger", group: "Run and build", scope: "app", defaultBinding: "Ctrl+F5" },
+  { id: "run.stop", label: "Stop the program or the debugger", group: "Run and build", scope: "app", defaultBinding: "Shift+F5" },
   { id: "run.build", label: "Build only", group: "Run and build", scope: "app", defaultBinding: "Ctrl+Shift+B" },
+
+  { id: "debug.start", label: "Start debugging, or continue", group: "Debug", scope: "app", defaultBinding: "F5" },
+  { id: "debug.toggleBreakpoint", label: "Add or remove a breakpoint on the line", group: "Debug", scope: "app", defaultBinding: "F9" },
+  { id: "debug.stepOver", label: "Step over", group: "Debug", scope: "app", defaultBinding: "F10" },
+  { id: "debug.stepInto", label: "Step into", group: "Debug", scope: "app", defaultBinding: "F11" },
+  { id: "debug.stepOut", label: "Step out", group: "Debug", scope: "app", defaultBinding: "Shift+F11" },
+  { id: "debug.pause", label: "Pause", group: "Debug", scope: "app", defaultBinding: "F6" },
+  { id: "debug.restart", label: "Restart debugging", group: "Debug", scope: "app", defaultBinding: "Ctrl+Shift+F5" },
 
   { id: "file.save", label: "Save the file", group: "Files and project", scope: "app", defaultBinding: "Ctrl+S" },
   { id: "file.quickOpen", label: "Go to file", group: "Files and project", scope: "app", defaultBinding: "Ctrl+P" },
@@ -73,7 +81,7 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: "chat.send", label: "Send the message to the agent", group: "Agents", scope: "chat", defaultBinding: "Ctrl+Enter" },
 ];
 
-export const SHORTCUT_GROUPS: ShortcutGroup[] = ["Code navigation", "Editing", "AI suggestions", "Run and build", "Files and project", "Agents"];
+export const SHORTCUT_GROUPS: ShortcutGroup[] = ["Code navigation", "Editing", "AI suggestions", "Run and build", "Debug", "Files and project", "Agents"];
 
 const STORAGE_KEY = "agentic-ide.shortcuts";
 /** Before the store below: loading the saved keys already uses it. */

@@ -2,8 +2,9 @@
 // profiles' "run" sections; the backend streams output, diagnostics and the exit as run-* events.
 
 import { create } from "zustand";
-import { api, errorText, type MissingTool, type RunDiagnostic, type RunExit, type RunTarget } from "./lib/api";
+import { api, errorText, type MissingTool, type RunDiagnostic, type RunExit, type RunTarget, type SourceBreakpoint } from "./lib/api";
 import { useStore } from "./store";
+import { useDebugStore } from "./lib/debug";
 
 export interface OutputChunk {
   stream: "stdout" | "stderr" | "build" | "command" | "info";
@@ -27,7 +28,7 @@ export interface RevealRequest {
   nonce: number;
 }
 
-export type BottomTab = "output" | "problems" | "terminal";
+export type BottomTab = "output" | "problems" | "terminal" | "debug";
 
 interface RunState {
   runId: number | null;
@@ -53,7 +54,9 @@ interface RunState {
   activeOption: () => RunOption | null;
   choose: (key: string) => void;
   loadTargets: () => Promise<void>;
-  start: (buildOnly: boolean) => Promise<void>;
+  /** With `debugBreakpoints`, the program starts in the debugger (see lib/debug.ts). `again`
+   *  repeats the last run's file or project, even if another file is in the editor now. */
+  start: (buildOnly: boolean, debugBreakpoints?: Record<string, SourceBreakpoint[]>, again?: boolean) => Promise<void>;
   stop: () => Promise<void>;
   sendInput: (text: string) => Promise<void>;
   closeInput: () => Promise<void>;
@@ -94,6 +97,8 @@ export function runRuleForFile(path: string | null) {
 }
 
 let nonce = 0;
+/** What the last run started, for Restart while debugging (the editor may show another file by then). */
+let lastStarted: { option: RunOption; file: string | null } | null = null;
 
 export const useRunStore = create<RunState>((set, get) => ({
   runId: null,
@@ -195,9 +200,9 @@ export const useRunStore = create<RunState>((set, get) => ({
     set({ targets });
   },
 
-  start: async (buildOnly) => {
+  start: async (buildOnly, debugBreakpoints, again) => {
     const main = useStore.getState();
-    const option = get().activeOption();
+    const option = again && lastStarted ? lastStarted.option : get().activeOption();
     if (!main.projectRoot) {
       return;
     }
@@ -221,15 +226,18 @@ export const useRunStore = create<RunState>((set, get) => ({
     const choice = option.choice;
     set((state) => ({ chunks: [], diagnostics: [], exit: null, missingTool: null, running: true, outputOpen: true, bottomTab: "output", title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
     try {
-      const runId = await api.runStart({
+      const request = {
         projectRoot: main.projectRoot,
         mode: choice.kind,
-        file: choice.kind === "file" ? main.activeFilePath : null,
+        file: choice.kind === "file" ? (again && lastStarted ? lastStarted.file : main.activeFilePath) : null,
         profile: choice.kind === "project" ? choice.profile : null,
         directory: choice.kind === "project" ? choice.directory : "",
         target: choice.kind === "project" ? choice.target : null,
         buildOnly,
-      });
+        debug: debugBreakpoints !== undefined,
+      };
+      lastStarted = { option, file: request.file };
+      const runId = await api.runStart(request, debugBreakpoints);
       set({ runId });
     } catch (error) {
       set({ running: false, chunks: [{ stream: "info", text: `${errorText(error)}\n` }] });
@@ -311,6 +319,9 @@ export const useRunStore = create<RunState>((set, get) => ({
         break;
       case "run-exit":
         set({ running: false, exit: payload as unknown as RunExit });
+        if (useDebugStore.getState().phase !== "idle") {
+          useDebugStore.getState().runEnded();
+        }
         break;
     }
   },

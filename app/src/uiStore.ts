@@ -130,4 +130,6 @@ export const useUiStore = create<UiState>((set) => ({
 }));
 
 /** The editor on screen, for the commands of the side rail (outline). Not state: nothing redraws on it. */
-export const activeEditor: { current: { focus: () => void; trigger: (source: string, handlerId: string, payload: unknown) => void } | null } = { current: null };
+export const activeEditor: {
+  current: { focus: () => void; trigger: (source: string, handlerId: string, payload: unknown) => void; getPosition: () => { lineNumber: number } | null } | null;
+} = { current: null };

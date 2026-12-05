@@ -4,6 +4,7 @@ mod chatgpt;
 mod compile_db;
 mod codex_agent;
 mod core_bridge;
+mod debug;
 mod files;
 mod git;
 mod inline;
@@ -33,6 +34,7 @@ struct AppState {
     chatgpt: Arc<chatgpt::Store>,
     trust: Arc<trust::TrustStore>,
     runs: run::RunManager,
+    debugger: Arc<debug::DebugManager>,
     lsp: lsp::LspManager,
     terminals: terminal::TerminalManager,
     inline: inline::InlineState,
@@ -204,27 +206,55 @@ async fn toolchain_status(state: State<'_, AppState>, project_root: String) -> R
     toolchain::status(&core, &PathBuf::from(project_root), &state.profiles_directory).await
 }
 
-/// Build and Run: output, diagnostics and the exit arrive as run-* events.
+/// Build and Run, and Debug (`request.debug`): output, diagnostics and the exit arrive as run-*
+/// events; a debug session adds debug-* events. `breakpoints`: project-relative path -> DAP
+/// source breakpoints, set before the program starts.
 #[tauri::command]
-async fn run_start(app: AppHandle, state: State<'_, AppState>, request: run::RunRequest) -> Result<u64, String> {
+async fn run_start(app: AppHandle, state: State<'_, AppState>, request: run::RunRequest, breakpoints: Option<HashMap<String, Vec<Value>>>) -> Result<u64, String> {
     let context = run::RunContext { core: state.core()?, profiles_directory: state.profiles_directory.clone() };
-    state.runs.start(context, state.trust.clone(), Arc::new(app), request).await
+    // One program at a time: a new run or debug session ends the debug session.
+    state.debugger.stop().await;
+    let debug = request.debug.then(|| run::DebugLaunch { manager: state.debugger.clone(), breakpoints: breakpoints.unwrap_or_default() });
+    state.runs.start(context, state.trust.clone(), Arc::new(app), request, debug).await
 }
 
+/// A line for the program: the debugged one while a debug session runs.
 #[tauri::command]
 async fn run_input(state: State<'_, AppState>, text: String) -> Result<bool, String> {
+    if state.debugger.active().await {
+        return Ok(state.debugger.send_input(text).await);
+    }
     Ok(state.runs.send_input(text).await)
 }
 
 /// End of input for the program (what Ctrl+D or Ctrl+Z does in a terminal).
 #[tauri::command]
 async fn run_close_input(state: State<'_, AppState>) -> Result<bool, String> {
+    if state.debugger.active().await {
+        return Ok(state.debugger.close_input().await);
+    }
     Ok(state.runs.close_input().await)
 }
 
 #[tauri::command]
 async fn run_stop(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.runs.stop().await)
+    // Stops the build of a Debug run too, before the debugger takes over.
+    let stopped_run = state.runs.stop().await;
+    let stopped_debug = state.debugger.stop().await;
+    Ok(stopped_run || stopped_debug)
+}
+
+/// A DAP request of the Debug panel (threads, stackTrace, scopes, variables, evaluate, next,
+/// stepIn, stepOut, continue, pause...): returns the response body.
+#[tauri::command]
+async fn debug_request(state: State<'_, AppState>, command: String, arguments: Value) -> Result<Value, String> {
+    state.debugger.request(&command, arguments).await
+}
+
+/// The breakpoints of one file changed while debugging: returns them as the debugger placed them.
+#[tauri::command]
+async fn debug_set_breakpoints(state: State<'_, AppState>, path: String, breakpoints: Vec<Value>) -> Result<Value, String> {
+    state.debugger.set_breakpoints(&path, breakpoints).await
 }
 
 #[tauri::command]
@@ -511,6 +541,7 @@ pub fn run() {
                 chatgpt: Arc::new(chatgpt::Store::new(&data_directory)),
                 trust: Arc::new(trust::TrustStore::new(&data_directory)),
                 runs: run::RunManager::default(),
+                debugger: Arc::new(debug::DebugManager::default()),
                 lsp: lsp::LspManager::default(),
                 terminals: terminal::TerminalManager::default(),
                 inline: inline::InlineState::default(),
@@ -538,6 +569,8 @@ pub fn run() {
             run_close_input,
             run_stop,
             run_targets,
+            debug_request,
+            debug_set_breakpoints,
             install_tool,
             remove_tool,
             inline_complete,
@@ -580,6 +613,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 tauri::async_runtime::block_on(state.lsp.kill_all());
+                tauri::async_runtime::block_on(state.debugger.stop());
                 state.terminals.close_all();
             }
         });

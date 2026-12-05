@@ -6,8 +6,9 @@ import { useStore } from "./store";
 import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
 import { startInlineSuggestions } from "./lib/inline";
+import { startDebugger, useDebugStore } from "./lib/debug";
 import { chooseProject } from "./lib/project";
-import { defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
+import { activeEditor, defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
 import { matches, useShortcuts } from "./lib/shortcuts";
 import { TopBar } from "./components/TopBar";
 import { LeftRail, RightRail } from "./components/Rails";
@@ -57,6 +58,7 @@ function AppShell() {
     void useStore.getState().initialize();
     startLanguageClient();
     startInlineSuggestions();
+    startDebugger();
     const listeners = [
       listen<AgentEvent>("agent-event", (event) => useStore.getState().handleAgentEvent(event.payload)),
       listen<VerifyPlanEvent>("verify-plan", (event) => useStore.getState().handleVerifyPlan(event.payload)),
@@ -64,6 +66,7 @@ function AppShell() {
       ...["run-started", "run-output", "run-diagnostics", "run-targets", "run-missing-tool", "run-exit"].map((name) =>
         listen<Record<string, unknown>>(name, (event) => useRunStore.getState().handleEvent(name, event.payload)),
       ),
+      ...["debug-event", "debug-status"].map((name) => listen<Record<string, unknown>>(name, (event) => useDebugStore.getState().handleEvent(name, event.payload))),
     ];
     // Notices and errors stay listed under the bell after they leave the screen.
     const stopLogging = useStore.subscribe((state, previous) => {
@@ -74,7 +77,7 @@ function AppShell() {
         useUiStore.getState().logNotice({ text: state.alert, kind: "error", at: Date.now() });
       }
     });
-    // Run, Build, Stop, Go to file, Open project: keys from Settings > Keyboard shortcuts. Caught
+    // Run, Build, Stop, Debug, Go to file, Open project: keys from Settings > Keyboard shortcuts. Caught
     // before the editor sees them (capture phase), so they also work while typing code.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || useShortcuts.getState().recording) {
@@ -93,6 +96,7 @@ function AppShell() {
         return;
       }
       const run = useRunStore.getState();
+      const debug = useDebugStore.getState();
       if (matches(event, "file.quickOpen")) {
         take();
         useUiStore.getState().setQuickOpen(true);
@@ -109,6 +113,32 @@ function AppShell() {
         if (!run.running) {
           void run.start(true);
         }
+      } else if (matches(event, "debug.start")) {
+        take();
+        void debug.startOrContinue();
+      } else if (matches(event, "debug.toggleBreakpoint")) {
+        // On the cursor's line of the file being edited.
+        const path = useStore.getState().activeFilePath;
+        const line = activeEditor.current?.getPosition()?.lineNumber;
+        if (path && line) {
+          take();
+          debug.toggleBreakpoint(path, line);
+        }
+      } else if (matches(event, "debug.stepOver")) {
+        take();
+        void debug.step("next");
+      } else if (matches(event, "debug.stepInto")) {
+        take();
+        void debug.step("stepIn");
+      } else if (matches(event, "debug.stepOut")) {
+        take();
+        void debug.step("stepOut");
+      } else if (matches(event, "debug.pause")) {
+        take();
+        void debug.pause();
+      } else if (matches(event, "debug.restart")) {
+        take();
+        void debug.restart();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);

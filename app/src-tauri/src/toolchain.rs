@@ -99,6 +99,14 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "rust-analyzer" => spec(Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer")),
         "gopls" => spec(Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest")),
         "jdtls" => spec(Download, Download, Download),
+        // Debuggers. debugpy and delve are installed by Agentic IDE (managed.rs) where it can.
+        "lldb-dap" => spec(Command("winget install --id LLVM.LLVM -e"), Command("xcode-select --install"), Command("sudo apt install lldb")),
+        "gdb" => spec(Page("https://www.msys2.org"), Command("brew install gdb"), Command("sudo apt install gdb")),
+        "debugpy" => spec(Command("python -m pip install debugpy"), Command("python3 -m pip install debugpy"), Command("python3 -m pip install debugpy")),
+        "dlv" => {
+            let command = "go install github.com/go-delve/delve/cmd/dlv@latest";
+            spec(Command(command), Command(command), Command(command))
+        }
         "java" | "javac" => spec(Command("winget install --id EclipseAdoptium.Temurin.21.JDK -e"), Command("brew install --cask temurin"), Command("sudo apt install openjdk-21-jdk")),
         _ => None,
     }
@@ -204,6 +212,9 @@ fn open_terminal(command: &str, title: &str) -> Result<(), String> {
 fn version_arguments(tool: &str) -> &'static [&'static str] {
     match tool {
         "go" => &["version"],
+        // debugpy is a Python module: its "program" is the Python that has it.
+        "debugpy" => &["-c", "import debugpy; print('debugpy ' + debugpy.__version__)"],
+        "dlv" => &["version"],
         "mvn" => &["-v"],
         _ => &["--version"],
     }
@@ -257,6 +268,9 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
     if tool == CXX_COMPILER {
         return find_cxx_compiler();
     }
+    if tool == "debugpy" {
+        return find_debugpy();
+    }
     // The user's own copy first, then where installers put it, then Agentic IDE's copy.
     if let Ok(path) = which::which(tool) {
         if !is_store_stub(&path) {
@@ -264,6 +278,27 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
         }
     }
     find_in(&install_locations(tool), tool).or_else(|| crate::managed::installed(tool).map(|installed| installed.binary))
+}
+
+/// debugpy is a Python module, not a program: the user's Python when it has debugpy, else the
+/// Python of Agentic IDE's own copy.
+fn find_debugpy() -> Option<PathBuf> {
+    for name in ["python3", "python", "py"] {
+        let Some(python) = find_tool_once(name) else { continue };
+        let mut command = std::process::Command::new(&python);
+        command.args(["-c", "import debugpy"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        if command.status().is_ok_and(|status| status.success()) {
+            return Some(python);
+        }
+        // The first Python that runs is the one programs run with.
+        break;
+    }
+    crate::managed::installed("debugpy").map(|installed| installed.binary)
 }
 
 /// The executable `tool` in the first of `directories` that has it.
@@ -276,7 +311,7 @@ fn find_in(directories: &[PathBuf], tool: &str) -> Option<PathBuf> {
 /// included) leaves PATH alone unless asked, Visual Studio ships its own clangd, and Homebrew's
 /// LLVM is "keg-only".
 fn install_locations(tool: &str) -> Vec<PathBuf> {
-    let llvm_tools = ["clangd", "clang", "clang++", "clang-cl", "clang-format", "clang-tidy", "lld", "lldb"];
+    let llvm_tools = ["clangd", "clang", "clang++", "clang-cl", "clang-format", "clang-tidy", "lld", "lldb", "lldb-dap"];
     if !llvm_tools.contains(&tool) {
         return Vec::new();
     }
@@ -297,6 +332,24 @@ fn install_locations(tool: &str) -> Vec<PathBuf> {
     {
         directories.push(PathBuf::from("/opt/homebrew/opt/llvm/bin"));
         directories.push(PathBuf::from("/usr/local/opt/llvm/bin"));
+        // Debian and Ubuntu: /usr/lib/llvm-18/bin, newest first (only some names are on PATH).
+        let mut versions: Vec<(u32, PathBuf)> = std::fs::read_dir("/usr/lib")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let version = entry.file_name().to_string_lossy().strip_prefix("llvm-")?.parse().ok()?;
+                Some((version, entry.path().join("bin")))
+            })
+            .collect();
+        versions.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+        directories.extend(versions.into_iter().map(|(_, directory)| directory));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Xcode's command line tools have lldb-dap, outside PATH.
+        directories.push(PathBuf::from("/Library/Developer/CommandLineTools/usr/bin"));
+        directories.push(PathBuf::from("/Applications/Xcode.app/Contents/Developer/usr/bin"));
     }
     directories
 }
@@ -453,6 +506,16 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
                     entry.0.push(label);
                 }
                 entry.1 = false;
+            }
+            // Debuggers are optional, and one of a rule's list is enough (lldb-dap or GDB).
+            let adapters: Vec<&str> = rule["debug"]["adapter"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let shown = adapters.iter().find(|adapter| find_tool(adapter).is_some()).or(adapters.first());
+            if let Some(adapter) = shown {
+                let entry = tools.entry(adapter.to_string()).or_insert_with(|| (Vec::new(), true));
+                let label = format!("{name} · Debug");
+                if !entry.0.contains(&label) {
+                    entry.0.push(label);
+                }
             }
         }
     }

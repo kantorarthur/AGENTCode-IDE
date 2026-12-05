@@ -99,14 +99,16 @@
         "extensions": [".py"],
         "run": ["python3", "-u", "{file}"],
         "run_windows": ["python", "-u", "{file}"],
-        "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
+        "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" },
+        "debug": { "adapter": ["debugpy"], "program": "{file}", "cwd": "{file_dir}" }
       }
     ],
     "project": {
       "when_files": ["main.py"],
       "run": ["python3", "-u", "main.py"],
       "run_windows": ["python", "-u", "main.py"],
-      "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
+      "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" },
+      "debug": { "adapter": ["debugpy"], "program": "{root}/main.py", "cwd": "{root}" }
     }
   },
   "agent_commands": [

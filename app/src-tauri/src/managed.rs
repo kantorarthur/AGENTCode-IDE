@@ -6,6 +6,9 @@
 //! - gopls (Go): built by the user's Go, which checks modules against Go's checksum database;
 //! - jdtls (Java): Eclipse's snapshot archive.
 //!
+//! The debuggers that are not part of a compiler install the same way: debugpy (Python) from
+//! PyPI, delve (Go) with `go install`.
+//!
 //! A server the user installed themselves always wins: these are used only when it is missing.
 //!
 //! Each install goes to a new folder, tools/<tool>/<version>-<stamp>. tools/<tool>/installed.json
@@ -34,10 +37,11 @@ const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 enum Source {
     /// A file attached to a GitHub release.
     GitHub { repo: &'static str },
-    /// A Python package with one dependency, installed into its own virtual environment.
+    /// A Python package, with at most one dependency, installed into its own virtual environment.
+    /// An empty `script` means the environment's Python is the program (`python -m package`).
     PyPi { package: &'static str, script: &'static str, dependency: &'static str, dependency_version: &'static str },
-    /// A Go module built with `go install`.
-    Go { module: &'static str },
+    /// A command of a Go module, built with `go install`.
+    Go { module: &'static str, command: &'static str },
     /// Eclipse's jdtls snapshot.
     Eclipse,
 }
@@ -85,7 +89,15 @@ const TOOLS: &[ManagedTool] = &[
         size: "about 70 MB",
         pinned: &[],
     },
-    ManagedTool { name: "gopls", version: "0.24.0", source: Source::Go { module: "golang.org/x/tools/gopls" }, size: "", pinned: &[] },
+    ManagedTool { name: "gopls", version: "0.24.0", source: Source::Go { module: "golang.org/x/tools/gopls", command: "golang.org/x/tools/gopls" }, size: "", pinned: &[] },
+    ManagedTool {
+        name: "debugpy",
+        version: "1.8.22",
+        source: Source::PyPi { package: "debugpy", script: "", dependency: "", dependency_version: "" },
+        size: "about 5 MB",
+        pinned: &[],
+    },
+    ManagedTool { name: "dlv", version: "1.27.2", source: Source::Go { module: "github.com/go-delve/delve", command: "github.com/go-delve/delve/cmd/dlv" }, size: "", pinned: &[] },
     ManagedTool { name: JDTLS, version: "latest", source: Source::Eclipse, size: "about 50 MB", pinned: &[] },
 ];
 
@@ -111,7 +123,7 @@ pub fn install_hint(name: &str) -> Option<String> {
             "Install puts {package} {} in Agentic IDE's own Python environment ({}). It needs Python {}.{} or newer",
             tool.version, tool.size, PYTHON_MINIMUM.0, PYTHON_MINIMUM.1
         ),
-        Source::Go { .. } => format!("Install builds gopls v{} with your Go. It needs Go: winget install --id GoLang.Go -e", tool.version),
+        Source::Go { .. } => format!("Install builds {name} v{} with your Go. It needs Go: winget install --id GoLang.Go -e", tool.version),
         Source::Eclipse => format!("Install downloads it for Agentic IDE ({}). It runs on {JAVA_HINT}", tool.size),
     })
 }
@@ -189,7 +201,7 @@ pub fn version_label(name: &str) -> Option<String> {
     let installed = installed(name)?;
     let shown = match name {
         JDTLS => format!("JDT LS {}", installed.version),
-        "gopls" => format!("gopls v{}", installed.version),
+        "gopls" | "dlv" => format!("{name} v{}", installed.version),
         _ => format!("{} {}", name.trim_end_matches("-langserver"), installed.version),
     };
     Some(format!("{shown} · installed by Agentic IDE"))
@@ -343,7 +355,7 @@ async fn install_with(tools: &Path, endpoints: &Endpoints, name: &str, version: 
         Source::PyPi { package, script, dependency, dependency_version } => {
             install_pypi(tools, endpoints, spec, (package, script, dependency, dependency_version), version, &events).await
         }
-        Source::Go { module } => install_go(tools, endpoints, spec, module, version, &events).await,
+        Source::Go { command, .. } => install_go(tools, endpoints, spec, command, version, &events).await,
         Source::Eclipse => install_jdtls(&endpoints.eclipse, tools, &events).await,
     };
     match &result {
@@ -546,7 +558,7 @@ async fn find_python(endpoints: &Endpoints) -> Result<PathBuf, String> {
             }
         }
     }
-    Err(format!("basedpyright needs {needed}: winget install --id Python.Python.3.12 -e"))
+    Err(format!("This needs {needed}: winget install --id Python.Python.3.12 -e"))
 }
 
 async fn install_pypi(
@@ -561,16 +573,15 @@ async fn install_pypi(
     emit_progress(events, name, "installing", None, "");
     let python = find_python(endpoints).await?;
     // The tested version pins its dependency; a newer one takes the dependency's newest release.
-    let dependency_version = if version == spec.version {
-        dependency_version.to_string()
-    } else {
-        get_json(&format!("{}/pypi/{dependency}/json", endpoints.pypi)).await?["info"]["version"].as_str().ok_or("PyPI did not say the newest version")?.to_string()
-    };
-    let requirements = format!(
-        "{package}=={version} {}\n{dependency}=={dependency_version} {}\n",
-        pypi_hashes(endpoints, package, version).await?,
-        pypi_hashes(endpoints, dependency, &dependency_version).await?
-    );
+    let mut requirements = format!("{package}=={version} {}\n", pypi_hashes(endpoints, package, version).await?);
+    if !dependency.is_empty() {
+        let dependency_version = if version == spec.version {
+            dependency_version.to_string()
+        } else {
+            get_json(&format!("{}/pypi/{dependency}/json", endpoints.pypi)).await?["info"]["version"].as_str().ok_or("PyPI did not say the newest version")?.to_string()
+        };
+        requirements.push_str(&format!("{dependency}=={dependency_version} {}\n", pypi_hashes(endpoints, dependency, &dependency_version).await?));
+    }
     // A virtual environment cannot move, so it is made in its final folder; until installed.json
     // names it, nothing uses it.
     let folder_name = format!("{version}-{}", stamp());
@@ -592,7 +603,7 @@ async fn install_pypi(
         )
         .await
         .map_err(|error| format!("pip could not install {package}: {error}"))?;
-        let binary = format!("{scripts}/{}", executable(script));
+        let binary = format!("{scripts}/{}", executable(if script.is_empty() { "python" } else { script }));
         if !folder.join(&binary).is_file() {
             return Err(format!("{package} installed without {script}"));
         }
@@ -607,7 +618,7 @@ async fn install_pypi(
 
 async fn install_go(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, module: &str, version: &str, events: &Arc<dyn LspEvents>) -> Result<(), String> {
     let name = spec.name;
-    let go = endpoints.go.clone().or_else(|| crate::toolchain::find_tool("go")).ok_or("gopls is built with Go, which is not installed: winget install --id GoLang.Go -e")?;
+    let go = endpoints.go.clone().or_else(|| crate::toolchain::find_tool("go")).ok_or_else(|| format!("{name} is built with Go, which is not installed: winget install --id GoLang.Go -e"))?;
     emit_progress(events, name, "installing", None, "");
     let folder_name = format!("{version}-{}", stamp());
     let folder = tools.join(name).join(&folder_name);
@@ -653,7 +664,7 @@ async fn latest_version(endpoints: &Endpoints, spec: &ManagedTool) -> Result<Opt
     Ok(match spec.source {
         Source::GitHub { repo } => get_json(&format!("{}/repos/{repo}/releases/latest", endpoints.github_api)).await?["tag_name"].as_str().map(str::to_string),
         Source::PyPi { package, .. } => get_json(&format!("{}/pypi/{package}/json", endpoints.pypi)).await?["info"]["version"].as_str().map(str::to_string),
-        Source::Go { module } => get_json(&format!("{}/{module}/@latest", endpoints.go_proxy)).await?["Version"].as_str().map(|version| version.trim_start_matches('v').to_string()),
+        Source::Go { module, .. } => get_json(&format!("{}/{module}/@latest", endpoints.go_proxy)).await?["Version"].as_str().map(|version| version.trim_start_matches('v').to_string()),
         // Snapshots have no version to compare.
         Source::Eclipse => None,
     })
@@ -1224,3 +1235,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 }
+

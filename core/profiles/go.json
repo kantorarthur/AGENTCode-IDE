@@ -43,12 +43,18 @@
   },
   "run": {
     "file": [
-      { "extensions": [".go"], "run": ["go", "run", "{file}"], "format": "gcc" }
+      {
+        "extensions": [".go"],
+        "run": ["go", "run", "{file}"],
+        "format": "gcc",
+        "debug": { "adapter": ["dlv"], "program": "{file}", "cwd": "{file_dir}" }
+      }
     ],
     "project": {
       "build": [["go", "build", "./..."]],
       "run": ["go", "run", "."],
-      "format": "gcc"
+      "format": "gcc",
+      "debug": { "adapter": ["dlv"], "program": "{root}", "cwd": "{root}" }
     }
   },
   "agent_commands": ["go", "gofmt"]

@@ -325,3 +325,49 @@ body {
     transform: scaleX(0);
   }
 }
+
+/* Debugger marks in the editor: a breakpoint is a red dot in the column left of the line numbers
+   (hollow when the debugger could not place it), and the line the program stopped on is tinted. */
+.monaco-editor .debug-breakpoint,
+.monaco-editor .debug-breakpoint-unverified,
+.monaco-editor .debug-breakpoint-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.monaco-editor .debug-breakpoint::before,
+.monaco-editor .debug-breakpoint-unverified::before,
+.monaco-editor .debug-breakpoint-hint::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.monaco-editor .debug-breakpoint::before {
+  background: var(--color-signal-line);
+}
+.monaco-editor .debug-breakpoint-unverified::before {
+  border: 1.5px solid var(--color-signal-line);
+}
+.monaco-editor .debug-breakpoint-hint::before {
+  background: var(--color-signal-line);
+  opacity: 0.3;
+}
+.monaco-editor .debug-current-line {
+  background: color-mix(in srgb, var(--color-warn) 18%, transparent);
+}
+.monaco-editor .debug-current-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.monaco-editor .debug-current-arrow::after {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 8px solid var(--color-warn);
+}

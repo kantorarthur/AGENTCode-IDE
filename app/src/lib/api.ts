@@ -71,6 +71,22 @@ export interface RunRequest {
   directory: string;
   target: string | null;
   buildOnly: boolean;
+  /** Build, then start the program in the debugger. */
+  debug?: boolean;
+}
+
+/** A breakpoint as the debugger receives it (Debug Adapter Protocol SourceBreakpoint). */
+export interface SourceBreakpoint {
+  line: number;
+  condition?: string;
+}
+
+/** A breakpoint as the debugger placed it. */
+export interface DapBreakpoint {
+  id?: number;
+  verified: boolean;
+  line?: number;
+  message?: string;
 }
 
 export interface RunDiagnostic {
@@ -396,7 +412,12 @@ export const api = {
   detectProject: (projectRoot: string) => invoke<Detection>("detect_project", { projectRoot }),
   toolchainStatus: (projectRoot: string) => invoke<ToolStatus[]>("toolchain_status", { projectRoot }),
   profilesDirectory: () => invoke<string>("profiles_directory"),
-  runStart: (request: RunRequest) => invoke<number>("run_start", { request }),
+  /** `breakpoints` (project-relative path -> breakpoints) are set before a debugged program starts. */
+  runStart: (request: RunRequest, breakpoints?: Record<string, SourceBreakpoint[]>) => invoke<number>("run_start", { request, breakpoints: breakpoints ?? null }),
+  /** A Debug Adapter Protocol request to the debugger (threads, stackTrace, variables, next…): its response body. */
+  debugRequest: <T = any>(command: string, args: Record<string, unknown> = {}) => invoke<T>("debug_request", { command, arguments: args }),
+  /** The breakpoints of one file changed while debugging: the debugger's answer (DAP setBreakpoints). */
+  debugSetBreakpoints: (path: string, breakpoints: SourceBreakpoint[]) => invoke<{ breakpoints: DapBreakpoint[] }>("debug_set_breakpoints", { path, breakpoints }),
   runInput: (text: string) => invoke<boolean>("run_input", { text }),
   runCloseInput: () => invoke<boolean>("run_close_input"),
   runStop: () => invoke<boolean>("run_stop"),

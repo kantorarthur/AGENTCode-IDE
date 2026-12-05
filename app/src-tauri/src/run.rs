@@ -42,6 +42,16 @@ pub struct RunRequest {
     /// Build only, without starting the program.
     #[serde(default)]
     pub build_only: bool,
+    /// Build, then start the program in the debugger (the rule's "debug" section).
+    #[serde(default)]
+    pub debug: bool,
+}
+
+/// What a Debug run needs besides the build: the debugger, and the breakpoints to set before
+/// the program starts (project-relative path -> DAP source breakpoints).
+pub struct DebugLaunch {
+    pub manager: Arc<crate::debug::DebugManager>,
+    pub breakpoints: HashMap<String, Vec<Value>>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -97,6 +107,8 @@ struct Placeholders {
     executable: PathBuf,
     main_class: String,
     classpath: String,
+    /// Rust projects being debugged: the binary cargo builds.
+    cargo_bin: String,
 }
 
 impl Placeholders {
@@ -113,6 +125,7 @@ impl Placeholders {
             .replace("{executable}", &text(&self.executable))
             .replace("{main_class}", &self.main_class)
             .replace("{classpath}", &self.classpath)
+            .replace("{cargo_bin}", &self.cargo_bin)
     }
 
     fn command(&self, arguments: &[String]) -> Vec<String> {
@@ -442,7 +455,7 @@ fn project_path(file: &str, working_directory: &Path, project_root: &Path) -> St
 }
 
 /// Stops a process and everything it started (cmake -> compiler, cargo run -> program).
-fn kill_tree(child: &mut tokio::process::Child) {
+pub(crate) fn kill_tree(child: &mut tokio::process::Child) {
     let Some(pid) = child.id() else { return };
     #[cfg(windows)]
     {
@@ -645,7 +658,7 @@ impl Runner {
 
 impl RunManager {
     /// Starts a run; the previous one, if any, is stopped first. Progress arrives as events.
-    pub async fn start(&self, context: RunContext, trust_store: Arc<TrustStore>, events: Arc<dyn RunEvents>, request: RunRequest) -> Result<u64, String> {
+    pub async fn start(&self, context: RunContext, trust_store: Arc<TrustStore>, events: Arc<dyn RunEvents>, request: RunRequest, debug: Option<DebugLaunch>) -> Result<u64, String> {
         self.stop().await;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (input_sender, input_receiver) = mpsc::unbounded_channel();
@@ -653,7 +666,7 @@ impl RunManager {
         *self.active.lock().await = Some(ActiveRun { input: input_sender, stop: stop_sender });
 
         let runner = Runner { id, events, stop: stop_receiver, forwarded: 0 };
-        tokio::spawn(perform(runner, context, trust_store, request, input_receiver));
+        tokio::spawn(perform(runner, context, trust_store, request, input_receiver, debug));
         Ok(id)
     }
 
@@ -792,18 +805,99 @@ fn plan(request: &RunRequest, detection: &Value) -> Result<Plan, String> {
     }
 }
 
-async fn perform(mut runner: Runner, context: RunContext, trust_store: Arc<TrustStore>, request: RunRequest, mut input: mpsc::UnboundedReceiver<Input>) {
+async fn perform(mut runner: Runner, context: RunContext, trust_store: Arc<TrustStore>, request: RunRequest, mut input: mpsc::UnboundedReceiver<Input>, debug: Option<DebugLaunch>) {
     let started = Instant::now();
     let result = perform_steps(&mut runner, &context, &trust_store, &request, &mut input).await;
     let elapsed = started.elapsed().as_millis() as u64;
     let payload = match result {
-        Ok((phase, code)) => json!({ "phase": phase, "code": code, "durationMs": elapsed }),
+        Ok(Outcome::Ended(phase, code)) => json!({ "phase": phase, "code": code, "durationMs": elapsed }),
+        Ok(Outcome::Debug(target)) => {
+            let Some(DebugLaunch { manager, breakpoints }) = debug else {
+                runner.info("The debugger is not available.");
+                runner.emit("run-exit", json!({ "phase": "error", "code": null, "durationMs": elapsed }));
+                return;
+            };
+            runner.info(&format!("Starting the debugger for {}", target.program));
+            match manager.start(runner.events.clone(), target, breakpoints).await {
+                // The session reports the program's exit under this run.
+                Ok(crate::debug::Started::Session) => return,
+                Ok(crate::debug::Started::Missing { tool, hint, installable }) => {
+                    if installable {
+                        runner.missing_tool(&tool);
+                    }
+                    let message = format!("No debugger is installed for this language. {hint}");
+                    runner.info(&message);
+                    json!({ "phase": "error", "code": null, "durationMs": elapsed, "message": message })
+                }
+                Err(message) => {
+                    runner.info(&message);
+                    json!({ "phase": "error", "code": null, "durationMs": elapsed, "message": message })
+                }
+            }
+        }
         Err(message) => {
             runner.info(&message);
             json!({ "phase": "error", "code": null, "durationMs": elapsed, "message": message })
         }
     };
     runner.emit("run-exit", payload);
+}
+
+/// How a run's steps ended: with a phase (built, exited, build-failed, stopped) and exit code,
+/// or built and ready for the debugger.
+enum Outcome {
+    Ended(&'static str, Option<i32>),
+    Debug(crate::debug::DebugTarget),
+}
+
+/// The binary `cargo build` makes for the project: the one named like the package, else the first.
+async fn cargo_binary(directory: &Path) -> Result<String, String> {
+    let output = process::run("cargo", &["metadata", "--no-deps", "--format-version", "1"], directory).await?;
+    if !output.success {
+        return Err(format!("cargo metadata failed: {}", output.stderr.trim()));
+    }
+    let metadata: Value = serde_json::from_str(&output.stdout).map_err(|error| error.to_string())?;
+    let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
+    let manifest = directory.join("Cargo.toml");
+    // The package of this folder first (a workspace lists all of its members).
+    let ordered = packages.iter().filter(|package| package["manifest_path"].as_str().is_some_and(|path| Path::new(path) == manifest)).chain(packages.iter());
+    for package in ordered {
+        let binaries: Vec<&str> = package["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|target| target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin")))
+            .filter_map(|target| target["name"].as_str())
+            .collect();
+        let name = package["name"].as_str().unwrap_or("");
+        if let Some(binary) = binaries.iter().find(|binary| **binary == name).or(binaries.first()) {
+            return Ok(binary.to_string());
+        }
+    }
+    Err("This Cargo project has no binary to debug".to_string())
+}
+
+/// The rule's "debug" section with its placeholders filled in.
+async fn debug_target(runner: &Runner, rule: &Value, values: &mut Placeholders, working_directory: &Path, root: &Path, env: &HashMap<String, String>) -> Result<crate::debug::DebugTarget, String> {
+    let debug = &rule["debug"];
+    if !debug.is_object() {
+        return Err(format!("Debugging is not available for {} yet", rule["name"].as_str().unwrap_or("this language")));
+    }
+    let program = debug["program"].as_str().unwrap_or("");
+    if program.contains("{cargo_bin}") {
+        values.cargo_bin = cargo_binary(working_directory).await?;
+    }
+    let cwd = debug["cwd"].as_str().map(|cwd| PathBuf::from(values.apply(cwd))).unwrap_or_else(|| working_directory.to_path_buf());
+    Ok(crate::debug::DebugTarget {
+        run_id: runner.id,
+        project_root: root.to_path_buf(),
+        adapters: strings(&debug["adapter"]),
+        program: values.apply(program),
+        args: values.command(&strings(&debug["args"])),
+        cwd,
+        env: env.clone(),
+        launch: debug["launch"].clone(),
+    })
 }
 
 /// Returns the phase it ended in (built, exited, build-failed, stopped) and the exit code.
@@ -813,7 +907,7 @@ async fn perform_steps(
     trust_store: &TrustStore,
     request: &RunRequest,
     input: &mut mpsc::UnboundedReceiver<Input>,
-) -> Result<(&'static str, Option<i32>), String> {
+) -> Result<Outcome, String> {
     let root = PathBuf::from(&request.project_root);
 
     // Commands from .agentic_ide/config.json are used only once the user has trusted them.
@@ -873,7 +967,7 @@ async fn perform_steps(
             let arguments = values.command(&command);
             let (finished, log) = runner.run_command(&arguments, &working_directory, &env, "build", true, None).await?;
             match finished {
-                Finished::Stopped => return Ok(("stopped", None)),
+                Finished::Stopped => return Ok(Outcome::Ended("stopped", None)),
                 Finished::Exited(Some(0)) => {}
                 Finished::Exited(code) => {
                     runner.diagnostics(&context.core, &format, &log, &working_directory, &root).await;
@@ -881,7 +975,7 @@ async fn perform_steps(
                         runner.info(&format!("CMake found no C/C++ compiler. {}", toolchain::install_hint(toolchain::CXX_COMPILER)));
                         runner.missing_tool(toolchain::CXX_COMPILER);
                     }
-                    return Ok(("build-failed", code));
+                    return Ok(Outcome::Ended("build-failed", code));
                 }
             }
         }
@@ -910,21 +1004,24 @@ async fn perform_steps(
         let (finished, log) = runner.run_command(&arguments, &working_directory, &env, "build", true, None).await?;
         build_log.push_str(&log);
         match finished {
-            Finished::Stopped => return Ok(("stopped", None)),
+            Finished::Stopped => return Ok(Outcome::Ended("stopped", None)),
             Finished::Exited(Some(0)) => {}
             Finished::Exited(code) => {
                 let count = runner.diagnostics(&context.core, &format, &build_log, &working_directory, &root).await;
                 if count == 0 {
                     runner.info("The build failed. The messages above say why.");
                 }
-                return Ok(("build-failed", code));
+                return Ok(Outcome::Ended("build-failed", code));
             }
         }
     }
     runner.diagnostics(&context.core, &format, &build_log, &working_directory, &root).await;
 
     if request.build_only {
-        return Ok(("built", Some(0)));
+        return Ok(Outcome::Ended("built", Some(0)));
+    }
+    if request.debug {
+        return debug_target(runner, &rule, &mut values, &working_directory, &root, &env).await.map(Outcome::Debug);
     }
     // Without a build step the runner compiles (java Main.java, go run): its errors are read too.
     let compiles_while_starting = commands(&rule["build"]).is_empty();
@@ -934,8 +1031,8 @@ async fn perform_steps(
         runner.diagnostics(&context.core, &format, &log, &working_directory, &root).await;
     }
     Ok(match finished {
-        Finished::Stopped => ("stopped", None),
-        Finished::Exited(code) => ("exited", code),
+        Finished::Stopped => Outcome::Ended("stopped", None),
+        Finished::Exited(code) => Outcome::Ended("exited", code),
     })
 }
 
@@ -1068,7 +1165,7 @@ mod tests {
             { "profile": "java", "name": "Java", "extensions": [".java"], "project_markers": ["pom.xml"], "run": ["mvn", "exec:java", "-Dexec.mainClass={main_class}"] },
             { "profile": "java", "name": "Java", "extensions": [".java"], "run": ["java", "{file}"] }
         ]});
-        let request = |file: &str| RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false };
+        let request = |file: &str| RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false, debug: false };
 
         let maven = plan(&request("shop/src/main/java/shop/ui/Main.java"), &detection).unwrap();
         assert_eq!(maven.values.command(&strings(&maven.rule["run"]))[2], "-Dexec.mainClass=shop.ui.Main");
@@ -1131,7 +1228,7 @@ mod tests {
     }
 
     fn file_request(root: &Path, file: &str) -> RunRequest {
-        RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false }
+        RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "file".into(), file: Some(file.into()), profile: None, directory: String::new(), target: None, build_only: false, debug: false }
     }
 
     #[tokio::test]
@@ -1141,7 +1238,7 @@ mod tests {
             return;
         }
         std::fs::write(root.join("hello.py"), "name = input('Name? ')\nprint(f'Hello, {name}!')\n").unwrap();
-        manager.start(context, trust, recorder.clone(), file_request(&root, "hello.py")).await.unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "hello.py"), None).await.unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(recorder.output().contains("Name? "), "a prompt without a newline must arrive: {}", recorder.output());
         assert!(manager.send_input("Arthur\n".into()).await);
@@ -1160,7 +1257,7 @@ mod tests {
             return;
         }
         std::fs::write(root.join("two sum.cpp"), "#include <iostream>\nint main()\n{\n    int a = 0;\n    int b = 0;\n    std::cin >> a >> b;\n    std::cout << a + b << std::endl;\n}\n").unwrap();
-        manager.start(context, trust.clone(), recorder.clone(), file_request(&root, "two sum.cpp")).await.unwrap();
+        manager.start(context, trust.clone(), recorder.clone(), file_request(&root, "two sum.cpp"), None).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         // Input typed before the program starts waits in the channel.
         manager.send_input("2 40\n".into()).await;
@@ -1172,12 +1269,70 @@ mod tests {
         std::fs::write(root.join("broken.cpp"), "int main()\n{\n    return missing;\n}\n").unwrap();
         let recorder = Arc::new(Recorder::default());
         let context = RunContext { core: CoreBridge::spawn(crate::core_bridge::locate_core().unwrap()).await.unwrap().into(), profiles_directory: root.join("none") };
-        manager.start(context, trust, recorder.clone(), file_request(&root, "broken.cpp")).await.unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "broken.cpp"), None).await.unwrap();
         let exit = wait_for_exit(&recorder).await;
         assert_eq!(exit["phase"], "build-failed");
         let diagnostics = recorder.find("run-diagnostics").expect("diagnostics");
         assert_eq!(diagnostics["diagnostics"][0]["file"], "broken.cpp");
         assert_eq!(diagnostics["diagnostics"][0]["line"], 3);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    async fn wait_for_event(recorder: &Recorder, what: impl Fn(&str, &Value) -> bool) -> Value {
+        for _ in 0..1200 {
+            if let Some((_, payload)) = recorder.events.lock().unwrap().iter().find(|(event, payload)| what(event, payload)) {
+                return payload.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no such event; output:\n{}", recorder.output());
+    }
+
+    /// Debug: the file is built like Run builds it, then the debugger starts it under the same run,
+    /// stops at the breakpoint, and the program's exit ends the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn debug_builds_the_file_then_stops_at_a_breakpoint() {
+        let Some((manager, context, trust, recorder, root)) = setup("debug_cpp").await else { return };
+        if toolchain::find_tool("cmake").is_none() || (toolchain::find_tool("lldb-dap").is_none() && toolchain::find_tool("gdb").is_none()) {
+            return;
+        }
+        std::fs::write(root.join("main.cpp"), "#include <iostream>\nint main()\n{\n    int answer = 42;\n    std::cout << answer << std::endl;\n}\n").unwrap();
+        let debugger = Arc::new(crate::debug::DebugManager::default());
+        let launch = DebugLaunch { manager: debugger.clone(), breakpoints: HashMap::from([("main.cpp".to_string(), vec![json!({ "line": 5 })])]) };
+        let request = RunRequest { debug: true, ..file_request(&root, "main.cpp") };
+        let id = manager.start(context, trust, recorder.clone(), request, Some(launch)).await.unwrap();
+        let stopped = wait_for_event(&recorder, |event, payload| event == "debug-event" && payload["event"] == "stopped").await;
+        assert!(recorder.find("run-exit").is_none(), "the run goes on while the program is paused");
+        let stack = debugger.request("stackTrace", json!({ "threadId": stopped["body"]["threadId"] })).await.unwrap();
+        assert_eq!(stack["stackFrames"][0]["line"], 5);
+        debugger.request("continue", json!({ "threadId": stopped["body"]["threadId"] })).await.unwrap();
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["runId"], id);
+        assert_eq!(exit["phase"], "exited");
+        assert!(recorder.output().contains("42"), "{}", recorder.output());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A Cargo project is debugged through the binary `cargo build` made ({cargo_bin}).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn debug_finds_the_cargo_binary() {
+        let Some((manager, context, trust, recorder, root)) = setup("debug_cargo").await else { return };
+        if toolchain::find_tool("cargo").is_none() || toolchain::find_tool("lldb-dap").is_none() {
+            return;
+        }
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"shop-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"shop\"\npath = \"src/main.rs\"\n").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {\n    let total = 2 + 3;\n    println!(\"total {total}\");\n}\n").unwrap();
+        let debugger = Arc::new(crate::debug::DebugManager::default());
+        let launch = DebugLaunch { manager: debugger.clone(), breakpoints: HashMap::new() };
+        let request = RunRequest { project_root: root.to_string_lossy().into_owned(), mode: "project".into(), file: None, profile: Some("rust".into()), directory: String::new(), target: None, build_only: false, debug: true };
+        manager.start(context, trust, recorder.clone(), request, Some(launch)).await.unwrap();
+        let exit = wait_for_exit(&recorder).await;
+        assert_eq!(exit["phase"], "exited", "{}", recorder.output());
+        assert!(recorder.output().contains("Starting the debugger for") && recorder.output().contains("debug/shop"), "{}", recorder.output());
+        assert!(recorder.output().contains("total 5"), "{}", recorder.output());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1205,8 +1360,9 @@ mod tests {
             directory: String::new(),
             target: Some("server".into()),
             build_only: false,
+            debug: false,
         };
-        manager.start(context, trust, recorder.clone(), request).await.unwrap();
+        manager.start(context, trust, recorder.clone(), request, None).await.unwrap();
         let exit = wait_for_exit(&recorder).await;
         assert_eq!(exit["phase"], "exited", "{}", recorder.output());
         assert!(recorder.output().contains("server up"));
@@ -1233,7 +1389,7 @@ mod tests {
         for (file, source) in programs {
             let Some((manager, context, trust, recorder, root)) = setup(&format!("lang_{}", file.replace('.', "_"))).await else { return };
             std::fs::write(root.join(file), source).unwrap();
-            manager.start(context, trust, recorder.clone(), file_request(&root, file)).await.unwrap();
+            manager.start(context, trust, recorder.clone(), file_request(&root, file), None).await.unwrap();
             manager.send_input("Arthur\n".into()).await;
             let exit = wait_for_exit(&recorder).await;
             let output = recorder.output();
@@ -1255,7 +1411,7 @@ mod tests {
         std::fs::write(root.join("main.c"), "#include <stdio.h>\n#include \"list.h\"\nint main(void)\n{\n    list l = {0};\n    insertLast(5, &l);\n    insertLast(10, &l);\n    printf(\"count %d\\n\", l.count);\n    return 0;\n}\n").unwrap();
         std::fs::write(root.join("exercise2.c"), "#include <stdio.h>\nint main(void)\n{\n    puts(\"exercise 2\");\n    return 0;\n}\n").unwrap();
 
-        manager.start(context, trust, recorder.clone(), file_request(&root, "main.c")).await.unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "main.c"), None).await.unwrap();
         let exit = wait_for_exit(&recorder).await;
         assert_eq!(exit["phase"], "exited", "{}", recorder.output());
         assert!(recorder.output().contains("count 15"), "{}", recorder.output());
@@ -1286,7 +1442,7 @@ mod tests {
         )
         .unwrap();
 
-        manager.start(context, trust, recorder.clone(), file_request(&root, "src/shop/ui/Main.java")).await.unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "src/shop/ui/Main.java"), None).await.unwrap();
         manager.send_input("Arthur\n".into()).await;
         let exit = wait_for_exit(&recorder).await;
         assert_eq!(exit["phase"], "exited", "{}", recorder.output());
@@ -1304,7 +1460,7 @@ mod tests {
         }
         // The program starts a grandchild that would outlive a plain kill of the child.
         std::fs::write(root.join("spawn.py"), "import subprocess, time\nsubprocess.Popen(['sleep', '60'])\nprint('started', flush=True)\ntime.sleep(60)\n").unwrap();
-        manager.start(context, trust, recorder.clone(), file_request(&root, "spawn.py")).await.unwrap();
+        manager.start(context, trust, recorder.clone(), file_request(&root, "spawn.py"), None).await.unwrap();
         for _ in 0..100 {
             if recorder.output().contains("started") {
                 break;

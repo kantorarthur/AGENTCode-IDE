@@ -198,7 +198,8 @@
         "build": [["cmake", "--build", "{build_dir}", "--config", "Debug"]],
         "run": ["{build_dir}/{file_stem}"],
         "format": "gcc",
-        "tools": ["cmake", "c++ compiler"]
+        "tools": ["cmake", "c++ compiler"],
+        "debug": { "adapter": ["lldb-dap", "gdb"], "program": "{build_dir}/{file_stem}", "cwd": "{file_dir}" }
       }
     ],
     "project": {
@@ -207,7 +208,8 @@
       "build": [["cmake", "--build", "{build_dir}", "--config", "Debug", "--target", "{target}"]],
       "run": ["{executable}"],
       "format": "gcc",
-      "tools": ["cmake", "c++ compiler"]
+      "tools": ["cmake", "c++ compiler"],
+      "debug": { "adapter": ["lldb-dap", "gdb"], "program": "{executable}", "cwd": "{root}" }
     }
   },
   "agent_commands": [

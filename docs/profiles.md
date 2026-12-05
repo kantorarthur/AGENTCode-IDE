@@ -239,6 +239,28 @@ When a rule has no `build` commands, the runner compiles while starting (`java M
 Unsaved files are saved before a build. Run always uses your project folder, never an agent's
 worktree. Stop ends the program and everything it started.
 
+### Debugging: `debug`
+
+A `run` rule (file or project) can say how to debug what it builds. Debug (F5) builds exactly like
+Run, then starts the program in the debugger instead of running it:
+
+```json
+"debug": { "adapter": ["lldb-dap", "gdb"], "program": "{build_dir}/{file_stem}", "cwd": "{file_dir}" }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `adapter` | The debuggers that can debug it, first choice first: `lldb-dap` (C, C++, Rust; part of LLVM), `gdb` (GDB 14 or newer, which speaks the Debug Adapter Protocol), `debugpy` (Python) or `dlv` (Go, delve). The first one installed is used. |
+| `program` | What to debug: the built program, or the script for Python, or the package or file for Go. Same placeholders as above, plus `{cargo_bin}`: the binary `cargo build` makes (the one named like the package, else the first). |
+| `args`, `cwd` | The program's arguments and folder (default: where the rule's commands run). |
+| `launch` | More fields for the debugger's launch request, as the debugger documents them (for example `{"stopOnEntry": true}`). |
+
+Build the program with debug information: the built-in C/C++ rules configure CMake with
+`CMAKE_BUILD_TYPE=Debug`, the Rust file rule passes `-g`, and `cargo build` makes a debug build.
+The program's output and input use the Output panel, as with Run (on Windows, lldb-dap passes the
+program's output but not yet what you type). debugpy and delve can be installed by the IDE (into its
+own tools folder, like the language servers); lldb-dap and GDB come with LLVM and GDB.
+
 The Output panel is not a full terminal: programs see a pipe, not a console, so colours and
 full-screen programs do not work, and C or C++ output without a newline may wait in the
 program's buffer until it flushes (`std::flush`, `fflush(stdout)`). Python and Node are started

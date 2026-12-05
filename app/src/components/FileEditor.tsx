@@ -8,8 +8,10 @@ import { useRunStore } from "../runStore";
 import { activeEditor } from "../uiStore";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { Icon } from "./icons";
+import { useDebugStore, type Breakpoint } from "../lib/debug";
 
 const EMPTY_MAP: Record<string, string> = {};
+const NO_BREAKPOINTS: Breakpoint[] = [];
 
 /** Editor for one project file. Ctrl+S (Cmd+S on macOS) saves; the key can be changed in Settings. */
 export function FileEditor({ file }: { file: OpenFile }) {
@@ -45,6 +47,11 @@ export function FileEditor({ file }: { file: OpenFile }) {
 
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
+  type Decorations = ReturnType<Parameters<OnMount>[0]["createDecorationsCollection"]>;
+  const breakpointDecorations = useRef<Decorations | null>(null);
+  const hintDecorations = useRef<Decorations | null>(null);
+  const locationDecorations = useRef<Decorations | null>(null);
+  const sameModel = (uri: string, path: string) => monacoRef.current?.Uri.parse(path).toString() === uri;
   const [mounted, setMounted] = useState(false);
 
   // The side rail's outline button works on the editor on screen.
@@ -61,6 +68,34 @@ export function FileEditor({ file }: { file: OpenFile }) {
       activeEditor.current = editor;
     });
     monacoRef.current = monaco;
+    breakpointDecorations.current = editor.createDecorationsCollection();
+    hintDecorations.current = editor.createDecorationsCollection();
+    locationDecorations.current = editor.createDecorationsCollection();
+    // A click left of the line numbers adds or removes a breakpoint; a faint dot shows where.
+    const inGlyphMargin = (target: { type: number }) => target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN;
+    editor.onMouseDown((event) => {
+      const line = event.target.position?.lineNumber;
+      if (inGlyphMargin(event.target) && line && !fileRef.current.readOnly && !fileRef.current.external) {
+        useDebugStore.getState().toggleBreakpoint(fileRef.current.path, line);
+      }
+    });
+    editor.onMouseMove((event) => {
+      const line = event.target.position?.lineNumber;
+      const show = inGlyphMargin(event.target) && line && !fileRef.current.readOnly && !fileRef.current.external;
+      hintDecorations.current?.set(show ? [{ range: new monaco.Range(line, 1, line, 1), options: { glyphMarginClassName: "debug-breakpoint-hint" } }] : []);
+    });
+    editor.onMouseLeave(() => hintDecorations.current?.clear());
+    // Lines added or removed above a breakpoint move it with its code.
+    editor.onDidChangeModelContent(() => {
+      const collection = breakpointDecorations.current;
+      const model = editor.getModel();
+      const current = fileRef.current;
+      if (!collection || !model || current.readOnly || current.external || !sameModel(model.uri.toString(), current.path)) {
+        return;
+      }
+      const lines = collection.getRanges().map((range) => range.startLineNumber);
+      useDebugStore.getState().moveBreakpoints(current.path, lines);
+    });
     editor.focus();
     setMounted(true);
   };
@@ -77,6 +112,43 @@ export function FileEditor({ file }: { file: OpenFile }) {
     editor.focus();
     useRunStore.getState().revealed();
   }, [mounted, reveal, file.path]);
+
+  // Breakpoints (red dots, hollow until the debugger places them) and, while paused, the line it stopped on.
+  const breakpoints = useDebugStore((state) => state.breakpoints[file.path] ?? NO_BREAKPOINTS);
+  const location = useDebugStore((state) => state.location);
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    const model = editorRef.current?.getModel();
+    if (!mounted || !monaco || !model || file.external || !sameModel(model.uri.toString(), file.path)) {
+      breakpointDecorations.current?.clear();
+      return;
+    }
+    const lineCount = model.getLineCount();
+    breakpointDecorations.current?.set(
+      breakpoints
+        .filter((breakpoint) => breakpoint.line <= lineCount)
+        .map((breakpoint) => ({
+          range: new monaco.Range(breakpoint.line, 1, breakpoint.line, 1),
+          options: {
+            glyphMarginClassName: breakpoint.verified === false ? "debug-breakpoint-unverified" : "debug-breakpoint",
+            glyphMarginHoverMessage: { value: breakpoint.verified === false ? `Breakpoint not placed${breakpoint.message ? `: ${breakpoint.message}` : " (no code on this line in the program)"}` : "Breakpoint · click to remove" },
+            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+          },
+        })),
+    );
+  }, [mounted, breakpoints, file.path, file.external, file.content]);
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    const model = editorRef.current?.getModel();
+    if (!mounted || !monaco || !model || !location || location.path !== file.path || !sameModel(model.uri.toString(), file.path)) {
+      locationDecorations.current?.clear();
+      return;
+    }
+    const line = Math.min(location.line, model.getLineCount());
+    locationDecorations.current?.set([
+      { range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: "debug-current-line", glyphMarginClassName: "debug-current-arrow", stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } },
+    ]);
+  }, [mounted, location, file.path]);
 
   // Compile errors and warnings of this file are underlined in the editor.
   const diagnostics = useRunStore((state) => state.diagnostics);
@@ -156,6 +228,8 @@ export function FileEditor({ file }: { file: OpenFile }) {
           onMount={onMount}
           options={{
             readOnly: file.readOnly,
+            // The column left of the line numbers, for breakpoints.
+            glyphMargin: !file.readOnly && !file.external,
             fontFamily: "JetBrains Mono Variable",
             fontSize: 13.5,
             lineHeight: 22,

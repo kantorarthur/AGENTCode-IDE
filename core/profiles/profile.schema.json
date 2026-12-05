@@ -410,6 +410,9 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "debug": {
+          "$ref": "#/$defs/debug"
         }
       }
     },
@@ -480,6 +483,9 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "debug": {
+          "$ref": "#/$defs/debug"
         }
       }
     },
@@ -544,6 +550,50 @@
             "type": "string",
             "minLength": 1
           }
+        }
+      }
+    },
+    "debug": {
+      "description": "How the Debug button starts this program under a debugger. The program is built the same way as for Run (the C/C++ and Rust rules already build with debug information). Placeholders as in 'run'; {cargo_bin} is the Cargo package's binary.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "program"
+      ],
+      "properties": {
+        "adapter": {
+          "description": "Debuggers to use, the first one installed wins: lldb-dap (C, C++, Rust), gdb (GDB 14 or newer, C, C++, Rust; the program gets no keyboard input), debugpy (Python), dlv (Go).",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "lldb-dap",
+              "gdb",
+              "debugpy",
+              "dlv"
+            ]
+          }
+        },
+        "program": {
+          "description": "The program, script or Go package to debug.",
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "description": "Arguments for the program.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "description": "The program's working folder. Default: {root}.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "Extra fields for the debugger's launch request, such as {\"justMyCode\": false} for debugpy.",
+          "type": "object"
         }
       }
     }
