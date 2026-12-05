@@ -282,6 +282,37 @@ export interface ChangedFile {
   too_large: boolean;
 }
 
+/** What merging an agent's pull request would do (see pulls.rs). */
+export interface PullPlan {
+  /** The branch the project is on; null when HEAD is detached. */
+  target: string | null;
+  branch: string;
+  remote: string | null;
+  githubCli: boolean;
+  identity: string | null;
+}
+
+/** A pull request merged into the project, or opened on GitHub. */
+export interface PullRecord {
+  tabId: string;
+  agent: string;
+  title: string;
+  branch: string;
+  target: string;
+  outcome: "merged" | "github";
+  commit: string;
+  pushed: boolean;
+  url: string | null;
+  files: string[];
+  at: number;
+}
+
+export interface PullMerged {
+  record: PullRecord;
+  /** Merged, but the push failed: git's reason. */
+  pushError: string | null;
+}
+
 export interface ApplyResult {
   applied: string[];
   conflicts: string[];
@@ -442,6 +473,11 @@ export const api = {
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
     invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),
   discardAgent: (projectRoot: string, tabId: string) => invoke<void>("discard_agent", { projectRoot, tabId }),
+  pullPlan: (projectRoot: string, tabId: string) => invoke<PullPlan>("pull_plan", { projectRoot, tabId }),
+  pullMerge: (projectRoot: string, tabId: string, agent: string, title: string, push: boolean) => invoke<PullMerged>("pull_merge", { projectRoot, tabId, agent, title, push }),
+  pullGithub: (projectRoot: string, tabId: string, agent: string, title: string, body: string) => invoke<PullRecord>("pull_github", { projectRoot, tabId, agent, title, body }),
+  pullHistory: (projectRoot: string) => invoke<PullRecord[]>("pull_history", { projectRoot }),
+  openGithubPage: (url: string) => invoke<void>("open_github_page", { url }),
   readFile: (projectRoot: string, path: string) => invoke<OpenedFile>("read_project_file", { projectRoot, path }),
   writeFile: (projectRoot: string, path: string, content: string, expectedModifiedMs: number | null) =>
     invoke<number>("write_project_file", { projectRoot, path, content, expectedModifiedMs }),

@@ -65,6 +65,14 @@ const paths: Record<string, ReactNode> = {
   ),
   pencil: <path d="M14 6l4 4-9 9H5v-4z" />,
   play: <path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" />,
+  pullRequest: (
+    <>
+      <circle cx="6" cy="5.5" r="2" />
+      <circle cx="6" cy="18.5" r="2" />
+      <circle cx="18" cy="18.5" r="2" />
+      <path d="M6 7.5v9M18 16.5V9.5a3 3 0 0 0-3-3h-4M13 4.5l-2 2 2 2" />
+    </>
+  ),
   bug: (
     <>
       <path d="M8 9.5a4 4 0 0 1 8 0V15a4 4 0 0 1-8 0z" />

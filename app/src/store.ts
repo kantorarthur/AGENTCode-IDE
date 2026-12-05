@@ -10,6 +10,8 @@ import {
   type LintResult,
   type PlanEntry,
   type ProjectScan,
+  type PullMerged,
+  type PullRecord,
   type RunResult,
   type SkillInfo,
   type StepResult,
@@ -216,6 +218,10 @@ interface State {
   loadToolchain: () => Promise<void>;
   acceptTab: (tabId: string, force: boolean) => Promise<string[]>;
   discardTab: (tabId: string) => Promise<void>;
+  /** Merges an agent's pull request into the project's branch (and pushes it); throws git's reason. */
+  mergePull: (tabId: string, title: string, push: boolean) => Promise<PullMerged>;
+  /** Pushes the agent's branch and opens a pull request on GitHub. */
+  openPullOnGithub: (tabId: string, title: string, body: string) => Promise<PullRecord>;
   handleAgentEvent: (event: AgentEvent) => void;
   /** Opens Settings, on `tab` when given. */
   setSettingsOpen: (open: boolean, tab?: SettingsTab) => void;
@@ -1068,6 +1074,35 @@ export const useStore = create<State>((set, get) => {
         }
       }
       return result.conflicts;
+    },
+
+    mergePull: async (tabId, title, push) => {
+      const { projectRoot } = get();
+      const tab = get().tabs.find((candidate) => candidate.id === tabId);
+      if (!projectRoot || !tab) {
+        throw new Error("No such agent");
+      }
+      const merged = await api.pullMerge(projectRoot, tabId, tab.name, title, push);
+      // As after Accept: the agent goes on from its merged state, and editors show the merged files.
+      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+      void get().openProject(projectRoot);
+      for (const file of get().openFiles) {
+        if (merged.record.files.includes(file.path) && file.content === file.savedContent) {
+          void get().reloadFile(file.path);
+        }
+      }
+      return merged;
+    },
+
+    openPullOnGithub: async (tabId, title, body) => {
+      const { projectRoot } = get();
+      const tab = get().tabs.find((candidate) => candidate.id === tabId);
+      if (!projectRoot || !tab) {
+        throw new Error("No such agent");
+      }
+      const record = await api.pullGithub(projectRoot, tabId, tab.name, title, body);
+      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+      return record;
     },
 
     discardTab: async (tabId) => {

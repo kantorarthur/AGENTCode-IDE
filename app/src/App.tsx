@@ -18,6 +18,7 @@ import { AgentDialog } from "./components/AgentDialog";
 import { SkillDialog } from "./components/SkillDialog";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
+import { PullRequests } from "./components/PullRequests";
 import { RunPanel } from "./components/RunPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Alert } from "./components/Alert";
@@ -46,6 +47,7 @@ export function App() {
 
 function AppShell() {
   const layout = useUiStore((state) => state.layout);
+  const pulls = useUiStore((state) => state.pulls);
   const setLayout = useUiStore((state) => state.setLayout);
   const deployOpen = useUiStore((state) => state.deployOpen);
   const setDeployOpen = useUiStore((state) => state.setDeployOpen);
@@ -161,19 +163,25 @@ function AppShell() {
         <LeftRail width={layout.leftRail} />
         {/* Dragging the edge of a rail widens it: the icons stay where they are and the panels move toward the middle. */}
         <PaneSplitter label="Resize the left bar" side="left" value={layout.leftRail} onChange={(leftRail) => setLayout({ leftRail })} minimum={RAIL_WIDTH} maximum={RAIL_MAXIMUM} defaultValue={RAIL_WIDTH} />
-        {layout.projectOpen && (
+        {pulls ? (
+          <PullRequests />
+        ) : (
           <>
-            <div className="flex min-h-0">
-              <Explorer width={layout.projectPanel} />
-            </div>
-            <PaneSplitter label="Resize the project panel" side="left" value={layout.projectPanel} onChange={(projectPanel) => setLayout({ projectPanel })} minimum={260} maximum={640} defaultValue={defaultWidths().projectPanel} />
-          </>
-        )}
-        <AgentWorkspace />
-        {layout.agentsOpen && (
-          <>
-            <PaneSplitter label="Resize the agents panel" side="right" value={layout.agentsPanel} onChange={(agentsPanel) => setLayout({ agentsPanel })} minimum={320} maximum={700} defaultValue={defaultWidths().agentsPanel} />
-            <RunPanel width={layout.agentsPanel} />
+            {layout.projectOpen && (
+              <>
+                <div className="flex min-h-0">
+                  <Explorer width={layout.projectPanel} />
+                </div>
+                <PaneSplitter label="Resize the project panel" side="left" value={layout.projectPanel} onChange={(projectPanel) => setLayout({ projectPanel })} minimum={260} maximum={640} defaultValue={defaultWidths().projectPanel} />
+              </>
+            )}
+            <AgentWorkspace />
+            {layout.agentsOpen && (
+              <>
+                <PaneSplitter label="Resize the agents panel" side="right" value={layout.agentsPanel} onChange={(agentsPanel) => setLayout({ agentsPanel })} minimum={320} maximum={700} defaultValue={defaultWidths().agentsPanel} />
+                <RunPanel width={layout.agentsPanel} />
+              </>
+            )}
           </>
         )}
         <PaneSplitter label="Resize the right bar" side="right" value={layout.rightRail} onChange={(rightRail) => setLayout({ rightRail })} minimum={RAIL_WIDTH} maximum={RAIL_MAXIMUM} defaultValue={RAIL_WIDTH} />

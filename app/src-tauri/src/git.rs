@@ -15,7 +15,7 @@ pub fn worktree_path(root: &Path, tab_id: &str) -> PathBuf {
     data_directory(root).join("worktrees").join(tab_id)
 }
 
-fn branch_name(tab_id: &str) -> String {
+pub(crate) fn branch_name(tab_id: &str) -> String {
     format!("agentic/{tab_id}")
 }
 

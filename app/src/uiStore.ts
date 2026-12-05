@@ -78,6 +78,10 @@ interface UiState {
 
   deployOpen: boolean;
   setDeployOpen: (open: boolean) => void;
+  /** Tasks and pull requests, in place of the editor and the side panels; `pull` is the pull
+   *  request open in it (an agent's tab id), or null for the board. */
+  pulls: { pull: string | null } | null;
+  setPulls: (pulls: { pull: string | null } | null) => void;
   /** "new" opens the skill editor on an empty skill. */
   newSkillOpen: boolean;
   setNewSkillOpen: (open: boolean) => void;
@@ -118,6 +122,8 @@ export const useUiStore = create<UiState>((set) => ({
 
   deployOpen: false,
   setDeployOpen: (deployOpen) => set({ deployOpen }),
+  pulls: null,
+  setPulls: (pulls) => set({ pulls }),
   newSkillOpen: false,
   setNewSkillOpen: (newSkillOpen) => set({ newSkillOpen }),
   quickOpen: false,

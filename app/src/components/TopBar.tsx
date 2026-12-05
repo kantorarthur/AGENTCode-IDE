@@ -10,6 +10,7 @@ import { useShortcutLabel } from "../lib/shortcuts";
 import { LanguageServers } from "./LanguageServers";
 import { folderName, ProjectMenuItems } from "./ProjectMenu";
 import { RunToolbar } from "./RunToolbar";
+import { useWaitingPulls } from "./PullRequests";
 import { Dropdown, ProjectBadge } from "./ui";
 import { ownTitleBar, WindowControls } from "./WindowControls";
 
@@ -47,6 +48,30 @@ function useBranch(projectRoot: string | null): string | null {
     };
   }, [projectRoot]);
   return branch;
+}
+
+/** Opens Tasks and pull requests; the number is how many pull requests wait. */
+function PullsButton() {
+  const pulls = useUiStore((state) => state.pulls);
+  const setPulls = useUiStore((state) => state.setPulls);
+  const waiting = useWaitingPulls();
+  const open = pulls !== null;
+  return (
+    <button
+      className={`${chip} ml-1 border ${open ? "border-ink bg-raised" : "border-rule"}`}
+      aria-pressed={open}
+      title={open ? "Back to the editor" : "Tasks and pull requests: what the agents changed, to review and merge"}
+      onClick={() => setPulls(open ? null : { pull: null })}
+    >
+      <Icon name="pullRequest" size={16} />
+      <span className="hidden min-[1600px]:inline">Tasks and pull requests</span>
+      {waiting > 0 && (
+        <span aria-label={`${waiting} waiting`} className="rounded-full bg-ink px-[7px] font-[family-name:var(--font-mono)] text-[11.5px] leading-[18px] text-paper">
+          {waiting}
+        </span>
+      )}
+    </button>
+  );
 }
 
 export function TopBar() {
@@ -104,11 +129,13 @@ export function TopBar() {
         </span>
       )}
 
+      {projectRoot && <PullsButton />}
+
       <div data-tauri-drag-region className="min-w-4 flex-1 self-stretch" />
 
       {projectRoot && detection && (
         <span
-          className="mr-1 hidden items-center gap-2 font-[family-name:var(--font-mono)] text-[13.5px] whitespace-nowrap text-ink min-[1600px]:flex"
+          className="mr-1 hidden items-center gap-2 font-[family-name:var(--font-mono)] text-[13.5px] whitespace-nowrap text-ink min-[2000px]:flex"
           title={detection.languages.map((language) => `${language.name}${language.directory ? ` in ${language.directory}/` : ""}${language.variant ? ` (${language.variant})` : ""}`).join("\n") || "No language profile matched this project"}
         >
           {detection.languages.length === 0
@@ -129,11 +156,11 @@ export function TopBar() {
         </>
       )}
       <span className="vertical-rule" />
-      <span className="label shrink-0 !text-[11px] !text-soft">Session</span>
+      <span className="label hidden shrink-0 !text-[11px] !text-soft min-[1400px]:inline">Session</span>
       <span className="readout shrink-0 text-[14px] font-medium" title={inlineUsd > 0 ? `Agents ${formatUsd(spend)} · inline suggestions ${formatUsd(inlineUsd)}` : undefined}>
         {formatUsd(spend + inlineUsd)}
       </span>
-      {inlineUsd > 0 && <span className="hidden shrink-0 text-[12.5px] text-faint min-[1500px]:inline">· inline {formatUsd(inlineUsd)}</span>}
+      {inlineUsd > 0 && <span className="hidden shrink-0 text-[12.5px] text-faint min-[2000px]:inline">· inline {formatUsd(inlineUsd)}</span>}
       <span className="vertical-rule" />
       <button
         aria-label="Deploy agent"
@@ -143,7 +170,7 @@ export function TopBar() {
         onClick={() => setDeployOpen(true)}
       >
         <Icon name="plus" size={16} />
-        <span className="hidden min-[1500px]:inline">Deploy agent</span>
+        <span className="hidden min-[1700px]:inline">Deploy agent</span>
       </button>
       <button aria-label="Go to file" title={goToFileLabel} disabled={!projectRoot} onClick={() => setQuickOpen(true)} className="icon-button">
         <Icon name="search" size={17} />

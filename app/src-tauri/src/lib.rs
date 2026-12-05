@@ -12,6 +12,7 @@ mod lsp;
 mod managed;
 mod profile_files;
 mod process;
+mod pulls;
 mod run;
 mod secrets;
 mod terminal;
@@ -423,6 +424,43 @@ async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Resu
     Ok(result)
 }
 
+/// What merging or pushing an agent's pull request would do: the branch it goes into, origin,
+/// whether gh is installed, and the git identity the commits carry.
+#[tauri::command]
+async fn pull_plan(project_root: String, tab_id: String) -> Result<pulls::Plan, String> {
+    pulls::plan(&PathBuf::from(project_root), &tab_id).await
+}
+
+/// Merges an agent's pull request into the project's branch, and pushes it when asked.
+#[tauri::command]
+async fn pull_merge(state: State<'_, AppState>, project_root: String, tab_id: String, agent: String, title: String, push: bool) -> Result<pulls::Merged, String> {
+    state.agents.stop(&tab_id).await;
+    pulls::merge(&PathBuf::from(project_root), &tab_id, &agent, &title, push).await
+}
+
+/// Pushes an agent's branch and opens a pull request for it on GitHub.
+#[tauri::command]
+async fn pull_github(state: State<'_, AppState>, project_root: String, tab_id: String, agent: String, title: String, body: String) -> Result<pulls::Record, String> {
+    state.agents.stop(&tab_id).await;
+    pulls::open_on_github(&PathBuf::from(project_root), &tab_id, &agent, &title, &body).await
+}
+
+/// A pull request's page on GitHub, in the browser (only github.com pages).
+#[tauri::command]
+fn open_github_page(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !url.starts_with("https://github.com/") {
+        return Err("Only github.com pages open from here".to_string());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))
+}
+
+/// The pull requests merged or sent to GitHub, newest first.
+#[tauri::command]
+fn pull_history(project_root: String) -> Vec<pulls::Record> {
+    pulls::history(&PathBuf::from(project_root))
+}
+
 /// Throws away an agent's changes since the last accepted ones; the agent and its chat stay.
 #[tauri::command]
 async fn reset_agent_changes(state: State<'_, AppState>, project_root: String, tab_id: String) -> Result<(), String> {
@@ -599,6 +637,11 @@ pub fn run() {
             user_skills_load,
             user_skills_save,
             accept_agent,
+            pull_plan,
+            pull_merge,
+            pull_github,
+            pull_history,
+            open_github_page,
             discard_agent,
             chatgpt_status,
             chatgpt_sign_in,
