@@ -27,6 +27,8 @@ export interface RevealRequest {
   nonce: number;
 }
 
+export type BottomTab = "output" | "problems" | "terminal";
+
 interface RunState {
   runId: number | null;
   /** Run ids only grow: events from runs older than this one (stopped by a new Run) are ignored. */
@@ -42,6 +44,8 @@ interface RunState {
   choice: RunChoice | null;
   targets: Record<string, RunTarget[]>;
   outputOpen: boolean;
+  /** Which tab of the bottom panel is shown. */
+  bottomTab: BottomTab;
   outputHeight: number;
   reveal: RevealRequest | null;
 
@@ -55,6 +59,8 @@ interface RunState {
   closeInput: () => Promise<void>;
   clear: () => void;
   setOutputOpen: (open: boolean) => void;
+  /** Opens the bottom panel on a tab. */
+  showBottomTab: (tab: BottomTab) => void;
   setOutputHeight: (height: number) => void;
   openDiagnostic: (diagnostic: RunDiagnostic) => Promise<void>;
   /** Shows a line of an open file (go to definition into another file). */
@@ -101,6 +107,7 @@ export const useRunStore = create<RunState>((set, get) => ({
   choice: null,
   targets: {},
   outputOpen: false,
+  bottomTab: "output",
   outputHeight: initialHeight(),
   reveal: null,
 
@@ -212,7 +219,7 @@ export const useRunStore = create<RunState>((set, get) => ({
     }
 
     const choice = option.choice;
-    set((state) => ({ chunks: [], diagnostics: [], exit: null, missingTool: null, running: true, outputOpen: true, title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
+    set((state) => ({ chunks: [], diagnostics: [], exit: null, missingTool: null, running: true, outputOpen: true, bottomTab: "output", title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
     try {
       const runId = await api.runStart({
         projectRoot: main.projectRoot,
@@ -245,6 +252,8 @@ export const useRunStore = create<RunState>((set, get) => ({
   clear: () => set({ chunks: [], diagnostics: [] }),
 
   setOutputOpen: (open) => set({ outputOpen: open }),
+
+  showBottomTab: (tab) => set({ outputOpen: true, bottomTab: tab }),
 
   setOutputHeight: (height) => {
     localStorage.setItem(HEIGHT_KEY, String(height));

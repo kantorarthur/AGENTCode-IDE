@@ -29,6 +29,7 @@ rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+portable-pty = "0.9"
 
 [profile.release]
 codegen-units = 1

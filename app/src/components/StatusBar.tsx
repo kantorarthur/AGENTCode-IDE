@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { useRunStore } from "../runStore";
 import { agentState, isBusy } from "./agentStatus";
 import { Icon } from "./icons";
-import { useProblemCounts } from "./Rails";
+import { useProblemCounts } from "./ProblemsView";
 
 const EMPTY_MAP: Record<string, string> = {};
 
@@ -56,7 +56,7 @@ export function StatusBar() {
         </span>
       ))}
       {projectRoot && (
-        <button className="flex items-center gap-1.5 hover:text-ink" title="Errors and warnings in the open files · click for the output panel" onClick={() => useRunStore.getState().setOutputOpen(true)}>
+        <button className="flex items-center gap-1.5 hover:text-ink" title="Errors and warnings · click for the list" onClick={() => useRunStore.getState().showBottomTab("problems")}>
           <Icon name="warn" size={14} className="text-signal" />
           {errors}
           <Icon name="triangle" size={14} className="ml-1.5 text-warn" />

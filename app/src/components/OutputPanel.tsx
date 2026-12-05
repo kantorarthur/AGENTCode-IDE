@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorText, type MissingTool, type RunExit } from "../lib/api";
 import { DEFAULT_OUTPUT_HEIGHT, useRunStore, type OutputChunk } from "../runStore";
 import { Splitter } from "./Splitter";
+import { useStore } from "../store";
+import { ProblemsView, useProblems } from "./ProblemsView";
+import { TerminalView } from "./TerminalView";
 
 const streamClass: Record<OutputChunk["stream"], string> = {
   stdout: "text-ink",
@@ -83,6 +86,11 @@ export function OutputPanel() {
   const openDiagnostic = useRunStore((state) => state.openDiagnostic);
   const missingTool = useRunStore((state) => state.missingTool);
   const [input, setInput] = useState("");
+  const bottomTab = useRunStore((state) => state.bottomTab);
+  const showBottomTab = useRunStore((state) => state.showBottomTab);
+  const projectRoot = useStore((state) => state.projectRoot);
+  const [restartSignal, setRestartSignal] = useState(0);
+  const problemCount = useProblems().length;
 
   // Follow new output, unless the user scrolled up to read.
   const outputRef = useRef<HTMLPreElement>(null);
@@ -101,9 +109,6 @@ export function OutputPanel() {
     }
   }, [running]);
 
-  if (!outputOpen) {
-    return null;
-  }
   const status = statusText(running, exit);
   const errors = diagnostics.filter((diagnostic) => diagnostic.level === "error").length;
   const warnings = diagnostics.filter((diagnostic) => diagnostic.level === "warning").length;
@@ -115,23 +120,52 @@ export function OutputPanel() {
 
   return (
     <>
-      <Splitter label="Resize the output panel" side="bottom" value={height} onChange={setHeight} minimum={120} maximum={720} defaultValue={DEFAULT_OUTPUT_HEIGHT} />
-      <section aria-label="Output" className="flex shrink-0 flex-col bg-raised/40" style={{ height }}>
-        <div className="flex items-center gap-4 border-b border-rule px-5 py-2">
-          <span className="label !text-[11px] !text-signal">Output</span>
-          <span className="min-w-0 truncate text-[13.5px] text-ink">{title}</span>
-          <span className={`shrink-0 text-[13px] ${status.alarming ? "text-signal" : "text-muted"}`}>{status.text}</span>
-          {(errors > 0 || warnings > 0) && (
-            <span className="shrink-0 text-[13px] text-muted">
-              {errors > 0 && <span className="text-signal">{errors === 1 ? "1 error" : `${errors} errors`}</span>}
-              {errors > 0 && warnings > 0 && " · "}
-              {warnings > 0 && (warnings === 1 ? "1 warning" : `${warnings} warnings`)}
-            </span>
+      {outputOpen && <Splitter label="Resize the output panel" side="bottom" value={height} onChange={setHeight} minimum={120} maximum={720} defaultValue={DEFAULT_OUTPUT_HEIGHT} />}
+      {/* Hidden rather than removed when closed, so the terminal's shell keeps running. */}
+      <section aria-label="Output" className={`shrink-0 flex-col bg-raised/40 ${outputOpen ? "flex" : "hidden"}`} style={{ height }}>
+        <div className="flex shrink-0 items-center gap-4 border-b border-rule px-4">
+          <div role="tablist" aria-label="Bottom panel" className="flex items-stretch gap-1 self-stretch">
+            {(["output", "problems", "terminal"] as const).map((tab) => (
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={bottomTab === tab}
+                onClick={() => showBottomTab(tab)}
+                className={`relative flex items-center gap-1.5 px-2.5 py-2.5 text-[12px] font-semibold tracking-[0.05em] uppercase transition ${bottomTab === tab ? "text-ink" : "text-muted hover:text-ink"}`}
+              >
+                {tab}
+                {tab === "problems" && problemCount > 0 && (
+                  <span className="rounded-full bg-signal-line/15 px-1.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tracking-normal text-signal">{problemCount}</span>
+                )}
+                {bottomTab === tab && <span aria-hidden="true" className="absolute inset-x-2 -bottom-px h-[2px] bg-signal-line" />}
+              </button>
+            ))}
+          </div>
+          {bottomTab === "output" && (
+            <>
+              <span className="min-w-0 truncate text-[13.5px] text-ink">{title}</span>
+              <span className={`shrink-0 text-[13px] ${status.alarming ? "text-signal" : "text-muted"}`}>{status.text}</span>
+              {(errors > 0 || warnings > 0) && (
+                <span className="shrink-0 text-[13px] text-muted">
+                  {errors > 0 && <span className="text-signal">{errors === 1 ? "1 error" : `${errors} errors`}</span>}
+                  {errors > 0 && warnings > 0 && " · "}
+                  {warnings > 0 && (warnings === 1 ? "1 warning" : `${warnings} warnings`)}
+                </span>
+              )}
+            </>
           )}
+          {bottomTab === "terminal" && projectRoot && <span className="min-w-0 truncate font-[family-name:var(--font-mono)] text-[12.5px] text-faint">{projectRoot}</span>}
           <div className="flex-1" />
-          <button className="label !text-[11px] hover:!text-ink" onClick={clear}>
-            Clear
-          </button>
+          {bottomTab === "output" && (
+            <button className="text-action !text-[11px]" onClick={clear}>
+              Clear
+            </button>
+          )}
+          {bottomTab === "terminal" && (
+            <button className="text-action !text-[11px]" disabled={!projectRoot} title="End this shell and start a new one in the project folder" onClick={() => setRestartSignal((value) => value + 1)}>
+              Restart
+            </button>
+          )}
           <button aria-label="Close the output panel" className="text-muted hover:text-signal" onClick={() => setOutputOpen(false)}>
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
               <path d="M6 6l12 12M18 6L6 18" />
@@ -139,6 +173,11 @@ export function OutputPanel() {
           </button>
         </div>
 
+        {bottomTab === "problems" && <ProblemsView />}
+        <TerminalView visible={outputOpen && bottomTab === "terminal"} restartSignal={restartSignal} />
+
+        {bottomTab === "output" && (
+          <>
         {missingTool && <MissingToolBanner key={missingTool.tool} missing={missingTool} />}
 
         {diagnostics.length > 0 && (
@@ -211,6 +250,8 @@ export function OutputPanel() {
             End input
           </button>
         </form>
+          </>
+        )}
       </section>
     </>
   );

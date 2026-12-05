@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import * as monaco from "monaco-editor";
 import { useStore } from "../store";
 import { useRunStore } from "../runStore";
 import { activeEditor, useUiStore } from "../uiStore";
 import { agentKey } from "../lib/editorGroups";
 import { Icon, type IconName } from "./icons";
+import { useProblemCounts } from "./ProblemsView";
 
 function RailButton({ icon, label, pressed, onClick, disabled = false, badge, edge = "left" }: { icon: IconName; label: string; pressed?: boolean; onClick: () => void; disabled?: boolean; badge?: string | number | null; edge?: "left" | "right" }) {
   return (
@@ -26,24 +26,6 @@ function RailButton({ icon, label, pressed, onClick, disabled = false, badge, ed
   );
 }
 
-/** Errors and warnings Monaco knows of, from the language servers and the last build. */
-export function useProblemCounts(): { errors: number; warnings: number } {
-  const [counts, setCounts] = useState({ errors: 0, warnings: 0 });
-  useEffect(() => {
-    const count = () => {
-      const markers = monaco.editor.getModelMarkers({});
-      setCounts({
-        errors: markers.filter((marker) => marker.severity === monaco.MarkerSeverity.Error).length,
-        warnings: markers.filter((marker) => marker.severity === monaco.MarkerSeverity.Warning).length,
-      });
-    };
-    count();
-    const subscription = monaco.editor.onDidChangeMarkers(count);
-    return () => subscription.dispose();
-  }, []);
-  return counts;
-}
-
 /** Left edge of the window: the panels and tools on the project side. */
 export function LeftRail() {
   const projectRoot = useStore((state) => state.projectRoot);
@@ -57,8 +39,11 @@ export function LeftRail() {
   const setQuickOpen = useUiStore((state) => state.setQuickOpen);
   const setNewSkillOpen = useUiStore((state) => state.setNewSkillOpen);
   const outputOpen = useRunStore((state) => state.outputOpen);
-  const runProblems = useRunStore((state) => state.diagnostics.filter((diagnostic) => diagnostic.level === "error").length);
+  const bottomTab = useRunStore((state) => state.bottomTab);
+  const showBottomTab = useRunStore((state) => state.showBottomTab);
   const { errors } = useProblemCounts();
+  // The same button opens a tab of the bottom panel and closes the panel when that tab is shown.
+  const toggleTab = (tab: "terminal" | "problems") => (outputOpen && bottomTab === tab ? useRunStore.getState().setOutputOpen(false) : showBottomTab(tab));
 
   return (
     <nav aria-label="Tools" className="flex w-[46px] shrink-0 flex-col items-center gap-1 pt-1.5 pb-2">
@@ -68,8 +53,8 @@ export function LeftRail() {
       <RailButton icon="search" label="Filter the project's files" pressed={filterOpen} disabled={!projectRoot} onClick={() => setFilterOpen(!filterOpen)} />
       <RailButton icon="fileLines" label="Add a skill" onClick={() => setNewSkillOpen(true)} />
       <div className="flex-1" />
-      <RailButton icon="terminal" label={outputOpen ? "Hide the output panel" : "Show the output panel"} pressed={outputOpen} onClick={() => useRunStore.getState().setOutputOpen(!outputOpen)} />
-      <RailButton icon="problems" label="Problems: build errors in the output panel" badge={Math.max(errors, runProblems) || null} onClick={() => useRunStore.getState().setOutputOpen(true)} />
+      <RailButton icon="terminal" label="Terminal in the project folder" pressed={outputOpen && bottomTab === "terminal"} onClick={() => toggleTab("terminal")} />
+      <RailButton icon="problems" label="Problems: errors and warnings" pressed={outputOpen && bottomTab === "problems"} badge={errors || null} onClick={() => toggleTab("problems")} />
       <RailButton icon="code" label="Language profiles (Settings)" onClick={() => setSettingsOpen(true)} />
     </nav>
   );

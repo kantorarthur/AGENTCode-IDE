@@ -12,6 +12,7 @@ mod profile_files;
 mod process;
 mod run;
 mod secrets;
+mod terminal;
 mod toolchain;
 mod trust;
 mod verify;
@@ -32,6 +33,7 @@ struct AppState {
     trust: Arc<trust::TrustStore>,
     runs: run::RunManager,
     lsp: lsp::LspManager,
+    terminals: terminal::TerminalManager,
     /// User language profiles (*.json) that add to or replace the built-in ones.
     profiles_directory: PathBuf,
     /// One cancel switch per running verification, by tab.
@@ -298,6 +300,27 @@ fn profiles_directory(state: State<'_, AppState>) -> String {
     state.profiles_directory.to_string_lossy().into_owned()
 }
 
+/// A terminal with the user's shell in the project folder; its output arrives as "terminal-output".
+#[tauri::command]
+fn terminal_open(app: AppHandle, state: State<'_, AppState>, cwd: String, cols: u16, rows: u16) -> Result<u32, String> {
+    state.terminals.open(Arc::new(app), &PathBuf::from(cwd), cols, rows)
+}
+
+#[tauri::command]
+fn terminal_write(state: State<'_, AppState>, id: u32, data: String) -> Result<(), String> {
+    state.terminals.write(id, &data)
+}
+
+#[tauri::command]
+fn terminal_resize(state: State<'_, AppState>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    state.terminals.resize(id, cols, rows)
+}
+
+#[tauri::command]
+fn terminal_close(state: State<'_, AppState>, id: u32) {
+    state.terminals.close(id);
+}
+
 #[tauri::command]
 async fn git_branch(project_root: String) -> Option<String> {
     git::current_branch(&PathBuf::from(project_root)).await
@@ -448,6 +471,7 @@ pub fn run() {
                 trust: Arc::new(trust::TrustStore::new(&data_directory)),
                 runs: run::RunManager::default(),
                 lsp: lsp::LspManager::default(),
+                terminals: terminal::TerminalManager::default(),
                 profiles_directory,
                 verifications: tokio::sync::Mutex::new(HashMap::new()),
             });
@@ -482,6 +506,10 @@ pub fn run() {
             read_external_file,
             changed_files,
             git_branch,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
             reset_agent_changes,
             agents_load,
             agents_save,
@@ -506,6 +534,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 tauri::async_runtime::block_on(state.lsp.kill_all());
+                state.terminals.close_all();
             }
         });
 }

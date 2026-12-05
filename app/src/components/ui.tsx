@@ -1,6 +1,7 @@
 // Small building blocks shared by every panel: section labels, buttons, readouts and line charts.
 
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 /** The rising red line used inside primary buttons. */
 export function Glyph({ className = "" }: { className?: string }) {
@@ -125,7 +126,8 @@ export function ProjectBadge({ name, size = 22 }: { name: string; size?: number 
   );
 }
 
-/** A button that opens a small menu under it. The menu closes on a click outside or Escape. */
+/** A button that opens a small menu under it. The menu is drawn on top of the whole window (the
+ * panels clip what overflows them) and closes on a click outside, Escape, or when the window resizes. */
 export function Dropdown({
   trigger,
   children,
@@ -138,13 +140,26 @@ export function Dropdown({
   width?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+
+  const toggle = () => {
+    const box = anchor.current?.getBoundingClientRect();
+    if (box) {
+      const left = align === "right" ? box.right - width : box.left;
+      setPosition({ top: box.bottom + 6, left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) });
+    }
+    setOpen((current) => !current);
+  };
+
   useEffect(() => {
     if (!open) {
       return;
     }
     const onPointerDown = (event: PointerEvent) => {
-      if (box.current && !box.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (!anchor.current?.contains(target) && !menu.current?.contains(target)) {
         setOpen(false);
       }
     };
@@ -153,25 +168,33 @@ export function Dropdown({
         setOpen(false);
       }
     };
+    const close = () => setOpen(false);
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
     };
   }, [open]);
+
   return (
-    <div ref={box} className="relative">
-      {trigger({ open, toggle: () => setOpen((current) => !current) })}
-      {open && (
-        <div
-          role="menu"
-          className={`absolute top-full z-[150] mt-1.5 flex max-h-[60vh] flex-col overflow-y-auto rounded-[8px] border border-rule bg-raised py-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.22)] ${align === "right" ? "right-0" : "left-0"}`}
-          style={{ width }}
-        >
-          {children(() => setOpen(false))}
-        </div>
-      )}
+    <div ref={anchor} className="relative">
+      {trigger({ open, toggle })}
+      {open &&
+        position &&
+        createPortal(
+          <div
+            ref={menu}
+            role="menu"
+            className="fixed z-[160] flex max-h-[60vh] flex-col overflow-y-auto rounded-[8px] border border-rule bg-raised py-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.22)]"
+            style={{ top: position.top, left: position.left, width }}
+          >
+            {children(() => setOpen(false))}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

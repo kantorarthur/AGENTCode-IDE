@@ -372,6 +372,11 @@ export const api = {
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   /** The project's git branch; null outside a git repository. */
   gitBranch: (projectRoot: string) => invoke<string | null>("git_branch", { projectRoot }),
+  /** The user's shell in a pseudo-terminal in `cwd`; output arrives as "terminal-output" events. */
+  terminalOpen: (cwd: string, cols: number, rows: number) => invoke<number>("terminal_open", { cwd, cols, rows }),
+  terminalWrite: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
+  terminalResize: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
+  terminalClose: (id: number) => invoke<void>("terminal_close", { id }),
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
     invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),
   discardAgent: (projectRoot: string, tabId: string) => invoke<void>("discard_agent", { projectRoot, tabId }),
