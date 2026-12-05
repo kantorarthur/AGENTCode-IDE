@@ -302,7 +302,7 @@ impl Default for Endpoints {
 }
 
 fn http() -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).user_agent(concat!("agentic-ide/", env!("CARGO_PKG_VERSION")));
+    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).user_agent(concat!("agentic-ide/", env!("AGENTCODE_VERSION")));
     // Behind a company proxy that inspects HTTPS, its certificate authority is named the usual way.
     if let Some(bundle) = std::env::var_os("SSL_CERT_FILE").and_then(|file| std::fs::read(file).ok()) {
         for certificate in reqwest::Certificate::from_pem_bundle(&bundle).unwrap_or_default() {

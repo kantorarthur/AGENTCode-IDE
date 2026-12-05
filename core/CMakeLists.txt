@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
-project(agentcore VERSION 0.1.0 LANGUAGES CXX)
+
+# The version is the app's, from app/package.json, so it is changed in one place. project() takes
+# only numbers: a pre-release suffix (1.0.0-beta.1) stays in the string the core reports.
+set(AGENTCORE_PACKAGE_JSON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../app/package.json")
+file(READ "${AGENTCORE_PACKAGE_JSON_PATH}" AGENTCORE_PACKAGE_JSON)
+string(JSON AGENTCORE_VERSION GET "${AGENTCORE_PACKAGE_JSON}" version)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" AGENTCORE_NUMERIC_VERSION "${AGENTCORE_VERSION}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AGENTCORE_PACKAGE_JSON_PATH}")
+project(agentcore VERSION ${AGENTCORE_NUMERIC_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,6 +70,7 @@ add_library(agentcore_lib STATIC
     src/protocol.cpp
     "${AGENTCORE_GENERATED_PROFILES}")
 target_include_directories(agentcore_lib PUBLIC include)
+target_compile_definitions(agentcore_lib PUBLIC AGENTCORE_VERSION="${AGENTCORE_VERSION}")
 target_link_libraries(agentcore_lib PUBLIC nlohmann_json::nlohmann_json PRIVATE pugixml::pugixml)
 agentcore_set_warnings(agentcore_lib)
 

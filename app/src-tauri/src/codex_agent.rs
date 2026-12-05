@@ -157,7 +157,7 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
 
     let outcome = async {
         connection
-            .request("initialize", json!({ "clientInfo": { "name": crate::chatgpt::APP_NAME, "title": crate::chatgpt::APP_NAME, "version": env!("CARGO_PKG_VERSION") } }))
+            .request("initialize", json!({ "clientInfo": { "name": crate::chatgpt::APP_NAME, "title": crate::chatgpt::APP_NAME, "version": env!("AGENTCODE_VERSION") } }))
             .await?;
         connection.send(json!({ "method": "initialized" })).await?;
 

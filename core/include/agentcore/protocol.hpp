@@ -13,7 +13,8 @@
 namespace agentcore
 {
 
-inline constexpr std::string_view coreVersion = "0.1.0";
+// AGENTCORE_VERSION comes from CMakeLists.txt, which reads it from app/package.json.
+inline constexpr std::string_view coreVersion = AGENTCORE_VERSION;
 
 // Thrown by handlers for bad input; becomes {"error": {"message": ...}} in the response.
 class ProtocolError : public std::runtime_error

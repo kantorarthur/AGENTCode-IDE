@@ -82,6 +82,8 @@ npm run tauri dev      # development
 npm run tauri build    # installer for your platform
 ```
 
+The version is set in one place, `app/package.json`: the app, its installer and the core read it from there.
+
 Core tests and benchmarks:
 
 ```bash
