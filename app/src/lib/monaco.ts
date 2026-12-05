@@ -8,6 +8,7 @@ import CssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker";
 import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
+import profileSchema from "../../../core/profiles/profile.schema.json";
 
 // JSON, CSS, HTML, JavaScript and TypeScript have language services that run in their own workers;
 // every other language uses the generic editor worker for highlighting.
@@ -93,6 +94,14 @@ monaco.editor.defineTheme("agentic-graphite", {
 });
 
 loader.config({ monaco });
+
+// Language profiles opened from Settings are checked against their schema as you type, with
+// completion for the field names.
+monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
+  validate: true,
+  allowComments: false,
+  schemas: [{ uri: "https://agentic-ide.dev/profile.schema.json", fileMatch: ["**/agentic-profiles/*.json"], schema: profileSchema }],
+});
 
 // Extensions Monaco can highlight. The language profiles add to this (Detection.monaco), so a new
 // profile for a language Monaco knows needs no change here.

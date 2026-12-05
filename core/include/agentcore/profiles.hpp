@@ -173,6 +173,12 @@ private:
     std::vector<std::string> problems;
 };
 
+// The text of a built-in profile as shipped, for the IDE's "Edit" to start from. nullopt for an unknown id.
+std::optional<std::string_view> builtinProfileText(std::string_view id);
+
+// Checks a profile file's text the way loading does. Empty error = valid.
+bool checkProfileText(std::string_view text, std::string_view fileName, std::string& error);
+
 // configRoot is where .agentic_ide/config.json is read from. It is the user's project,
 // never an agent's worktree, so an agent cannot add commands that verification would run.
 // nullopt ignores the project config (the user chose not to trust its commands).

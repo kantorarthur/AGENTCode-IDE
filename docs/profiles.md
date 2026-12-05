@@ -13,7 +13,9 @@ Three layers, later ones win:
 
 1. **Built-in** profiles in `core/profiles/*.json`, compiled into the app.
 2. **User** profiles in the app's data folder, `profiles/*.json`. A user profile with the same `id`
-   as a built-in one replaces it completely; a new `id` adds a language.
+   as a built-in one replaces it completely; a new `id` adds a language. Settings > Language profiles > Edit
+   opens a profile in the editor (starting from the built-in text) and saves your copy there; a
+   profile that does not load is not saved. Reset deletes your copy.
 3. **Project** settings in `.agentic_ide/config.json` inside the project. They can change the
    commands of a step or add steps. Because a cloned repository could put any command there, the
    IDE shows these commands and asks once whether to trust them before running anything.

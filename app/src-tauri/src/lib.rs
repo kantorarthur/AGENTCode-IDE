@@ -8,6 +8,7 @@ mod files;
 mod git;
 mod lsp;
 mod managed;
+mod profile_files;
 mod process;
 mod run;
 mod secrets;
@@ -309,15 +310,81 @@ async fn cleanup_tab(root: &std::path::Path, tab_id: &str) -> Result<(), String>
     Ok(())
 }
 
+/// Copies an agent's changes into the project. The agent stays: its accepted changes become
+/// its starting point for the next message.
 #[tauri::command]
 async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Result<git::ApplyResult, String> {
     git::validate_tab_id(&tab_id)?;
     let root = PathBuf::from(project_root);
-    let result = git::apply_to_root(&root, &git::worktree_path(&root, &tab_id), force).await?;
+    let worktree = git::worktree_path(&root, &tab_id);
+    let result = git::apply_to_root(&root, &worktree, force).await?;
     if result.conflicts.is_empty() {
-        cleanup_tab(&root, &tab_id).await?;
+        git::commit_worktree(&worktree).await?;
     }
     Ok(result)
+}
+
+/// Throws away an agent's changes since the last accepted ones; the agent and its chat stay.
+#[tauri::command]
+async fn reset_agent_changes(state: State<'_, AppState>, project_root: String, tab_id: String) -> Result<(), String> {
+    git::validate_tab_id(&tab_id)?;
+    state.agents.stop(&tab_id).await;
+    let root = PathBuf::from(project_root);
+    let worktree = git::worktree_path(&root, &tab_id);
+    if worktree.exists() {
+        git::reset_worktree(&worktree).await?;
+    }
+    Ok(())
+}
+
+/// The project's agents (names, models, skills, chats), kept in .agentic_ide/agents.json.
+#[tauri::command]
+fn agents_load(project_root: String) -> Result<Value, String> {
+    let file = git::data_directory(&PathBuf::from(project_root)).join("agents.json");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| format!("{} is damaged: {error}", file.display())),
+        Err(_) => Ok(Value::Array(Vec::new())),
+    }
+}
+
+#[tauri::command]
+async fn agents_save(project_root: String, agents: Value) -> Result<(), String> {
+    let root = PathBuf::from(project_root);
+    git::ensure_data_directory(&root).await?;
+    let file = git::data_directory(&root).join("agents.json");
+    let temporary = file.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&agents).map_err(|error| error.to_string())?;
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, &file).map_err(|error| error.to_string())
+}
+
+/// A language profile to edit: the user's copy, or the built-in text to start one from.
+#[tauri::command]
+async fn profile_open(state: State<'_, AppState>, id: String) -> Result<profile_files::ProfileFile, String> {
+    profile_files::open(&*state.core()?, &state.profiles_directory, &id).await
+}
+
+#[tauri::command]
+async fn profile_save(state: State<'_, AppState>, id: String, content: String) -> Result<(), String> {
+    profile_files::save(&*state.core()?, &state.profiles_directory, &id, &content).await
+}
+
+#[tauri::command]
+fn profile_reset(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    profile_files::reset(&state.profiles_directory, &id)
+}
+
+/// Every profile (built-in and the user's), with the file each came from; "custom" when the
+/// user's profiles folder has it.
+#[tauri::command]
+async fn profiles_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let mut list = state.core()?.call("profiles.list", json!({ "profiles_dir": state.profiles_directory })).await?;
+    for profile in list["profiles"].as_array_mut().into_iter().flatten() {
+        let source = profile["source"].as_str().unwrap_or("");
+        let custom = !source.is_empty() && state.profiles_directory.join(source).is_file();
+        profile["custom"] = Value::Bool(custom);
+    }
+    Ok(list)
 }
 
 #[tauri::command]
@@ -382,6 +449,13 @@ pub fn run() {
             lsp_refresh_compile_commands,
             read_external_file,
             changed_files,
+            reset_agent_changes,
+            agents_load,
+            agents_save,
+            profile_open,
+            profile_save,
+            profile_reset,
+            profiles_list,
             accept_agent,
             discard_agent,
             chatgpt_status,

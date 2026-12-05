@@ -1,47 +1,228 @@
-import { useState } from "react";
-import type { SkillInfo } from "../lib/api";
-import { CHATGPT_PROVIDER, formatTokens, formatUsd } from "../lib/models";
-import { allModels, skillFitsProject, useStore } from "../store";
-import { SkillDialog } from "./SkillDialog";
+import { useEffect, useRef, useState } from "react";
+import { CHATGPT_PROVIDER, formatUsd } from "../lib/models";
+import { modelLabel, useStore, type AgentTab, type TabStatus } from "../store";
+import { AgentDialog } from "./AgentDialog";
 import { indexLabel, OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
+const busyStatuses: TabStatus[] = ["starting", "running", "verifying"];
+
+const statusLabel: Record<TabStatus, string> = {
+  idle: "Ready",
+  starting: "Starting",
+  running: "Working",
+  verifying: "Verifying",
+  done: "Ready",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+function Dot({ status }: { status: TabStatus }) {
+  const busy = busyStatuses.includes(status);
+  const color = status === "failed" ? "bg-signal-line" : busy ? "bg-signal-line" : status === "stopped" ? "bg-faint" : "bg-ink";
+  return <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${color} ${busy ? "animate-pulse" : ""}`} />;
+}
+
 export function RunPanel({ width }: { width: number }) {
+  const tabs = useStore((state) => state.tabs);
+  const activeTabId = useStore((state) => state.activeTabId);
+  const active = tabs.find((tab) => tab.id === activeTabId) ?? null;
   return (
-    <aside aria-label="Run setup" className="flex shrink-0 flex-col gap-4 overflow-y-auto p-4" style={{ width }}>
-      <div className="panel flex flex-col">
-        <PromptSection />
-        <Suggestions />
-      </div>
-      <div className="panel flex flex-col">
-        <CostForecast />
-        <div className="flex flex-col gap-2.5 border-t border-rule p-4">
-          <RunButton />
-        </div>
-      </div>
-      <DryRunSection />
-      <SkillsSection />
+    <aside aria-label="Agents" className="flex shrink-0 flex-col gap-4 overflow-y-auto p-4" style={{ width }}>
+      <AgentsSection />
+      {active ? <ChatSection key={active.id} agent={active} /> : <NoAgent />}
+      {active && <DryRunSection />}
     </aside>
   );
 }
 
-function PromptSection() {
-  const prompt = useStore((state) => state.prompt);
-  const setPrompt = useStore((state) => state.setPrompt);
-  const taskKind = useStore((state) => state.lint?.task_kind);
+/** The project's agents: pick one to chat with it, or deploy a new one. */
+function AgentsSection() {
+  const tabs = useStore((state) => state.tabs);
+  const activeTabId = useStore((state) => state.activeTabId);
+  const selectTab = useStore((state) => state.selectTab);
+  const chatgptModels = useStore((state) => state.chatgptModels);
+  const [deploying, setDeploying] = useState(false);
 
   return (
-    <div className="flex flex-col gap-3 p-4">
-      <SectionLabel right={taskKind && <span className="label !text-[10px] !text-muted">Task · {taskKind}</span>}>
-        <label htmlFor="prompt">Prompt</label>
-      </SectionLabel>
-      <textarea
-        id="prompt"
-        value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
-        placeholder="Describe the change, the files involved and how you will know it is done."
-        rows={5}
-        className="resize-y rounded-[4px] border border-rule bg-paper/60 p-3 text-[13px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-ink"
-      />
+    <div className="panel flex flex-col">
+      <div className="flex items-center gap-3 px-4 pt-4 pb-3">
+        <div className="flex-1">
+          <SectionLabel>Agents</SectionLabel>
+        </div>
+        <button
+          onClick={() => setDeploying(true)}
+          className="label flex h-8 items-center gap-2 rounded-[3px] border border-ink px-3 !text-[10px] !text-ink transition hover:bg-ink hover:!text-paper"
+        >
+          <span aria-hidden="true" className="text-[13px] leading-none">+</span> Deploy agent
+        </button>
+      </div>
+      {tabs.length === 0 ? (
+        <p className="border-t border-rule px-4 py-4 text-[12.5px] leading-[1.7] text-muted">No agents yet. Deploy one, give it a name and the skills it needs, then chat with it.</p>
+      ) : (
+        <ul role="listbox" aria-label="Select agent" className="flex flex-col">
+          {tabs.map((tab, index) => {
+            const selected = tab.id === activeTabId;
+            return (
+              <li key={tab.id}>
+                <button
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => selectTab(tab.id)}
+                  className={`relative flex w-full items-center gap-3 border-t border-rule px-4 py-3 text-left transition ${selected ? "bg-paper" : "hover:bg-paper/60"}`}
+                >
+                  {selected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-[2px] bg-signal-line" />}
+                  <span className="readout w-6 text-[12px] !text-faint">{indexLabel(index)}</span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-[14px] font-medium text-ink">{tab.name}</span>
+                    <span className="label flex items-center gap-2 !text-[10px] !text-muted">
+                      <Dot status={tab.status} />
+                      {statusLabel[tab.status]} · {modelLabel({ chatgptModels }, tab.model)}
+                      {tab.skills.length > 0 && ` · ${tab.skills.length} skill${tab.skills.length === 1 ? "" : "s"}`}
+                    </span>
+                  </span>
+                  <span className="readout text-[13px]">{tab.provider === CHATGPT_PROVIDER ? "Plan" : tab.costUsd !== null ? formatUsd(tab.costUsd) : ""}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {deploying && <AgentDialog onClose={() => setDeploying(false)} />}
+    </div>
+  );
+}
+
+function NoAgent() {
+  return (
+    <div className="panel flex flex-col gap-2 p-4">
+      <SectionLabel tone="ink">Chat</SectionLabel>
+      <p className="text-[12.5px] leading-[1.7] text-muted">Select an agent above to chat with it. Each agent works in its own copy of the project; you accept its changes when they pass.</p>
+    </div>
+  );
+}
+
+/** The selected agent's conversation, and the message box. */
+function ChatSection({ agent }: { agent: AgentTab }) {
+  const chatgptModels = useStore((state) => state.chatgptModels);
+  const catalog = useStore((state) => state.skillCatalog);
+  const prompt = useStore((state) => state.prompt);
+  const setPrompt = useStore((state) => state.setPrompt);
+  const sendMessage = useStore((state) => state.sendMessage);
+  const stopAgent = useStore((state) => state.stopAgent);
+  const newChat = useStore((state) => state.newChat);
+  const removeAgent = useStore((state) => state.removeAgent);
+  const forecast = useStore((state) => state.forecasts[agent.model]);
+  const tokenCount = useStore((state) => state.tokenCount);
+  const [editingSkills, setEditingSkills] = useState(false);
+  const busy = busyStatuses.includes(agent.status);
+  const end = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, [agent.messages.length, agent.activity.length]);
+
+  const skillNames = agent.skills.map((id) => catalog.find((skill) => skill.id === id)?.name ?? id);
+  const onPlan = agent.provider === CHATGPT_PROVIDER;
+  const estimate = onPlan
+    ? "Runs on your ChatGPT plan"
+    : forecast
+      ? `Estimated ${formatUsd(forecast.cost_low)} – ${formatUsd(forecast.cost_high)}${tokenCount ? ` · ${tokenCount.tokens.toLocaleString()} prompt tokens` : ""}`
+      : "";
+
+  return (
+    <div className="panel flex flex-col">
+      <div className="flex flex-col gap-2 p-4">
+        <div className="flex items-start gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="label !text-[10px] !text-muted">Chat · {modelLabel({ chatgptModels }, agent.model)}</span>
+            <h2 className="display truncate text-[22px] leading-tight font-medium tracking-[0.04em]">{agent.name}</h2>
+          </div>
+          <span className="label flex items-center gap-2 pt-1 !text-[10px]">
+            <Dot status={agent.status} />
+            {statusLabel[agent.status]}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {skillNames.length === 0 ? (
+            <span className="text-[11.5px] text-muted">No skills</span>
+          ) : (
+            skillNames.map((name) => (
+              <span key={name} className="rounded-[3px] border border-rule px-2 py-0.5 text-[11px] text-soft">
+                {name}
+              </span>
+            ))
+          )}
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+          <button className="label !text-[10px] hover:!text-ink" onClick={() => setEditingSkills(true)}>
+            Skills…
+          </button>
+          <button
+            className="label !text-[10px] hover:!text-ink disabled:opacity-40"
+            disabled={busy || agent.messages.length === 0}
+            onClick={() => window.confirm(`Start a new chat with ${agent.name}? It forgets this conversation; its changes stay.`) && newChat(agent.id)}
+          >
+            New chat
+          </button>
+          <button
+            className="label !text-[10px] hover:!text-signal"
+            onClick={() => window.confirm(`Remove ${agent.name}? Its chat and the changes you have not accepted are deleted.`) && void removeAgent(agent.id)}
+          >
+            Remove
+          </button>
+        </div>
+      </div>
+
+      <div aria-label="Conversation" className="flex max-h-[46vh] min-h-24 flex-col gap-3 overflow-y-auto border-t border-rule px-4 py-4">
+        {agent.messages.length === 0 && !busy && <p className="text-[12.5px] leading-[1.7] text-muted">Say what {agent.name} should do. Every message continues the same conversation.</p>}
+        {agent.messages.map((message, index) =>
+          message.role === "user" ? (
+            <div key={index} className="ml-8 self-end rounded-[4px] border border-rule bg-paper px-3 py-2 text-[13px] leading-[1.6] whitespace-pre-wrap text-ink">
+              {message.text}
+            </div>
+          ) : (
+            <div key={index} className="flex flex-col gap-1">
+              <div className={`text-[13px] leading-[1.65] whitespace-pre-wrap ${message.failed ? "text-signal" : "text-soft"}`}>{message.text}</div>
+              {message.costUsd != null && <span className="label !text-[9px] !text-faint">{formatUsd(message.costUsd)}</span>}
+            </div>
+          ),
+        )}
+        {busy && (
+          <div className="flex items-center gap-2 text-[12px] text-muted">
+            <Dot status={agent.status} />
+            <span className="truncate">{agent.status === "verifying" ? "Building and testing the changes…" : (agent.activity.at(-1) ?? "Thinking…")}</span>
+          </div>
+        )}
+        <div ref={end} />
+      </div>
+
+      <div className="flex flex-col gap-3 border-t border-rule p-4">
+        <textarea
+          id="prompt"
+          aria-label={`Message to ${agent.name}`}
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault();
+              void sendMessage(agent.id);
+            }
+          }}
+          placeholder={agent.messages.length === 0 ? "Describe the change, the files involved and how you will know it is done." : `Reply to ${agent.name}…`}
+          rows={4}
+          className="resize-y rounded-[4px] border border-rule bg-paper/60 p-3 text-[13px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-ink"
+        />
+        {busy && agent.status !== "verifying" ? (
+          <OutlineButton onClick={() => void stopAgent(agent.id)}>Stop</OutlineButton>
+        ) : (
+          <PrimaryButton disabled={!prompt.trim() || busy} onClick={() => void sendMessage(agent.id)}>
+            Send · Ctrl+Enter
+          </PrimaryButton>
+        )}
+        {estimate && <span className="label text-center !text-[10px] !text-muted">{estimate}</span>}
+      </div>
+      <Suggestions />
+      {editingSkills && <AgentDialog agent={agent} onClose={() => setEditingSkills(false)} />}
     </div>
   );
 }
@@ -82,98 +263,6 @@ function Suggestions() {
   );
 }
 
-function Checkbox({ checked }: { checked: boolean }) {
-  return (
-    <span aria-hidden="true" className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${checked ? "border-ink bg-ink" : "border-rule-strong"}`}>
-      {checked && <span className="h-1.5 w-1.5 bg-signal-line" />}
-    </span>
-  );
-}
-
-function CostForecast() {
-  const forecasts = useStore((state) => state.forecasts);
-  const tokenCount = useStore((state) => state.tokenCount);
-  const selectedModels = useStore((state) => state.selectedModels);
-  const toggleModel = useStore((state) => state.toggleModel);
-  const chatgptModels = useStore((state) => state.chatgptModels);
-  const models = allModels({ chatgptModels });
-
-  const highest = Math.max(0.0001, ...Object.values(forecasts).map((forecast) => forecast.cost_high));
-  const sample = Object.values(forecasts)[0];
-
-  return (
-    <div className="flex flex-col gap-4 p-4">
-      <SectionLabel>Live forecast</SectionLabel>
-
-      <div className="grid grid-cols-2 gap-4">
-        <div className="flex flex-col gap-0.5">
-          <span className="label !text-[10px] !text-muted">Prompt tokens</span>
-          <span className="readout text-[22px] leading-tight">{tokenCount ? tokenCount.tokens.toLocaleString() : "—"}</span>
-          <span className="label !text-[10px] !text-muted">{tokenCount ? (tokenCount.exact ? "Exact" : "Estimated") : "Write a prompt"}</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <span className="label !text-[10px] !text-muted">Output</span>
-          <span className="readout text-[22px] leading-tight">{sample ? `${formatTokens(sample.output_tokens_low)}–${formatTokens(sample.output_tokens_high)}` : "—"}</span>
-          <span className="label !text-[10px] !text-muted">{sample?.from_history ? `p50–p90 · ${sample.sample_count} runs` : "Defaults · p50–p90"}</span>
-        </div>
-      </div>
-
-      <div className="flex flex-col">
-        {models.map((model) => {
-          const forecast = forecasts[model.id];
-          const checked = selectedModels.includes(model.id);
-          const onPlan = model.provider === CHATGPT_PROVIDER;
-          const left = forecast ? (forecast.cost_low / highest) * 100 : 0;
-          const width = forecast ? Math.max(2, ((forecast.cost_high - forecast.cost_low) / highest) * 100) : 0;
-          return (
-            <label key={model.id} className="flex cursor-pointer items-center gap-3 border-t border-rule py-2.5 first:border-t-0">
-              <input type="checkbox" checked={checked} onChange={() => toggleModel(model.id)} className="sr-only" />
-              <Checkbox checked={checked} />
-              <span className={`display w-24 truncate text-[14px] font-medium tracking-[0.05em] ${checked ? "text-ink" : "text-muted"}`} title={model.label}>
-                {model.label}
-              </span>
-              <span className="relative h-px flex-1 bg-rule">
-                {forecast && checked && !onPlan && <span className="absolute -top-[1.5px] h-1 bg-signal-line" style={{ left: `${left}%`, width: `${width}%` }} />}
-              </span>
-              <span className="readout w-28 text-right text-[14px]">
-                {onPlan ? "Plan" : forecast && checked ? `${formatUsd(forecast.cost_low)}–${formatUsd(forecast.cost_high)}` : "—"}
-              </span>
-            </label>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function RunButton() {
-  const prompt = useStore((state) => state.prompt);
-  const selectedModels = useStore((state) => state.selectedModels);
-  const forecasts = useStore((state) => state.forecasts);
-  const runAgents = useStore((state) => state.runAgents);
-  const chatgptModels = useStore((state) => state.chatgptModels);
-  const planSelected = chatgptModels.some((model) => selectedModels.includes(model.id));
-
-  const low = selectedModels.reduce((total, model) => total + (forecasts[model]?.cost_low ?? 0), 0);
-  const high = selectedModels.reduce((total, model) => total + (forecasts[model]?.cost_high ?? 0), 0);
-  const count = selectedModels.length;
-
-  return (
-    <>
-      <PrimaryButton disabled={!prompt.trim() || count === 0} onClick={() => void runAgents()}>
-        Engage {count} agent{count === 1 ? "" : "s"}
-      </PrimaryButton>
-      <span className="label text-center !text-[10px] !text-muted">
-        {high > 0
-          ? `Estimated ${formatUsd(low)} – ${formatUsd(high)}${planSelected ? " + ChatGPT plan" : ""}`
-          : planSelected
-            ? "Runs on your ChatGPT plan allowance"
-            : "Write a prompt to see the estimate"}
-      </span>
-    </>
-  );
-}
-
 function DryRunSection() {
   const dryRun = useStore((state) => state.dryRun);
   const runDryRun = useStore((state) => state.runDryRun);
@@ -196,63 +285,3 @@ function DryRunSection() {
   );
 }
 
-function SkillsSection() {
-  const catalog = useStore((state) => state.skillCatalog);
-  const installed = useStore((state) => state.installedSkills);
-  const busy = useStore((state) => state.skillsBusy);
-  const toggleSkill = useStore((state) => state.toggleSkill);
-  const detection = useStore((state) => state.detection);
-  const [viewing, setViewing] = useState<SkillInfo | null>(null);
-
-  return (
-    <div className="panel flex flex-col">
-      <div className="px-4 pt-4 pb-2">
-        <SectionLabel tone="ink">Skills</SectionLabel>
-      </div>
-      <div className="grid grid-cols-2">
-        {catalog.map((skill, index) => {
-          const enabled = installed.includes(skill.id);
-          // A skill for other languages cannot be turned on in this project (it can always be turned off).
-          const fits = skillFitsProject(skill, detection);
-          const locked = !enabled && !fits;
-          return (
-            <div key={skill.id} className={`relative border-t border-rule ${index % 2 === 1 ? "border-l" : ""}`}>
-              <button
-                role="switch"
-                aria-checked={enabled}
-                disabled={busy || locked}
-                title={locked ? "Only for C and C++ projects" : undefined}
-                onClick={() => void toggleSkill(skill.id)}
-                className="flex min-h-24 w-full flex-col items-start gap-2 p-4 pr-10 text-left transition hover:bg-paper/70 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-              >
-                <span className="flex items-center gap-2.5">
-                  <span aria-hidden="true" className={`relative h-3 w-6 rounded-full border ${enabled ? "border-signal-line bg-signal-line" : "border-rule-strong"}`}>
-                    <span className={`absolute top-[1px] h-2 w-2 rounded-full transition-all ${enabled ? "left-[13px] bg-paper" : "left-[1px] bg-rule-strong"}`} />
-                  </span>
-                  <span className={`label !text-[10px] ${enabled ? "!text-signal" : "!text-muted"}`}>{enabled ? "Engaged" : locked ? "C/C++ only" : "Off"}</span>
-                </span>
-                <span className="display text-[14px] leading-tight font-medium tracking-[0.04em]">{skill.name}</span>
-                <span className="text-[11.5px] leading-snug text-muted">{skill.summary}</span>
-              </button>
-              <button
-                aria-label={`Show what ${skill.name} gives the agents`}
-                title="Show what the agents read"
-                onClick={() => setViewing(skill)}
-                className="absolute top-3 right-3 flex h-6 w-6 items-center justify-center rounded-[3px] text-muted transition hover:bg-paper hover:text-ink"
-              >
-                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
-                  <path d="M6 3h8l4 4v14H6z" />
-                  <path d="M14 3v4h4M9 12h6M9 16h6" />
-                </svg>
-              </button>
-            </div>
-          );
-        })}
-      </div>
-      <div className="border-t border-rule px-4 py-3 text-[11px] leading-[1.7] text-muted">
-        Writes .claude/skills/&lt;name&gt;/SKILL.md and one line per skill in CLAUDE.md and AGENTS.md.
-      </div>
-      {viewing && <SkillDialog skill={viewing} onClose={() => setViewing(null)} />}
-    </div>
-  );
-}

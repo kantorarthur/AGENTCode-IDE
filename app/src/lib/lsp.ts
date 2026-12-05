@@ -67,7 +67,7 @@ export const useLspStore = create<LspViewState>(() => ({
         useLspStore.getState().retry(language);
       }
     } catch (error) {
-      useStore.getState().setNotice(errorText(error));
+      useStore.getState().setAlert(errorText(error));
     } finally {
       useLspStore.setState((state) => {
         const installing = { ...state.installing };
@@ -329,7 +329,7 @@ async function openDocument(file: OpenFile) {
     await notify(server, "textDocument/didOpen", { textDocument: { uri, languageId: language, version: 1, text: current.content } });
     bindModel(document);
   } catch (error) {
-    useStore.getState().setNotice(`Language server for ${file.path}: ${errorText(error)}`);
+    useStore.getState().setAlert(`Language server for ${file.path}: ${errorText(error)}`);
   } finally {
     opening.delete(file.path);
   }
@@ -940,6 +940,15 @@ function handleStatus(payload: { server: string; name?: string; status: string; 
       return { servers: next };
     });
   }
+}
+
+/** After a language profile changed: every server starts again with its new command. */
+export async function restartLanguageServers() {
+  if (!started) {
+    return;
+  }
+  resetForProject(useStore.getState().projectRoot);
+  await syncOpenFiles();
 }
 
 let started = false;

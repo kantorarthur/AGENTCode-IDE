@@ -15,17 +15,6 @@ use tokio::sync::oneshot;
 const PLAN_ONLY_INSTRUCTIONS: &str = "Do not modify any files. Read the project and answer with a short plan: \
 which files you would change, and what you would change in each. End with the list of files.";
 
-/// What the runner reports back to the agent manager.
-pub enum Event {
-    Activity(String),
-    Result {
-        success: bool,
-        text: String,
-        input_tokens: u64,
-        output_tokens: u64,
-    },
-}
-
 pub struct Run {
     pub cli: PathBuf,
     pub access_token: String,
@@ -33,6 +22,18 @@ pub struct Run {
     pub prompt: String,
     pub directory: PathBuf,
     pub plan_only: bool,
+    /// The conversation to continue; None starts a new one.
+    pub thread_id: Option<String>,
+    /// The agent's skills, as developer instructions.
+    pub instructions: String,
+}
+
+/// What the runner reports back to the agent manager.
+pub enum Event {
+    Activity(String),
+    /// The conversation's id, to continue it with the next message.
+    Thread(String),
+    Result { success: bool, text: String, input_tokens: u64, output_tokens: u64 },
 }
 
 pub fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
@@ -166,9 +167,19 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
         });
         if job.plan_only {
             thread_params["developerInstructions"] = Value::String(PLAN_ONLY_INSTRUCTIONS.to_string());
+        } else if !job.instructions.is_empty() {
+            thread_params["developerInstructions"] = Value::String(job.instructions.clone());
         }
-        let thread = connection.request("thread/start", thread_params).await?;
-        let thread_id = thread["thread"]["id"].as_str().ok_or("Codex did not return a thread id")?.to_string();
+        // A chat agent's next message continues its thread (Codex keeps it on disk).
+        let method = if let Some(thread_id) = &job.thread_id {
+            thread_params["threadId"] = Value::String(thread_id.clone());
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let thread = connection.request(method, thread_params).await?;
+        let thread_id = thread["thread"]["id"].as_str().or(job.thread_id.as_deref()).ok_or("Codex did not return a thread id")?.to_string();
+        report(Event::Thread(thread_id.clone()));
 
         connection
             .request("turn/start", json!({ "threadId": thread_id, "input": [{ "type": "text", "text": job.prompt, "text_elements": [] }] }))
@@ -262,7 +273,7 @@ mod live_tests {
         let Ok(cli) = resolve_cli(None) else { return };
         let directory = std::env::temp_dir();
         let (stop_sender, stop_receiver) = oneshot::channel();
-        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true };
+        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true, thread_id: None, instructions: String::new() };
         let stopper = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(8)).await;
             let _ = stop_sender.send(());

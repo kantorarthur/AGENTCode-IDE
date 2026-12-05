@@ -13,6 +13,7 @@ import { indexLabel, OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 const EMPTY_MAP: Record<string, string> = {};
 
 const statusText: Record<TabStatus, string> = {
+  idle: "Ready",
   starting: "Starting",
   running: "Running",
   verifying: "Verifying",
@@ -23,7 +24,7 @@ const statusText: Record<TabStatus, string> = {
 
 function StatusDot({ status }: { status: TabStatus }) {
   const busy = status === "starting" || status === "running" || status === "verifying";
-  const color = status === "failed" ? "bg-signal-line" : status === "done" ? "bg-ink" : status === "stopped" ? "bg-faint" : "bg-signal-line";
+  const color = status === "failed" ? "bg-signal-line" : status === "done" || status === "idle" ? "bg-ink" : status === "stopped" ? "bg-faint" : "bg-signal-line";
   return <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${color} ${busy ? "animate-pulse" : ""}`} />;
 }
 
@@ -77,9 +78,11 @@ export function AgentWorkspace() {
                 }`}
               >
                 {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-signal-line" />}
-                <span className="label !text-[10px] !text-muted">Agent_{indexLabel(index)}</span>
+                <span className="label !text-[10px] !text-muted">
+                  Agent_{indexLabel(index)} · {modelLabel({ chatgptModels }, tab.model)}
+                </span>
                 <span className="flex w-full items-baseline justify-between gap-4">
-                  <span className="display text-[17px] font-medium tracking-[0.06em]">{modelLabel({ chatgptModels }, tab.model)}</span>
+                  <span className="display max-w-56 truncate text-[17px] font-medium tracking-[0.06em]">{tab.name}</span>
                   {tab.costUsd !== null && <span className="readout text-[14px]">{formatUsd(tab.costUsd)}</span>}
                 </span>
                 <span className="label flex items-center gap-2 !text-[10px]">
@@ -106,11 +109,11 @@ function EmptyState() {
       <h2 className="display text-[clamp(40px,5vw,76px)] leading-[0.95] font-medium">
         No agents
         <br />
-        running
+        deployed
       </h2>
       <p className="max-w-md text-[14px] leading-[1.8] text-soft">
-        Write a prompt on the right, pick the models and run them in parallel. Each agent works in its own git worktree, and every result is built,
-        tested and measured before you accept it.
+        Deploy an agent on the right, give it a name and its skills, and chat with it. Each agent works in its own git worktree, and every change is
+        built, tested and measured before you accept it.
       </p>
     </div>
   );
@@ -121,7 +124,7 @@ function TabView({ tab }: { tab: AgentTab }) {
   const selectFile = useStore((state) => state.selectFile);
   const stopAgent = useStore((state) => state.stopAgent);
   const acceptTab = useStore((state) => state.acceptTab);
-  const discardTab = useStore((state) => state.discardTab);
+  const resetChanges = useStore((state) => state.resetChanges);
   const theme = useStore((state) => state.theme);
   const profileLanguages = useStore((state) => state.detection?.monaco ?? EMPTY_MAP);
   const [conflicts, setConflicts] = useState<string[]>([]);
@@ -153,8 +156,12 @@ function TabView({ tab }: { tab: AgentTab }) {
         </div>
         <div className="flex-1" />
         {running && <OutlineButton onClick={() => void stopAgent(tab.id)}>Stop</OutlineButton>}
-        <OutlineButton disabled={running || busy} onClick={() => void discardTab(tab.id)}>
-          Discard
+        <OutlineButton
+          disabled={running || busy || tab.changes.length === 0}
+          title="Throws away what the agent changed since you last accepted; the agent and its chat stay"
+          onClick={() => window.confirm(`Discard the changes ${tab.name} made since you last accepted?`) && void resetChanges(tab.id)}
+        >
+          Discard changes
         </OutlineButton>
         <PrimaryButton className="!h-10 min-w-56" disabled={!canAccept || busy} onClick={() => void accept(false)}>
           Accept diff

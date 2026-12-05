@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
-import { SectionLabel } from "./ui";
 
-/** Shows exactly what a skill gives the agents: its SKILL.md and the line added to CLAUDE.md and AGENTS.md. */
+/** Shows exactly what a skill adds to the instructions of an agent that has it. */
 export function SkillDialog({ skill, onClose }: { skill: SkillInfo; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
 
@@ -30,7 +29,7 @@ export function SkillDialog({ skill, onClose }: { skill: SkillInfo; onClose: () 
       <div role="dialog" aria-modal="true" aria-labelledby="skill-dialog-title" className="panel flex max-h-[85vh] w-full max-w-[760px] flex-col !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.25)]">
         <div className="flex items-center gap-4 border-b border-rule px-6 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="label !text-[10px] !text-muted">Skill · what the agents read</span>
+            <span className="label !text-[10px] !text-muted">Skill · what the agent reads</span>
             <h2 id="skill-dialog-title" className="display truncate text-[20px] leading-tight font-medium tracking-[0.04em] text-ink">
               {skill.name}
             </h2>
@@ -46,24 +45,11 @@ export function SkillDialog({ skill, onClose }: { skill: SkillInfo; onClose: () 
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
-          <section className="flex flex-col gap-2">
-            <SectionLabel tone="ink" right={<span className="font-[family-name:var(--font-mono)] text-[11px] text-muted">.claude/skills/{skill.id}/SKILL.md</span>}>
-              Skill file
-            </SectionLabel>
-            <pre className="rounded-[3px] border border-rule bg-raised px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.65] break-words whitespace-pre-wrap text-ink select-text">
-              {skill.content}
-            </pre>
-          </section>
-          <section className="flex flex-col gap-2">
-            <SectionLabel tone="ink" right={<span className="font-[family-name:var(--font-mono)] text-[11px] text-muted">CLAUDE.md · AGENTS.md</span>}>
-              Project memory line
-            </SectionLabel>
-            <pre className="rounded-[3px] border border-rule bg-raised px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.65] break-words whitespace-pre-wrap text-ink select-text">
-              {`- ${skill.memory_line} (.claude/skills/${skill.id}/SKILL.md)`}
-            </pre>
-          </section>
+          <pre className="rounded-[3px] border border-rule bg-raised px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.65] break-words whitespace-pre-wrap text-ink select-text">
+            {skill.content}
+          </pre>
           <p className="text-[12px] leading-[1.7] text-muted">
-            Claude Code loads the skill file when its description matches the task; Codex and other agents read the line in AGENTS.md, which points to the file.
+            An agent with this skill gets this text added to its instructions; other agents do not see it, and nothing is written into your project.
             {skill.only_for.includes("cpp") && " Only for C and C++ projects."}
           </p>
         </div>

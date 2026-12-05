@@ -205,7 +205,7 @@ export const useRunStore = create<RunState>((set, get) => ({
         await useStore.getState().saveFile(file.path);
         const after = useStore.getState().openFiles.find((candidate) => candidate.path === file.path);
         if (after && after.content !== after.savedContent) {
-          main.setNotice(`Could not save ${file.path}; resolve it before running.`);
+          main.setAlert(`Could not save ${file.path}; resolve it before running.`);
           return;
         }
       }

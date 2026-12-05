@@ -218,6 +218,26 @@ pub async fn apply_to_root(root: &Path, worktree: &Path, force: bool) -> Result<
     Ok(result)
 }
 
+const COMMITTER: [&str; 4] = ["-c", "user.name=Agentic IDE", "-c", "user.email=agentic-ide@localhost"];
+
+/// Accepted changes become the agent's new starting point: they are committed on its branch, so
+/// its next diff shows only what it changes after this.
+pub async fn commit_worktree(worktree: &Path) -> Result<(), String> {
+    run_checked("git", &["add", "-A"], worktree).await?;
+    if run_checked("git", &["status", "--porcelain"], worktree).await?.trim().is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<&str> = COMMITTER.to_vec();
+    args.extend(["commit", "-q", "--no-verify", "-m", "Changes accepted in Agentic IDE"]);
+    run_checked("git", &args, worktree).await.map(|_| ())
+}
+
+/// Throws away what an agent changed since its last accepted state.
+pub async fn reset_worktree(worktree: &Path) -> Result<(), String> {
+    run_checked("git", &["reset", "-q", "--hard", "HEAD"], worktree).await?;
+    run_checked("git", &["clean", "-q", "-f", "-d"], worktree).await.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +325,25 @@ mod tests {
         assert!(validate_tab_id("opus-l9x2").is_ok());
         assert!(validate_tab_id("../../etc").is_err());
         assert!(validate_tab_id("").is_err());
+    }
+
+    #[tokio::test]
+    async fn accepted_changes_become_the_agents_starting_point() {
+        let root = temporary_repository("commit").await;
+        let worktree = create_worktree(&root, "keeper-1").await.unwrap();
+        tokio::fs::write(worktree.join("src/main.cpp"), "int main()\n{\n    return 1;\n}\n").await.unwrap();
+        assert_eq!(changed_files(&worktree).await.unwrap().len(), 1);
+        commit_worktree(&worktree).await.unwrap();
+        assert!(changed_files(&worktree).await.unwrap().is_empty());
+        commit_worktree(&worktree).await.unwrap(); // nothing to commit is fine
+
+        tokio::fs::write(worktree.join("README.md"), "changed\n").await.unwrap();
+        tokio::fs::write(worktree.join("notes.txt"), "new\n").await.unwrap();
+        assert_eq!(changed_files(&worktree).await.unwrap().len(), 2);
+        reset_worktree(&worktree).await.unwrap();
+        assert!(changed_files(&worktree).await.unwrap().is_empty());
+        assert_eq!(tokio::fs::read_to_string(worktree.join("src/main.cpp")).await.unwrap(), "int main()\n{\n    return 1;\n}\n");
+        remove_worktree(&root, "keeper-1").await.unwrap();
+        let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

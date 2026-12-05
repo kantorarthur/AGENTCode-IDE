@@ -712,6 +712,29 @@ std::optional<Profile> parseProfile(const json& value, std::string_view source, 
     }
 }
 
+std::optional<std::string_view> builtinProfileText(std::string_view id)
+{
+    for(const BuiltinProfileFile& file : builtinProfileFiles())
+    {
+        const json value = json::parse(file.json, nullptr, false);
+        if(value.is_object() && value.contains("id") && value["id"].is_string() && value["id"].get<std::string>() == id)
+            return file.json;
+    }
+    return std::nullopt;
+}
+
+bool checkProfileText(std::string_view text, std::string_view fileName, std::string& error)
+{
+    error.clear();
+    const json value = json::parse(text, nullptr, false);
+    if(value.is_discarded())
+    {
+        error = std::string(fileName) + ": invalid JSON";
+        return false;
+    }
+    return parseProfile(value, fileName, error).has_value();
+}
+
 const Profile* ProfileRegistry::find(std::string_view id) const noexcept
 {
     const auto found = std::ranges::find(all, id, &Profile::id);

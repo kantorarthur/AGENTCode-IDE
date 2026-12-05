@@ -232,7 +232,7 @@ export interface ApplyResult {
 
 export interface AgentEvent {
   tabId: string;
-  kind: "message" | "activity" | "result" | "stderr" | "exited" | "stopped" | "error";
+  kind: "message" | "activity" | "result" | "stderr" | "exited" | "stopped" | "error" | "session";
   payload: unknown;
 }
 
@@ -298,6 +298,31 @@ export interface StartAgentArgs {
   promptTokens: number;
   cliPath: string | null;
   codexPath: string | null;
+  /** Claude: the agent's conversation; resume after its first message. */
+  sessionId?: string | null;
+  resume?: boolean;
+  /** Codex: the thread to continue. */
+  threadId?: string | null;
+  /** The agent's skills, added to its system prompt. */
+  instructions?: string;
+}
+
+/** A language profile to edit: the user's copy, or the built-in text to start one from. */
+export interface ProfileFile {
+  id: string;
+  path: string;
+  content: string;
+  custom: boolean;
+  builtin: boolean;
+}
+
+export interface ProfileSummary {
+  id: string;
+  name: string;
+  source: string;
+  extensions: string[];
+  /** The user's copy in the profiles folder replaces (or adds) this language. */
+  custom: boolean;
 }
 
 function core<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -351,6 +376,13 @@ export const api = {
   lspStopAll: () => invoke<void>("lsp_stop_all"),
   lspRefreshCompileCommands: (projectRoot: string) => invoke<void>("lsp_refresh_compile_commands", { projectRoot }),
   readExternalFile: (path: string) => invoke<string>("read_external_file", { path }),
+  resetAgentChanges: (projectRoot: string, tabId: string) => invoke<void>("reset_agent_changes", { projectRoot, tabId }),
+  agentsLoad: (projectRoot: string) => invoke<unknown[]>("agents_load", { projectRoot }),
+  agentsSave: (projectRoot: string, agents: unknown[]) => invoke<void>("agents_save", { projectRoot, agents }),
+  profileOpen: (id: string) => invoke<ProfileFile>("profile_open", { id }),
+  profileSave: (id: string, content: string) => invoke<void>("profile_save", { id, content }),
+  profileReset: (id: string) => invoke<void>("profile_reset", { id }),
+  profilesList: () => invoke<{ profiles: ProfileSummary[]; errors: string[] }>("profiles_list"),
   chatgptStatus: () => invoke<ChatGPTStatus>("chatgpt_status"),
   chatgptSignIn: () => invoke<ChatGPTStatus>("chatgpt_sign_in"),
   chatgptSignOut: () => invoke<void>("chatgpt_sign_out"),

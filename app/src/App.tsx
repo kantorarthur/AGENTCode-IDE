@@ -10,6 +10,7 @@ import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { RunPanel } from "./components/RunPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { Alert } from "./components/Alert";
 import { Splitter } from "./components/Splitter";
 import { Welcome } from "./components/Welcome";
 
@@ -128,6 +129,7 @@ function AppShell() {
         </div>
       )}
       <SettingsDialog />
+      <Alert />
     </div>
   );
 }

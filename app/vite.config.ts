@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -10,6 +10,8 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**"] },
+    // The profile editor validates against the profile schema, which lives with the core.
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../core/profiles"] },
   },
   build: {
     target: "es2022",

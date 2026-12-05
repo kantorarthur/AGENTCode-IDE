@@ -1,6 +1,8 @@
-//! Runs one agent per tab. The "claude-agent" provider drives the Claude agent CLI in
-//! headless mode (`-p --output-format stream-json`), authenticated with the user's
-//! Anthropic API key, inside the tab's git worktree.
+//! Runs agents. Each deployed agent has its own git worktree and one conversation that every
+//! message continues: the Claude agent CLI in headless mode (`-p --output-format stream-json`,
+//! `--session-id` for the first message and `--resume` after it), authenticated with the user's
+//! Anthropic API key. The agent's skills are added to its system prompt only, so they reach that
+//! agent and no other, and nothing is written into the project for them.
 //!
 //! The "openai-chatgpt" provider runs Codex app-server on the user's ChatGPT plan
 //! (see codex_agent.rs). Both emit the same "agent-event" stream to the UI.
@@ -65,6 +67,18 @@ pub struct StartAgentArgs {
     pub prompt_tokens: u64,
     pub cli_path: Option<String>,
     pub codex_path: Option<String>,
+    /// Claude: the conversation's id (a UUID chosen when the agent was deployed).
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Claude: true after the first message, so the CLI continues the conversation.
+    #[serde(default)]
+    pub resume: bool,
+    /// Codex: the thread to continue; reported back as a "session" event when it starts.
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    /// The agent's skills, appended to its system prompt.
+    #[serde(default)]
+    pub instructions: String,
 }
 
 #[derive(Serialize)]
@@ -107,7 +121,13 @@ fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
     })
 }
 
-fn build_command(cli: &Path, args: &StartAgentArgs, directory: &Path, api_key: &str, tools: &[String]) -> Command {
+/// Where an agent's skills are written for `--append-system-prompt-file`: the IDE's data folder,
+/// which git ignores, never the agent's worktree (its diff would show them).
+fn instructions_file(root: &Path, tab_id: &str) -> PathBuf {
+    git::data_directory(root).join("agents").join(tab_id).join("instructions.md")
+}
+
+fn build_command(cli: &Path, args: &StartAgentArgs, directory: &Path, api_key: &str, tools: &[String], instructions: Option<&Path>) -> Command {
     let mut command = Command::new(cli);
     command
         .current_dir(directory)
@@ -120,6 +140,12 @@ fn build_command(cli: &Path, args: &StartAgentArgs, directory: &Path, api_key: &
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    if let Some(session_id) = &args.session_id {
+        command.args([if args.resume { "--resume" } else { "--session-id" }, session_id]);
+    }
+    if let Some(file) = instructions {
+        command.arg("--append-system-prompt-file").arg(file);
+    }
     if args.plan_only {
         command.args(["--permission-mode", "plan"]);
     } else {
@@ -188,8 +214,21 @@ impl AgentManager {
             (path.clone(), Some(path.to_string_lossy().into_owned()))
         };
 
+        if let Some(session_id) = &args.session_id {
+            uuid::Uuid::parse_str(session_id).map_err(|_| "The agent's conversation id is not valid".to_string())?;
+        }
+        let instructions = if args.instructions.trim().is_empty() {
+            None
+        } else {
+            let file = instructions_file(&root, &args.tab_id);
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&file, &args.instructions).map_err(|error| format!("Cannot write the agent's skills: {error}"))?;
+            Some(file)
+        };
         let tools = allowed_tools(&agent_commands(&core, &root, &self.profiles_directory).await);
-        let mut child = build_command(&cli, &args, &directory, &api_key, &tools)
+        let mut child = build_command(&cli, &args, &directory, &api_key, &tools, instructions.as_deref())
             .spawn()
             .map_err(|error| format!("Cannot start the agent: {error}"))?;
 
@@ -284,10 +323,13 @@ impl AgentManager {
                 prompt: args.prompt.clone(),
                 directory,
                 plan_only: args.plan_only,
+                thread_id: args.thread_id.clone(),
+                instructions: args.instructions.clone(),
             };
             let mut result = None;
             let outcome = codex_agent::run(job, stop_receiver, |event| match event {
                 codex_agent::Event::Activity(line) => emit(&app, &args.tab_id, "activity", Value::String(line)),
+                codex_agent::Event::Thread(thread_id) => emit(&app, &args.tab_id, "session", json!({ "threadId": thread_id })),
                 codex_agent::Event::Result { success, text, input_tokens, output_tokens } => {
                     result = Some(json!({
                         "success": success,
@@ -344,6 +386,45 @@ impl AgentManager {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
+    fn arguments(command: &Command) -> Vec<String> {
+        command.as_std().get_args().map(OsStr::to_string_lossy).map(|argument| argument.into_owned()).collect()
+    }
+
+    fn chat_args(resume: bool) -> StartAgentArgs {
+        StartAgentArgs {
+            tab_id: "optimizer-1".to_string(),
+            provider: ANTHROPIC_PROVIDER.to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+            prompt: "and now the tests".to_string(),
+            project_root: "/tmp".to_string(),
+            plan_only: false,
+            prompt_tokens: 0,
+            cli_path: None,
+            codex_path: None,
+            session_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+            resume,
+            thread_id: None,
+            instructions: "Use -O3.".to_string(),
+        }
+    }
+
+    #[test]
+    fn chat_agents_start_then_continue_their_conversation() {
+        let first = arguments(&build_command(Path::new("claude"), &chat_args(false), Path::new("/tmp"), "key", &[], Some(Path::new("/data/instructions.md"))));
+        let session = first.iter().position(|argument| argument == "--session-id").expect("first message names the session");
+        assert_eq!(first[session + 1], "550e8400-e29b-41d4-a716-446655440000");
+        assert!(!first.contains(&"--resume".to_string()));
+        let skills = first.iter().position(|argument| argument == "--append-system-prompt-file").unwrap();
+        assert_eq!(first[skills + 1], "/data/instructions.md");
+
+        let next = arguments(&build_command(Path::new("claude"), &chat_args(true), Path::new("/tmp"), "key", &[], None));
+        assert!(next.contains(&"--resume".to_string()) && !next.contains(&"--session-id".to_string()));
+        assert!(!next.contains(&"--append-system-prompt-file".to_string()));
+        assert!(instructions_file(Path::new("/p"), "optimizer-1").ends_with(".agentic_ide/agents/optimizer-1/instructions.md"));
+    }
+
     use super::*;
 
     #[test]
@@ -368,6 +449,10 @@ mod tests {
             prompt_tokens: 1200,
             cli_path: None,
             codex_path: None,
+            session_id: None,
+            resume: false,
+            thread_id: None,
+            instructions: String::new(),
         };
         let result = json!({
             "type": "result", "subtype": "success", "is_error": false, "num_turns": 4, "total_cost_usd": 0.61,

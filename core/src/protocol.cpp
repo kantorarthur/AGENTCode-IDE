@@ -115,6 +115,22 @@ json projectDetect(CoreService&, const json& params)
     return toJson(detectFromParams(params));
 }
 
+json profilesBuiltin(CoreService&, const json& params)
+{
+    const std::string id = requireString(params, "id");
+    const std::optional<std::string_view> text = builtinProfileText(id);
+    if(!text)
+        throw std::invalid_argument("No built-in profile has the id " + id);
+    return {{"text", std::string(*text)}};
+}
+
+json profilesCheck(CoreService&, const json& params)
+{
+    std::string error;
+    checkProfileText(requireString(params, "text"), params.value("name", std::string("profile.json")), error);
+    return {{"error", error}};
+}
+
 json profilesList(CoreService&, const json& params)
 {
     const ProfileRegistry registry = ProfileRegistry::load(optionalPath(params, "profiles_dir"));
@@ -377,11 +393,13 @@ struct Method
     Handler handler;
 };
 
-constexpr std::array<Method, 18> methods{{
+constexpr std::array<Method, 20> methods{{
     {"core.info", coreInfo},
     {"project.scan", projectScan},
     {"project.detect", projectDetect},
     {"profiles.list", profilesList},
+    {"profiles.builtin", profilesBuiltin},
+    {"profiles.check", profilesCheck},
     {"tokens.estimate", tokensEstimate},
     {"prompt.lint", promptLint},
     {"forecast.run", forecastRunHandler},

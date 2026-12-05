@@ -119,3 +119,12 @@ body {
   outline: 2px solid var(--color-signal);
   outline-offset: 2px;
 }
+
+@keyframes alert-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

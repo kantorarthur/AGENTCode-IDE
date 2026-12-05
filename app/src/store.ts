@@ -20,12 +20,35 @@ import {
   type VerifyProgressEvent,
 } from "./lib/api";
 import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./lib/theme";
+import { restartLanguageServers } from "./lib/lsp";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
 
-export type TabStatus = "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
+export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
 
+/** One message of an agent's chat. */
+export interface ChatMessage {
+  role: "user" | "agent";
+  text: string;
+  at: number;
+  /** Agent replies: what this reply cost (null on the ChatGPT plan). */
+  costUsd?: number | null;
+  failed?: boolean;
+}
+
+/** A deployed agent: its own worktree, model, skills and one conversation. */
 export interface AgentTab {
   id: string;
+  name: string;
+  provider: string;
+  /** Skill ids; their text is added to this agent's system prompt only. */
+  skills: string[];
+  /** Claude: the conversation id, chosen at deploy time and kept across messages. */
+  sessionId: string;
+  /** Codex: the thread, reported after the first message. */
+  threadId: string | null;
+  /** True after the first message: the next one continues the conversation. */
+  started: boolean;
+  messages: ChatMessage[];
   model: string;
   prompt: string;
   status: TabStatus;
@@ -66,6 +89,17 @@ export interface OpenFile {
   readOnly: boolean;
   note: string | null;
   external?: ExternalSource;
+  /** A language profile from Settings (app data, not the project). */
+  profile?: { id: string; custom: boolean };
+}
+
+/** Where an open language profile is listed among the open files (and its editor model). */
+export function profilePath(id: string): string {
+  return `agentic-profiles/${id}.json`;
+}
+
+function profileNote(custom: boolean): string {
+  return custom ? "Language profile · your copy, used instead of the built-in one" : "Language profile · built-in; saving makes your own copy";
 }
 
 export interface DryRun {
@@ -97,12 +131,13 @@ interface State {
   settings: Settings;
   theme: Theme;
   notice: string | null;
+  /** An error: shown in the middle of the screen, above everything, for 10 seconds. */
+  alert: string | null;
 
   prompt: string;
   lint: LintResult | null;
   tokenCount: TokenCount | null;
   forecasts: Record<string, Forecast>;
-  selectedModels: string[];
 
   tabs: AgentTab[];
   activeTabId: string | null;
@@ -111,8 +146,6 @@ interface State {
   dryRun: DryRun;
 
   skillCatalog: SkillInfo[];
-  installedSkills: string[];
-  skillsBusy: boolean;
 
   initialize: () => Promise<void>;
   openProject: (root: string) => Promise<void>;
@@ -120,13 +153,19 @@ interface State {
   appendToPrompt: (text: string) => void;
   refreshLint: () => Promise<void>;
   refreshForecast: () => Promise<void>;
-  toggleModel: (model: string) => void;
-  runAgents: () => Promise<void>;
+  deployAgent: (name: string, model: string, skills: string[]) => Promise<string | null>;
+  sendMessage: (tabId: string) => Promise<void>;
+  setAgentSkills: (tabId: string, skills: string[]) => void;
+  newChat: (tabId: string) => void;
+  resetChanges: (tabId: string) => Promise<void>;
+  removeAgent: (tabId: string) => Promise<void>;
   runDryRun: () => Promise<void>;
   stopAgent: (tabId: string) => Promise<void>;
-  selectTab: (tabId: string) => void;
+  selectTab: (tabId: string | null) => void;
   openFile: (path: string) => Promise<void>;
   openExternalFile: (path: string, external: ExternalSource) => Promise<void>;
+  openProfile: (id: string) => Promise<void>;
+  resetProfile: (id: string) => Promise<void>;
   closeFile: (path: string) => void;
   editFile: (path: string, content: string) => void;
   saveFile: (path: string, force?: boolean) => Promise<void>;
@@ -141,7 +180,6 @@ interface State {
   acceptTab: (tabId: string, force: boolean) => Promise<string[]>;
   discardTab: (tabId: string) => Promise<void>;
   handleAgentEvent: (event: AgentEvent) => void;
-  toggleSkill: (id: string) => Promise<void>;
   setSettingsOpen: (open: boolean) => void;
   saveApiKey: (key: string) => Promise<void>;
   removeApiKey: () => Promise<void>;
@@ -152,6 +190,7 @@ interface State {
   setThemePreference: (preference: ThemePreference) => void;
   setSystemTheme: (theme: Theme) => void;
   setNotice: (notice: string | null) => void;
+  setAlert: (alert: string | null) => void;
 }
 
 const SETTINGS_KEY = "agentic-ide.settings";
@@ -166,13 +205,24 @@ function loadSettings(): Settings {
   }
 }
 
-function newTab(id: string, model: string, prompt: string): AgentTab {
+interface SavedAgent {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  skills: string[];
+  sessionId: string;
+  threadId: string | null;
+  started: boolean;
+  messages: ChatMessage[];
+  costUsd: number | null;
+}
+
+function newTab(agent: SavedAgent): AgentTab {
   return {
-    id,
-    model,
-    prompt,
-    status: "starting",
-    costUsd: null,
+    ...agent,
+    prompt: "",
+    status: "idle",
     inputTokens: 0,
     outputTokens: 0,
     turns: 0,
@@ -189,9 +239,24 @@ function newTab(id: string, model: string, prompt: string): AgentTab {
 }
 
 // Tab ids become folder and branch names: letters, digits, '-' and '_' only.
-function shortId(model: string): string {
-  const name = (model.replace("claude-", "").split("-")[0] ?? "agent").replace(/[^a-zA-Z0-9]/g, "") || "agent";
-  return `${name}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+function agentId(name: string): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "agent";
+  return `${slug}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+}
+
+function newSessionId(): string {
+  return crypto.randomUUID();
+}
+
+function savedAgent(tab: AgentTab): SavedAgent {
+  const { id, name, provider, model, skills, sessionId, threadId, started, messages, costUsd } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, messages, costUsd };
+}
+
+/** What an agent's skills add to its system prompt. */
+function skillInstructions(skillIds: string[], catalog: SkillInfo[]): string {
+  const texts = skillIds.map((id) => catalog.find((skill) => skill.id === id)?.content ?? "").filter((text) => text.trim() !== "");
+  return texts.length === 0 ? "" : `# Skills for this agent\n\nFollow these rules in this project.\n\n${texts.join("\n\n---\n\n")}\n`;
 }
 
 /** Every model the user can run right now, across providers. */
@@ -247,16 +312,67 @@ export const useStore = create<State>((set, get) => {
 
   const knownFiles = () => get().scan?.files.map((file) => file.path) ?? [];
 
+  // Agents and their chats are kept in .agentic_ide/agents.json; writes are batched.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const saveAgents = () => {
+    clearTimeout(saveTimer);
+    const root = get().projectRoot;
+    saveTimer = setTimeout(() => {
+      if (root && root === get().projectRoot) {
+        api.agentsSave(root, get().tabs.map(savedAgent)).catch((error: unknown) => set({ alert: errorText(error) }));
+      }
+    }, 300);
+  };
+
+  const loadAgents = async (root: string) => {
+    try {
+      const saved = (await api.agentsLoad(root)) as SavedAgent[];
+      if (get().projectRoot !== root) {
+        return;
+      }
+      const tabs = saved.filter((agent) => agent && typeof agent.id === "string").map((agent) => newTab({ ...agent, messages: agent.messages ?? [], skills: agent.skills ?? [] }));
+      set({ tabs, activeTabId: tabs[0]?.id ?? null });
+      // Changes an agent made before the app closed are still in its worktree.
+      for (const tab of tabs) {
+        api
+          .changedFiles(root, tab.id)
+          .then((changes) => updateTab(tab.id, () => ({ changes, selectedFile: changes[0]?.path ?? null })))
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      set({ alert: errorText(error) });
+    }
+  };
+
+  // A saved or reset profile changes detection, the Build/Run commands, the toolchain and the
+  // language servers: everything is read again.
+  const profilesChanged = async (message: string) => {
+    const root = get().projectRoot;
+    set({ toolchain: null });
+    if (root) {
+      await get().openProject(root);
+    }
+    await restartLanguageServers();
+    set({ notice: message });
+  };
+
+  const agentReply = (tabId: string, text: string, costUsd: number | null, failed: boolean) => {
+    updateTab(tabId, (tab) => ({
+      messages: [...tab.messages, { role: "agent", text: text || (failed ? "The agent stopped without an answer." : "Done."), at: Date.now(), costUsd, failed }],
+      costUsd: costUsd === null ? tab.costUsd : (tab.costUsd ?? 0) + costUsd,
+    }));
+    saveAgents();
+  };
+
   const loadChatGPTModels = async () => {
     try {
       const models = await api.chatgptModels();
       set({ chatgptModels: models.map((model) => ({ id: model.slug, label: model.displayName, provider: CHATGPT_PROVIDER })) });
     } catch (error) {
-      set({ notice: errorText(error) });
+      set({ alert: errorText(error) });
     }
   };
   // The C++ skills (the only skills for now) use the C++ standard of the project.
-  const cxxStandard = () => get().scan?.toolchain.cxx_standard ?? "";
   const languageVersions = () => get().detection?.languages.map((language) => language.version).filter((version) => version !== "") ?? [];
   const sourceExtensions = () => get().scan?.extensions ?? [];
 
@@ -277,12 +393,12 @@ export const useStore = create<State>((set, get) => {
     settings: initialSettings,
     theme: resolveTheme(initialSettings.theme),
     notice: null,
+    alert: null,
 
     prompt: "",
     lint: null,
     tokenCount: null,
     forecasts: {},
-    selectedModels: ANTHROPIC_MODELS.map((model) => model.id),
 
     tabs: [],
     activeTabId: null,
@@ -291,8 +407,6 @@ export const useStore = create<State>((set, get) => {
     dryRun: { tabId: null, status: "idle", text: "" },
 
     skillCatalog: [],
-    installedSkills: [],
-    skillsBusy: false,
 
     initialize: async () => {
       try {
@@ -308,7 +422,7 @@ export const useStore = create<State>((set, get) => {
           await loadChatGPTModels();
         }
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
@@ -323,12 +437,11 @@ export const useStore = create<State>((set, get) => {
         ...(reopening ? {} : { tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, detection: null }),
       });
       try {
-        const [scan, detection, installed] = await Promise.all([
-          api.scanProject(root, get().profilesDir),
-          api.detectProject(root),
-          api.skillsInstalled(root),
-        ]);
-        set({ scan, detection, installedSkills: installed.installed });
+        const [scan, detection] = await Promise.all([api.scanProject(root, get().profilesDir), api.detectProject(root)]);
+        set({ scan, detection });
+        if (!reopening) {
+          await loadAgents(root);
+        }
         const problems = [...detection.profile_errors, ...(detection.config.error ? [detection.config.error] : [])];
         if (problems.length > 0) {
           set({ notice: problems.join("\n") });
@@ -336,7 +449,7 @@ export const useStore = create<State>((set, get) => {
         void get().refreshLint();
         void get().refreshForecast();
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       } finally {
         set({ scanning: false });
       }
@@ -364,75 +477,130 @@ export const useStore = create<State>((set, get) => {
       try {
         set({ lint: await api.lintPrompt(prompt, languageVersions(), sourceExtensions(), knownFiles()) });
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
     refreshForecast: async () => {
-      const { prompt, projectRoot, selectedModels } = get();
-      if (!prompt.trim() || !projectRoot) {
+      const { prompt, projectRoot, tabs, activeTabId } = get();
+      const agent = tabs.find((tab) => tab.id === activeTabId);
+      if (!prompt.trim() || !projectRoot || !agent) {
         set({ forecasts: {}, tokenCount: null });
         return;
       }
       try {
         // Only Anthropic models are billed per token; ChatGPT runs use the plan allowance.
-        const billed = selectedModels.filter((model) => ANTHROPIC_MODELS.some((option) => option.id === model));
-        const countModel = billed[0] ?? ANTHROPIC_MODELS[0]!.id;
-        const tokenCount = await api.countPromptTokens(projectRoot, countModel, prompt);
-        const results = await Promise.all(billed.map((model) => api.forecast(projectRoot, model, prompt, tokenCount.tokens)));
-        set({ tokenCount, forecasts: Object.fromEntries(results.map((forecast) => [forecast.model, forecast])) });
+        const billed = ANTHROPIC_MODELS.some((option) => option.id === agent.model);
+        const tokenCount = await api.countPromptTokens(projectRoot, billed ? agent.model : ANTHROPIC_MODELS[0]!.id, prompt);
+        const forecast = billed ? await api.forecast(projectRoot, agent.model, prompt, tokenCount.tokens) : null;
+        set({ tokenCount, forecasts: forecast ? { [forecast.model]: forecast } : {} });
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
-    toggleModel: (model) => {
-      set((state) => ({
-        selectedModels: state.selectedModels.includes(model)
-          ? state.selectedModels.filter((selected) => selected !== model)
-          : [...state.selectedModels, model],
-      }));
+    deployAgent: async (name, model, skills) => {
+      const { projectRoot, apiKeySet, chatgpt } = get();
+      const option = allModels(get()).find((candidate) => candidate.id === model);
+      if (!projectRoot || !option || !name.trim()) {
+        return null;
+      }
+      if (option.provider === ANTHROPIC_PROVIDER && !apiKeySet) {
+        set({ settingsOpen: true, alert: "Add your Anthropic API key in Settings to deploy Claude agents." });
+        return null;
+      }
+      if (option.provider === CHATGPT_PROVIDER && !chatgpt.planUsage) {
+        set({ settingsOpen: true, alert: "Sign in with ChatGPT in Settings to deploy ChatGPT agents." });
+        return null;
+      }
+      const tab = newTab({
+        id: agentId(name),
+        name: name.trim(),
+        provider: option.provider,
+        model,
+        skills,
+        sessionId: newSessionId(),
+        threadId: null,
+        started: false,
+        messages: [],
+        costUsd: null,
+      });
+      set((state) => ({ tabs: [...state.tabs, tab], activeTabId: tab.id, activeFilePath: null }));
+      saveAgents();
       void get().refreshForecast();
+      return tab.id;
     },
 
-    runAgents: async () => {
-      const { projectRoot, prompt, selectedModels, tokenCount, settings, apiKeySet, chatgpt } = get();
-      if (!projectRoot || !prompt.trim() || selectedModels.length === 0) {
+    sendMessage: async (tabId) => {
+      const { projectRoot, prompt, tokenCount, settings, skillCatalog } = get();
+      const tab = get().tabs.find((candidate) => candidate.id === tabId);
+      const text = prompt.trim();
+      if (!projectRoot || !tab || !text || ["starting", "running", "verifying"].includes(tab.status)) {
         return;
       }
-      const options = selectedModels
-        .map((id) => allModels(get()).find((model) => model.id === id))
-        .filter((model): model is ModelOption => model !== undefined);
-      if (options.some((model) => model.provider === ANTHROPIC_PROVIDER) && !apiKeySet) {
-        set({ settingsOpen: true, notice: "Add your Anthropic API key to run Claude agents." });
-        return;
+      updateTab(tabId, (current) => ({
+        status: "starting",
+        prompt: text,
+        error: null,
+        activity: [],
+        messages: [...current.messages, { role: "user", text, at: Date.now() }],
+      }));
+      set({ prompt: "", lint: null, forecasts: {}, tokenCount: null });
+      saveAgents();
+      try {
+        await api.startAgent({
+          tabId,
+          provider: tab.provider,
+          model: tab.model,
+          prompt: text,
+          projectRoot,
+          planOnly: false,
+          promptTokens: tokenCount?.tokens ?? 0,
+          cliPath: settings.cliPath || null,
+          codexPath: settings.codexPath || null,
+          sessionId: tab.provider === ANTHROPIC_PROVIDER ? tab.sessionId : null,
+          resume: tab.started,
+          threadId: tab.threadId,
+          instructions: skillInstructions(tab.skills, skillCatalog),
+        });
+        updateTab(tabId, () => ({ status: "running", started: true }));
+        saveAgents();
+      } catch (error) {
+        agentReply(tabId, errorText(error), null, true);
+        updateTab(tabId, () => ({ status: "failed", error: errorText(error) }));
       }
-      if (options.some((model) => model.provider === CHATGPT_PROVIDER) && !chatgpt.planUsage) {
-        set({ settingsOpen: true, notice: "Sign in with ChatGPT to run ChatGPT agents." });
-        return;
-      }
+    },
 
-      for (const option of options) {
-        const model = option.id;
-        const tabId = shortId(model);
-        set((state) => ({ tabs: [...state.tabs, newTab(tabId, model, prompt)], activeTabId: tabId, activeFilePath: null }));
-        try {
-          await api.startAgent({
-            tabId,
-            provider: option.provider,
-            model,
-            prompt,
-            projectRoot,
-            planOnly: false,
-            promptTokens: tokenCount?.tokens ?? 0,
-            cliPath: settings.cliPath || null,
-            codexPath: settings.codexPath || null,
-          });
-          updateTab(tabId, () => ({ status: "running" }));
-        } catch (error) {
-          updateTab(tabId, () => ({ status: "failed", error: errorText(error) }));
-        }
+    setAgentSkills: (tabId, skills) => {
+      const tab = get().tabs.find((candidate) => candidate.id === tabId);
+      updateTab(tabId, () => ({ skills }));
+      saveAgents();
+      if (tab?.started) {
+        set({ notice: "Skill changes reach the agent in a new chat: the current one keeps the rules it started with." });
       }
+    },
+
+    newChat: (tabId) => {
+      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, messages: [], resultText: "", activity: [], error: null }));
+      saveAgents();
+    },
+
+    resetChanges: async (tabId) => {
+      const { projectRoot } = get();
+      if (!projectRoot) {
+        return;
+      }
+      try {
+        await api.resetAgentChanges(projectRoot, tabId);
+        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+      } catch (error) {
+        set({ alert: errorText(error) });
+      }
+    },
+
+    removeAgent: async (tabId) => {
+      await get().discardTab(tabId);
+      saveAgents();
     },
 
     runDryRun: async () => {
@@ -447,7 +615,7 @@ export const useStore = create<State>((set, get) => {
           ? { id: chatgptModels[0].id, provider: CHATGPT_PROVIDER }
           : null;
       if (!dryRunModel) {
-        set({ settingsOpen: true, notice: "Connect Anthropic or ChatGPT to predict an outcome." });
+        set({ settingsOpen: true, alert: "Connect Anthropic or ChatGPT in Settings to predict an outcome." });
         return;
       }
       const tabId = `dryrun-${Date.now().toString(36)}`;
@@ -473,7 +641,16 @@ export const useStore = create<State>((set, get) => {
       await api.stopAgent(tabId);
     },
 
-    selectTab: (tabId) => set({ activeTabId: tabId, activeFilePath: null }),
+    selectTab: (tabId) => {
+      // Selecting the agent that is already selected closes its chat.
+      if (tabId !== null && tabId === get().activeTabId && get().activeFilePath === null) {
+        set({ activeTabId: null });
+        void get().refreshForecast();
+        return;
+      }
+      set({ activeTabId: tabId, activeFilePath: null });
+      void get().refreshForecast();
+    },
 
     openFile: async (path) => {
       const { projectRoot, openFiles } = get();
@@ -494,7 +671,7 @@ export const useStore = create<State>((set, get) => {
           activeFilePath: path,
         }));
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
@@ -513,7 +690,54 @@ export const useStore = create<State>((set, get) => {
           activeFilePath: path,
         }));
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
+      }
+    },
+
+    openProfile: async (id) => {
+      const path = profilePath(id);
+      if (get().openFiles.some((file) => file.path === path)) {
+        set({ activeFilePath: path, settingsOpen: false });
+        return;
+      }
+      try {
+        const opened = await api.profileOpen(id);
+        set((state) => ({
+          openFiles: [
+            ...state.openFiles,
+            {
+              path,
+              content: opened.content,
+              savedContent: opened.content,
+              modifiedMs: 0,
+              conflict: false,
+              readOnly: false,
+              note: profileNote(opened.custom),
+              profile: { id, custom: opened.custom },
+            },
+          ],
+          activeFilePath: path,
+          settingsOpen: false,
+        }));
+      } catch (error) {
+        set({ alert: errorText(error) });
+      }
+    },
+
+    resetProfile: async (id) => {
+      try {
+        await api.profileReset(id);
+        const opened = await api.profileOpen(id);
+        set((state) => ({
+          openFiles: state.openFiles.map((file) =>
+            file.profile?.id === id
+              ? { ...file, content: opened.content, savedContent: opened.content, note: profileNote(false), profile: { id, custom: false } }
+              : file,
+          ),
+        }));
+        await profilesChanged("Back to the built-in profile.");
+      } catch (error) {
+        set({ alert: errorText(error) });
       }
     },
 
@@ -536,6 +760,22 @@ export const useStore = create<State>((set, get) => {
     saveFile: async (path, force = false) => {
       const { projectRoot, openFiles } = get();
       const file = openFiles.find((candidate) => candidate.path === path);
+      if (file?.profile) {
+        const { id } = file.profile;
+        const content = file.content;
+        try {
+          await api.profileSave(id, content);
+          set((state) => ({
+            openFiles: state.openFiles.map((candidate) =>
+              candidate.path === path ? { ...candidate, savedContent: content, note: profileNote(true), profile: { id, custom: true } } : candidate,
+            ),
+          }));
+          await profilesChanged("Profile saved. Detection, Build and Run, the toolchain and the language servers use it now.");
+        } catch (error) {
+          set({ alert: errorText(error) });
+        }
+        return;
+      }
       if (!projectRoot || !file || file.readOnly) {
         return;
       }
@@ -550,13 +790,23 @@ export const useStore = create<State>((set, get) => {
         if (message.startsWith("conflict:")) {
           set((state) => ({ openFiles: state.openFiles.map((candidate) => (candidate.path === path ? { ...candidate, conflict: true } : candidate)) }));
         } else {
-          set({ notice: message });
+          set({ alert: message });
         }
       }
     },
 
     reloadFile: async (path) => {
       const { projectRoot, openFiles } = get();
+      const profile = openFiles.find((file) => file.path === path)?.profile;
+      if (profile) {
+        const opened = await api.profileOpen(profile.id).catch(() => null);
+        if (opened) {
+          set((state) => ({
+            openFiles: state.openFiles.map((file) => (file.path === path ? { ...file, content: opened.content, savedContent: opened.content } : file)),
+          }));
+        }
+        return;
+      }
       if (!projectRoot || openFiles.find((file) => file.path === path)?.external) {
         return;
       }
@@ -570,7 +820,7 @@ export const useStore = create<State>((set, get) => {
           ),
         }));
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
@@ -585,6 +835,11 @@ export const useStore = create<State>((set, get) => {
       try {
         const changes = await api.changedFiles(projectRoot, tabId);
         updateTab(tabId, (tab) => ({ changes, selectedFile: tab.selectedFile ?? changes[0]?.path ?? null }));
+        if (changes.length === 0) {
+          // An answer without edits has nothing to build or test.
+          updateTab(tabId, () => ({ status: "done" }));
+          return;
+        }
         const outcome = await api.runVerification(projectRoot, tabId, ignoreProjectConfig);
         if (outcome.needsTrust) {
           updateTab(tabId, () => ({ status: "done", trustRequest: outcome.needsTrust, verifyWarnings: outcome.warnings }));
@@ -607,7 +862,7 @@ export const useStore = create<State>((set, get) => {
         await api.trustProjectConfig(projectRoot, request.hash);
         await get().verifyTab(tabId);
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
@@ -615,7 +870,7 @@ export const useStore = create<State>((set, get) => {
       try {
         await api.cancelVerification(tabId);
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
     },
 
@@ -636,7 +891,7 @@ export const useStore = create<State>((set, get) => {
       try {
         set({ toolchain: await api.toolchainStatus(projectRoot) });
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       } finally {
         set({ toolchainLoading: false });
       }
@@ -649,11 +904,9 @@ export const useStore = create<State>((set, get) => {
       }
       const result = await api.acceptAgent(projectRoot, tabId, force);
       if (result.conflicts.length === 0) {
-        set((state) => ({
-          tabs: state.tabs.filter((tab) => tab.id !== tabId),
-          activeTabId: state.activeTabId === tabId ? (state.tabs.find((tab) => tab.id !== tabId)?.id ?? null) : state.activeTabId,
-          notice: `Applied ${result.applied.length} file(s) to your project.`,
-        }));
+        // The agent stays; what it changed is its new starting point.
+        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+        set({ notice: `Applied ${result.applied.length} file(s) to your project.` });
         void get().openProject(projectRoot);
         // Open editors that have no unsaved edits pick up the agent's version.
         for (const file of get().openFiles) {
@@ -671,7 +924,7 @@ export const useStore = create<State>((set, get) => {
         try {
           await api.discardAgent(projectRoot, tabId);
         } catch (error) {
-          set({ notice: errorText(error) });
+          set({ alert: errorText(error) });
         }
       }
       set((state) => {
@@ -695,10 +948,16 @@ export const useStore = create<State>((set, get) => {
         return;
       }
 
+      if (event.kind === "session") {
+        const threadId = (event.payload as { threadId?: string }).threadId ?? null;
+        updateTab(event.tabId, () => ({ threadId }));
+        saveAgents();
+        return;
+      }
       if (event.kind === "result") {
         const result = event.payload as RunResult;
+        agentReply(event.tabId, result.text, null, !result.success);
         updateTab(event.tabId, () => ({
-          costUsd: result.costUsd,
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
           turns: result.turns,
@@ -715,12 +974,15 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       if (event.kind === "stopped") {
+        agentReply(event.tabId, "Stopped.", null, true);
         updateTab(event.tabId, () => ({ status: "stopped" }));
         return;
       }
       if (event.kind === "exited") {
         const tab = get().tabs.find((candidate) => candidate.id === event.tabId);
         if (tab && tab.status === "running") {
+          const reason = tab.activity.at(-1) ?? "";
+          agentReply(event.tabId, `The agent exited before finishing.${reason ? ` ${reason}` : ""}`, null, true);
           updateTab(event.tabId, () => ({ status: "failed", error: "The agent exited before finishing." }));
         }
         return;
@@ -730,8 +992,8 @@ export const useStore = create<State>((set, get) => {
       if (message.type === "result") {
         const usage = message.usage ?? {};
         const input = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+        agentReply(event.tabId, message.result ?? "", message.total_cost_usd ?? null, Boolean(message.is_error));
         updateTab(event.tabId, () => ({
-          costUsd: message.total_cost_usd ?? null,
           inputTokens: input,
           outputTokens: usage.output_tokens ?? 0,
           turns: message.num_turns ?? 0,
@@ -750,39 +1012,11 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    toggleSkill: async (id) => {
-      const { projectRoot, installedSkills, skillCatalog, detection } = get();
-      if (!projectRoot) {
-        return;
-      }
-      const skill = skillCatalog.find((candidate) => candidate.id === id);
-      const turningOn = !installedSkills.includes(id);
-      if (turningOn && skill && !skillFitsProject(skill, detection)) {
-        set({ notice: `${skill.name} is only for C and C++ projects.` });
-        return;
-      }
-      const enabled = installedSkills.includes(id) ? installedSkills.filter((skill) => skill !== id) : [...installedSkills, id];
-      set({ skillsBusy: true });
-      try {
-        const result = await api.applySkills(projectRoot, enabled, cxxStandard());
-        const installed = await api.skillsInstalled(projectRoot);
-        set({ installedSkills: installed.installed });
-        if (result.kept_modified.length > 0) {
-          set({ notice: `Kept skills you edited by hand: ${result.kept_modified.join(", ")}` });
-        }
-        void get().refreshForecast();
-      } catch (error) {
-        set({ notice: errorText(error) });
-      } finally {
-        set({ skillsBusy: false });
-      }
-    },
-
     setSettingsOpen: (open) => set({ settingsOpen: open }),
 
     saveApiKey: async (key) => {
       await api.setApiKey(ANTHROPIC_PROVIDER, key);
-      set({ apiKeySet: true, notice: null });
+      set({ apiKeySet: true, notice: null, alert: null });
       void get().refreshForecast();
     },
 
@@ -799,10 +1033,10 @@ export const useStore = create<State>((set, get) => {
         if (chatgpt.planUsage) {
           await loadChatGPTModels();
         } else {
-          set({ notice: "Signed in, but ChatGPT plan usage was not allowed. Sign in again and allow it to run agents on your plan." });
+          set({ alert: "Signed in, but ChatGPT plan usage was not allowed. Sign in again and allow it to run agents on your plan." });
         }
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       } finally {
         set({ chatgptBusy: false });
       }
@@ -812,13 +1046,9 @@ export const useStore = create<State>((set, get) => {
       try {
         await api.chatgptSignOut();
       } catch (error) {
-        set({ notice: errorText(error) });
+        set({ alert: errorText(error) });
       }
-      set((state) => ({
-        chatgpt: { connected: false, email: null, planUsage: false },
-        chatgptModels: [],
-        selectedModels: state.selectedModels.filter((id) => ANTHROPIC_MODELS.some((model) => model.id === id)),
-      }));
+      set({ chatgpt: { connected: false, email: null, planUsage: false }, chatgptModels: [] });
     },
 
     setThemePreference: (preference) => {
@@ -850,5 +1080,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     setNotice: (notice) => set({ notice }),
+
+    setAlert: (alert) => set({ alert }),
   };
 });

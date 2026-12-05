@@ -76,6 +76,25 @@ TEST(Profiles, BuiltinProfilesAreValid)
         EXPECT_NE(registry.find(id), nullptr) << id;
 }
 
+TEST(Profiles, BuiltinTextsCanBeEditedAndChecked)
+{
+    for(const char* id : {"cpp", "rust", "python", "javascript", "go", "java"})
+    {
+        const std::optional<std::string_view> text = builtinProfileText(id);
+        ASSERT_TRUE(text.has_value()) << id;
+        std::string error;
+        EXPECT_TRUE(checkProfileText(*text, std::string(id) + ".json", error)) << error;
+    }
+    EXPECT_FALSE(builtinProfileText("zig").has_value());
+
+    std::string error;
+    EXPECT_FALSE(checkProfileText("{ \"id\": ", "cpp.json", error));
+    EXPECT_EQ(error, "cpp.json: invalid JSON");
+    EXPECT_FALSE(checkProfileText(R"({"schema_version": 1, "id": "cpp"})", "cpp.json", error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(checkProfileText(minimalProfile().dump(), "zig.json", error)) << error;
+}
+
 TEST(Profiles, AcceptsMinimalProfile)
 {
     std::string error;

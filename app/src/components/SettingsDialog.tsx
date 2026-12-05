@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorText } from "../lib/api";
+import { api, errorText, type ProfileSummary } from "../lib/api";
 import { useStore } from "../store";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
@@ -9,7 +9,7 @@ const inputClass =
 /** Opens the tool's installer in a terminal window (or its download page), or downloads it. */
 function InstallButton({ tool }: { tool: string }) {
   const [state, setState] = useState<"idle" | "busy" | "opened" | "installed">("idle");
-  const setNotice = useStore((state) => state.setNotice);
+  const setAlert = useStore((state) => state.setAlert);
   const loadToolchain = useStore((state) => state.loadToolchain);
   if (state === "busy") {
     return <span className="shrink-0 text-[11px] text-muted">Installing…</span>;
@@ -36,7 +36,7 @@ function InstallButton({ tool }: { tool: string }) {
           })
           .catch((error: unknown) => {
             setState("idle");
-            setNotice(errorText(error));
+            setAlert(errorText(error));
           });
       }}
     >
@@ -51,7 +51,6 @@ function ToolchainSection() {
   const toolchain = useStore((state) => state.toolchain);
   const loading = useStore((state) => state.toolchainLoading);
   const loadToolchain = useStore((state) => state.loadToolchain);
-  const profilesDir = useStore((state) => state.profilesDir);
   const detection = useStore((state) => state.detection);
 
   useEffect(() => {
@@ -106,12 +105,62 @@ function ToolchainSection() {
           </div>
         </>
       )}
-      {profilesDir && (
-        <p className="text-[12px] leading-[1.7] text-muted">
-          Add or override a language with a profile file in <span className="font-[family-name:var(--font-mono)] break-all text-soft select-text">{profilesDir}</span>. See
-          docs/profiles.md.
-        </p>
-      )}
+    </section>
+  );
+}
+
+/** Each language's profile: which compiler, build and run commands and language server it uses. */
+function ProfilesSection() {
+  const detection = useStore((state) => state.detection);
+  const profilesDir = useStore((state) => state.profilesDir);
+  const openProfile = useStore((state) => state.openProfile);
+  const resetProfile = useStore((state) => state.resetProfile);
+  const notice = useStore((state) => state.notice);
+  const [profiles, setProfiles] = useState<ProfileSummary[] | null>(null);
+
+  // Read again after a save or reset (each one posts a notice).
+  useEffect(() => {
+    api
+      .profilesList()
+      .then((list) => setProfiles(list.profiles))
+      .catch(() => setProfiles([]));
+  }, [notice]);
+
+  const detected = new Set((detection?.languages ?? []).map((language) => language.id));
+  const sorted = [...(profiles ?? [])].sort((first, second) => Number(detected.has(second.id)) - Number(detected.has(first.id)) || first.name.localeCompare(second.name));
+
+  return (
+    <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+      <SectionLabel tone="ink">Language profiles</SectionLabel>
+      <p className="text-[12px] leading-[1.7] text-muted">
+        Where the IDE looks for each language's compiler, its Build and Run commands, verification steps and language server. Edit opens the profile in the
+        editor; saving keeps your copy in <span className="font-[family-name:var(--font-mono)] break-all text-soft select-text">{profilesDir}</span>, used instead of the
+        built-in one. See docs/profiles.md.
+      </p>
+      <div className="flex flex-col">
+        {sorted.map((profile) => (
+          <div key={profile.id} className="flex items-center gap-3 border-t border-rule py-2">
+            <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${detected.has(profile.id) ? "bg-ink" : "bg-rule-strong"}`} />
+            <span className="w-44 shrink-0 truncate text-[13px] text-ink">{profile.name}</span>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
+              {profile.custom ? "Your copy" : "Built-in"}
+              {detected.has(profile.id) ? " · in this project" : ""}
+            </span>
+            <button className="label shrink-0 !text-[10px] !text-signal hover:underline" onClick={() => void openProfile(profile.id)}>
+              Edit
+            </button>
+            {profile.custom && (
+              <button
+                className="label shrink-0 !text-[10px] hover:!text-ink"
+                title="Delete your copy and use the built-in profile again"
+                onClick={() => window.confirm(`Go back to the built-in ${profile.name} profile? Your copy is deleted.`) && void resetProfile(profile.id)}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -187,6 +236,7 @@ export function SettingsDialog() {
         </section>
 
         <ToolchainSection />
+        <ProfilesSection />
 
         <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
           <SectionLabel right={<span className={`label !text-[10px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
