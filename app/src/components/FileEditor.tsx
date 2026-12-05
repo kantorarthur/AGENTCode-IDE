@@ -4,7 +4,9 @@ import { languageForPath } from "../lib/monaco";
 import { editorTheme } from "../lib/theme";
 import { useStore, type OpenFile } from "../store";
 import { useRunStore } from "../runStore";
-import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
+import { activeEditor } from "../uiStore";
+import { colorLanguageForPath, languageColor } from "../lib/fileColors";
+import { Icon } from "./icons";
 
 const EMPTY_MAP: Record<string, string> = {};
 
@@ -16,6 +18,7 @@ export function FileEditor({ file }: { file: OpenFile }) {
   const theme = useStore((state) => state.theme);
   const profileLanguages = useStore((state) => state.detection?.monaco ?? EMPTY_MAP);
   const dirty = file.content !== file.savedContent;
+  const language = languageColor(colorLanguageForPath(file.path, languageForPath(file.path, profileLanguages)), theme);
 
   // The save shortcut must always save the file shown now, not the one open when the editor mounted.
   const pathRef = useRef(file.path);
@@ -39,8 +42,16 @@ export function FileEditor({ file }: { file: OpenFile }) {
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const [mounted, setMounted] = useState(false);
 
+  // The side rail's outline button works on the editor on screen.
+  useEffect(() => () => {
+    if (activeEditor.current === editorRef.current) {
+      activeEditor.current = null;
+    }
+  }, []);
+
   const onMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    activeEditor.current = editor;
     monacoRef.current = monaco;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void useStore.getState().saveFile(pathRef.current));
     editor.focus();
@@ -88,41 +99,38 @@ export function FileEditor({ file }: { file: OpenFile }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-6 py-4">
-        <div className="flex flex-col gap-1">
-          <SectionLabel tone={dirty ? "signal" : "ink"}>
-            <span className="normal-case">{file.path}</span>
-          </SectionLabel>
-          <span className={`label !text-[11px] ${dirty || file.readOnly ? "!text-signal" : "!text-muted"}`}>
-            {file.note ?? (dirty ? "Unsaved changes · Ctrl+S to save" : "Saved")}
-          </span>
-        </div>
-        <div className="flex-1" />
+      <div className="flex shrink-0 items-center gap-4 border-b border-rule px-[18px] py-2.5 text-[14px] whitespace-nowrap text-muted">
+        <span className="flex min-w-0 items-center gap-[7px] text-soft">
+          <Icon name="file" size={15} style={{ color: language?.color }} className={language ? "" : "text-faint"} />
+          <span className="truncate font-[family-name:var(--font-mono)] text-[13.5px]">{file.path}</span>
+        </span>
+        <span className={`truncate text-[13.5px] ${dirty || file.readOnly ? "text-signal" : "text-faint"}`}>{file.note ?? (dirty ? "Unsaved · Ctrl+S to save" : "Saved")}</span>
+        <span className="flex-1" />
         {!file.readOnly && (
           <>
-            <OutlineButton disabled={!dirty} onClick={() => void reloadFile(file.path)}>
+            <button className="ghost-button" disabled={!dirty} onClick={() => void reloadFile(file.path)}>
               Revert
-            </OutlineButton>
-            <PrimaryButton className="!h-10 min-w-48" disabled={!dirty} onClick={() => void saveFile(file.path)}>
+            </button>
+            <button className="ink-button" disabled={!dirty} onClick={() => void saveFile(file.path)}>
               Save
-            </PrimaryButton>
+            </button>
           </>
         )}
       </div>
 
       {file.conflict && (
-        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[14px] text-soft">
+        <div className="mx-[18px] mt-3 flex flex-wrap items-center gap-3 rounded-[8px] border border-signal-line px-4 py-3 text-[14px] text-soft">
           <span className="flex-1">This file changed on disk since you opened it (another editor or an accepted agent diff).</span>
-          <OutlineButton className="!h-9 !border-signal !text-signal hover:!bg-signal hover:!text-paper" onClick={() => void saveFile(file.path, true)}>
+          <button className="ghost-button !border-signal-line !text-signal" onClick={() => void saveFile(file.path, true)}>
             Overwrite
-          </OutlineButton>
-          <OutlineButton className="!h-9" onClick={() => void reloadFile(file.path)}>
+          </button>
+          <button className="ghost-button" onClick={() => void reloadFile(file.path)}>
             Load disk version
-          </OutlineButton>
+          </button>
         </div>
       )}
 
-      <div className="mx-6 mb-6 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-rule bg-raised">
+      <div className="min-h-0 flex-1 overflow-hidden pt-1">
         <Editor
           path={modelPath}
           value={file.content}

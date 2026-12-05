@@ -370,6 +370,8 @@ export const api = {
   installTool: (tool: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool }),
   runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
+  /** The project's git branch; null outside a git repository. */
+  gitBranch: (projectRoot: string) => invoke<string | null>("git_branch", { projectRoot }),
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
     invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),
   discardAgent: (projectRoot: string, tabId: string) => invoke<void>("discard_agent", { projectRoot, tabId }),

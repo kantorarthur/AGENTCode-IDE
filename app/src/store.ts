@@ -23,6 +23,7 @@ import {
 import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./lib/theme";
 import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
+import { useSpend } from "./lib/spend";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
 
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
@@ -117,6 +118,8 @@ interface Settings {
   cliPath: string;
   codexPath: string;
   theme: ThemePreference;
+  /** Build and test an agent's changes as soon as it answers. */
+  verifyOnFinish: boolean;
 }
 
 interface State {
@@ -203,6 +206,7 @@ interface State {
   signOutChatGPT: () => Promise<void>;
   setCliPath: (path: string) => void;
   setCodexPath: (path: string) => void;
+  setVerifyOnFinish: (on: boolean) => void;
   setThemePreference: (preference: ThemePreference) => void;
   setSystemTheme: (theme: Theme) => void;
   setNotice: (notice: string | null) => void;
@@ -215,9 +219,9 @@ function loadSettings(): Settings {
   try {
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
     const theme = stored.theme === "light" || stored.theme === "dark" ? stored.theme : "system";
-    return { cliPath: stored.cliPath ?? "", codexPath: stored.codexPath ?? "", theme };
+    return { cliPath: stored.cliPath ?? "", codexPath: stored.codexPath ?? "", theme, verifyOnFinish: stored.verifyOnFinish !== false };
   } catch {
-    return { cliPath: "", codexPath: "", theme: "system" };
+    return { cliPath: "", codexPath: "", theme: "system", verifyOnFinish: true };
   }
 }
 
@@ -355,6 +359,20 @@ export const useStore = create<State>((set, get) => {
 
   const knownFiles = () => get().scan?.files.map((file) => file.path) ?? [];
 
+  // Without verification on finish, the changes are still listed for review.
+  const refreshChanges = async (tabId: string) => {
+    const root = get().projectRoot;
+    if (!root) {
+      return;
+    }
+    try {
+      const changes = await api.changedFiles(root, tabId);
+      updateTab(tabId, (tab) => ({ changes, selectedFile: tab.selectedFile ?? changes[0]?.path ?? null }));
+    } catch (error) {
+      set({ alert: errorText(error) });
+    }
+  };
+
   // Agents and their chats are kept in .agentic_ide/agents.json; writes are batched.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const saveAgents = () => {
@@ -400,6 +418,9 @@ export const useStore = create<State>((set, get) => {
   };
 
   const agentReply = (tabId: string, text: string, costUsd: number | null, failed: boolean) => {
+    if (costUsd !== null) {
+      useSpend.getState().add(costUsd);
+    }
     updateTab(tabId, (tab) => ({
       messages: [...tab.messages, { role: "agent", text: text || (failed ? "The agent stopped without an answer." : "Done."), at: Date.now(), costUsd, failed }],
       costUsd: costUsd === null ? tab.costUsd : (tab.costUsd ?? 0) + costUsd,
@@ -1031,14 +1052,18 @@ export const useStore = create<State>((set, get) => {
       if (event.kind === "result") {
         const result = event.payload as RunResult;
         agentReply(event.tabId, result.text, null, !result.success);
+        const verify = result.success && get().settings.verifyOnFinish;
         updateTab(event.tabId, () => ({
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
           turns: result.turns,
           resultText: result.text,
-          status: result.success ? "verifying" : "failed",
+          status: result.success ? (verify ? "verifying" : "done") : "failed",
         }));
-        if (result.success) {
+        if (result.success && !verify) {
+          void refreshChanges(event.tabId);
+        }
+        if (verify) {
           void get().verifyTab(event.tabId);
         }
         return;
@@ -1067,14 +1092,18 @@ export const useStore = create<State>((set, get) => {
         const usage = message.usage ?? {};
         const input = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
         agentReply(event.tabId, message.result ?? "", message.total_cost_usd ?? null, Boolean(message.is_error));
+        const verify = !message.is_error && get().settings.verifyOnFinish;
         updateTab(event.tabId, () => ({
           inputTokens: input,
           outputTokens: usage.output_tokens ?? 0,
           turns: message.num_turns ?? 0,
           resultText: message.result ?? "",
-          status: message.is_error ? "failed" : "verifying",
+          status: message.is_error ? "failed" : verify ? "verifying" : "done",
         }));
-        if (!message.is_error) {
+        if (!message.is_error && !verify) {
+          void refreshChanges(event.tabId);
+        }
+        if (verify) {
           void get().verifyTab(event.tabId);
         }
         return;
@@ -1185,6 +1214,12 @@ export const useStore = create<State>((set, get) => {
       }
       applyTheme(theme);
       set({ theme });
+    },
+
+    setVerifyOnFinish: (on) => {
+      const settings = { ...get().settings, verifyOnFinish: on };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      set({ settings });
     },
 
     setCodexPath: (path) => {

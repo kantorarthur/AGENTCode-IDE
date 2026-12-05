@@ -299,6 +299,11 @@ fn profiles_directory(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
+async fn git_branch(project_root: String) -> Option<String> {
+    git::current_branch(&PathBuf::from(project_root)).await
+}
+
+#[tauri::command]
 async fn changed_files(project_root: String, tab_id: String) -> Result<Vec<git::ChangedFile>, String> {
     git::validate_tab_id(&tab_id)?;
     git::changed_files(&git::worktree_path(&PathBuf::from(project_root), &tab_id)).await
@@ -476,6 +481,7 @@ pub fn run() {
             lsp_refresh_compile_commands,
             read_external_file,
             changed_files,
+            git_branch,
             reset_agent_changes,
             agents_load,
             agents_save,

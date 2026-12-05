@@ -1,6 +1,6 @@
 // Small building blocks shared by every panel: section labels, buttons, readouts and line charts.
 
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 /** The rising red line used inside primary buttons. */
 export function Glyph({ className = "" }: { className?: string }) {
@@ -97,4 +97,99 @@ export function Sparkline({ values, width = 180, height = 44 }: { values: number
 /** Two-digit index used in front of list items: 01, 02… */
 export function indexLabel(index: number): string {
   return String(index + 1).padStart(2, "0");
+}
+
+const BADGE_COLORS = ["#ff7a6e", "#e8b65c", "#8fb3e8", "#b8a2e3", "#7fc79a", "#e3a2c4", "#7cc6c2"];
+
+/** "ORDER_BOOK" -> "OB", "implied-vol-estimator" -> "IV", "lspdemo" -> "LS". */
+export function projectInitials(name: string): string {
+  const words = name.split(/[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
+  const letters = words.length >= 2 ? `${words[0]![0]}${words[1]![0]}` : name.replace(/[^A-Za-z0-9]/g, "").slice(0, 2);
+  return (letters || "?").toUpperCase();
+}
+
+/** A project's coloured square with its initials; the colour follows from the name. */
+export function ProjectBadge({ name, size = 22 }: { name: string; size?: number }) {
+  let hash = 0;
+  for (const character of name) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="grid shrink-0 place-items-center font-[family-name:var(--font-mono)] font-bold text-[#111]"
+      style={{ width: size, height: size, borderRadius: size > 26 ? 6 : 4, fontSize: size > 26 ? 11.5 : 10.5, background: BADGE_COLORS[hash % BADGE_COLORS.length] }}
+    >
+      {projectInitials(name)}
+    </span>
+  );
+}
+
+/** A button that opens a small menu under it. The menu closes on a click outside or Escape. */
+export function Dropdown({
+  trigger,
+  children,
+  align = "left",
+  width = 300,
+}: {
+  trigger: (props: { open: boolean; toggle: () => void }) => ReactNode;
+  children: (close: () => void) => ReactNode;
+  align?: "left" | "right";
+  width?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (box.current && !box.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      {trigger({ open, toggle: () => setOpen((current) => !current) })}
+      {open && (
+        <div
+          role="menu"
+          className={`absolute top-full z-[150] mt-1.5 flex max-h-[60vh] flex-col overflow-y-auto rounded-[8px] border border-rule bg-raised py-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.22)] ${align === "right" ? "right-0" : "left-0"}`}
+          style={{ width }}
+        >
+          {children(() => setOpen(false))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MenuItem({ children, detail, onClick, disabled = false, danger = false }: { children: ReactNode; detail?: ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+  return (
+    <button
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={`mx-1.5 flex flex-col items-start gap-0.5 rounded-[5px] px-3 py-2 text-left text-[14px] transition hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${danger ? "text-signal" : "text-ink"}`}
+    >
+      <span className="flex w-full items-center gap-2.5">{children}</span>
+      {detail && <span className="w-full truncate font-[family-name:var(--font-mono)] text-[12px] text-faint">{detail}</span>}
+    </button>
+  );
+}
+
+export function MenuRule() {
+  return <div aria-hidden="true" className="my-1.5 h-px bg-rule" />;
 }

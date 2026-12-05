@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { watchSystemTheme } from "./lib/theme";
 import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api";
@@ -6,7 +6,13 @@ import { useStore } from "./store";
 import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
 import { chooseProject } from "./lib/project";
+import { defaultWidths, useUiStore } from "./uiStore";
 import { TopBar } from "./components/TopBar";
+import { LeftRail, RightRail } from "./components/Rails";
+import { StatusBar } from "./components/StatusBar";
+import { QuickOpen } from "./components/QuickOpen";
+import { AgentDialog } from "./components/AgentDialog";
+import { SkillDialog } from "./components/SkillDialog";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { RunPanel } from "./components/RunPanel";
@@ -35,27 +41,13 @@ export function App() {
   return <AppShell />;
 }
 
-const LAYOUT_KEY = "agentic-ide.layout";
-const EXPLORER_WIDTH = 264;
-const RUN_PANEL_WIDTH = 384;
-
-function loadLayout(): { explorer: number; runPanel: number } {
-  try {
-    const stored = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") as { explorer?: number; runPanel?: number };
-    return { explorer: stored.explorer ?? EXPLORER_WIDTH, runPanel: stored.runPanel ?? RUN_PANEL_WIDTH };
-  } catch {
-    return { explorer: EXPLORER_WIDTH, runPanel: RUN_PANEL_WIDTH };
-  }
-}
-
 function AppShell() {
-  const [layout, setLayout] = useState(loadLayout);
-  const resize = (change: Partial<typeof layout>) =>
-    setLayout((current) => {
-      const next = { ...current, ...change };
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
-      return next;
-    });
+  const layout = useUiStore((state) => state.layout);
+  const setLayout = useUiStore((state) => state.setLayout);
+  const deployOpen = useUiStore((state) => state.deployOpen);
+  const setDeployOpen = useUiStore((state) => state.setDeployOpen);
+  const newSkillOpen = useUiStore((state) => state.newSkillOpen);
+  const setNewSkillOpen = useUiStore((state) => state.setNewSkillOpen);
   const notice = useStore((state) => state.notice);
   const setNotice = useStore((state) => state.setNotice);
 
@@ -70,11 +62,25 @@ function AppShell() {
         listen<Record<string, unknown>>(name, (event) => useRunStore.getState().handleEvent(name, event.payload)),
       ),
     ];
-    // F5 runs, Ctrl+Shift+B builds, Shift+F5 stops: the usual IDE keys.
+    // Notices and errors stay listed under the bell after they leave the screen.
+    const stopLogging = useStore.subscribe((state, previous) => {
+      if (state.notice && state.notice !== previous.notice) {
+        useUiStore.getState().logNotice({ text: state.notice, kind: "notice", at: Date.now() });
+      }
+      if (state.alert && state.alert !== previous.alert) {
+        useUiStore.getState().logNotice({ text: state.alert, kind: "error", at: Date.now() });
+      }
+    });
+    // F5 runs, Ctrl+Shift+B builds, Shift+F5 stops, Ctrl+P goes to a file: the usual IDE keys.
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         void chooseProject();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "p" && useStore.getState().projectRoot) {
+        event.preventDefault();
+        useUiStore.getState().setQuickOpen(true);
         return;
       }
       if (!useStore.getState().projectRoot) {
@@ -104,22 +110,38 @@ function AppShell() {
       }
       window.removeEventListener("keydown", onKeyDown);
       stopWatchingTheme();
+      stopLogging();
     };
   }, []);
 
   return (
     <div className="flex h-full flex-col">
       <TopBar />
-      {/* The same layout with or without a project; without one the editor area is the start page. */}
+      {/* Rails on both edges, and between them three floating panels: project, editor and chat, agents. */}
       <div className="flex min-h-0 flex-1">
-        <Explorer width={layout.explorer} />
-        <Splitter label="Resize the explorer" side="left" value={layout.explorer} onChange={(explorer) => resize({ explorer })} minimum={180} maximum={560} defaultValue={EXPLORER_WIDTH} />
+        <LeftRail />
+        {layout.projectOpen && (
+          <>
+            <div className="ml-1.5 flex min-h-0">
+              <Explorer width={layout.projectPanel} />
+            </div>
+            <PaneSplitter label="Resize the project panel" side="left" value={layout.projectPanel} onChange={(projectPanel) => setLayout({ projectPanel })} minimum={260} maximum={640} defaultValue={defaultWidths().projectPanel} />
+          </>
+        )}
+        {!layout.projectOpen && <div className="w-1.5 shrink-0" />}
         <AgentWorkspace />
-        <Splitter label="Resize the run panel" side="right" value={layout.runPanel} onChange={(runPanel) => resize({ runPanel })} minimum={340} maximum={640} defaultValue={RUN_PANEL_WIDTH} />
-        <RunPanel width={layout.runPanel} />
+        {layout.agentsOpen && (
+          <>
+            <PaneSplitter label="Resize the agents panel" side="right" value={layout.agentsPanel} onChange={(agentsPanel) => setLayout({ agentsPanel })} minimum={320} maximum={700} defaultValue={defaultWidths().agentsPanel} />
+            <RunPanel width={layout.agentsPanel} />
+          </>
+        )}
+        <div className="w-1.5 shrink-0" />
+        <RightRail />
       </div>
+      <StatusBar />
       {notice && (
-        <div role="status" className="panel fixed bottom-5 left-1/2 z-[100] flex max-w-xl -translate-x-1/2 items-start gap-3 !bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.18)]">
+        <div role="status" className="fixed right-[60px] bottom-11 z-[100] flex max-w-md items-start gap-3 rounded-[8px] border border-rule bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
           <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-signal-line" />
           <span className="flex-1 text-[14px] leading-relaxed text-soft">{notice}</span>
           <button className="text-muted hover:text-ink" onClick={() => setNotice(null)} aria-label="Dismiss">
@@ -130,7 +152,19 @@ function AppShell() {
         </div>
       )}
       <SettingsDialog />
+      <QuickOpen />
+      {deployOpen && <AgentDialog onClose={() => setDeployOpen(false)} />}
+      {newSkillOpen && <SkillDialog onClose={() => setNewSkillOpen(false)} />}
       <Alert />
+    </div>
+  );
+}
+
+/** The 6 px gap between two panels; dragging it resizes the panel on its side. */
+function PaneSplitter(props: Parameters<typeof Splitter>[0]) {
+  return (
+    <div className="flex w-1.5 shrink-0 justify-center">
+      <Splitter {...props} quiet />
     </div>
   );
 }

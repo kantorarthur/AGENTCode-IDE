@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 /** macOS keeps its own title bar (traffic lights); Windows and Linux draw these instead. */
 export const ownTitleBar = typeof navigator !== "undefined" && !/Mac/i.test(navigator.platform || navigator.userAgent);
 
-const button = "flex h-full w-[46px] items-center justify-center text-soft transition-colors hover:bg-ink/10 hover:text-ink";
+const button = "flex h-full w-[46px] items-center justify-center text-muted transition-colors hover:bg-ink/10 hover:text-ink";
 
 /** Minimize, maximize / restore and close, drawn like the system's, in the app's colours. */
 export function WindowControls() {
@@ -27,7 +27,7 @@ export function WindowControls() {
   }
   const appWindow = getCurrentWindow();
   return (
-    <div className="absolute top-0 right-0 z-10 flex h-8" role="group" aria-label="Window">
+    <div className="absolute top-0 right-0 z-10 flex h-[46px]" role="group" aria-label="Window">
       <button aria-label="Minimize" title="Minimize" className={button} onClick={() => void appWindow.minimize()}>
         <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
           <path d="M0 5h10" stroke="currentColor" strokeWidth="1" />

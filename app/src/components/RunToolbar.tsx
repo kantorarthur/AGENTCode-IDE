@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useStore } from "../store";
 import { useRunStore } from "../runStore";
+import { Icon } from "./icons";
 
-/** What to run, and the Build, Run and Stop buttons. Sits at the right end of the tab strip. */
+/** What to run, and the Build, Run, Stop and output-panel buttons, in the title bar. */
 export function RunToolbar() {
   const detection = useStore((state) => state.detection);
   const activeFilePath = useStore((state) => state.activeFilePath);
@@ -26,60 +27,42 @@ export function RunToolbar() {
   const active = activeOption();
 
   return (
-    <div className="ml-auto flex shrink-0 items-center gap-2 px-4 py-2">
-      <select
-        aria-label="What to run"
-        value={active?.key ?? ""}
-        onChange={(event) => choose(event.target.value)}
-        disabled={all.length === 0}
-        className="h-9 max-w-64 rounded-[3px] border border-rule bg-raised px-2 text-[13.5px] text-ink outline-none focus:border-ink disabled:opacity-50"
-      >
-        {all.length === 0 && <option value="">Nothing to run</option>}
-        {all.map((option) => (
-          <option key={option.key} value={option.key}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-      <button
-        title="Build (Ctrl+Shift+B)"
-        disabled={running || !active}
-        onClick={() => void start(true)}
-        className="h-9 rounded-[3px] border border-ink px-3 text-[13px] font-medium text-ink transition hover:bg-ink hover:text-paper disabled:border-rule disabled:text-faint disabled:hover:bg-transparent"
-      >
-        Build
-      </button>
-      {running ? (
-        <button title="Stop (Shift+F5)" onClick={() => void stop()} className="flex h-9 items-center gap-2 rounded-[3px] bg-signal px-3 text-[13px] font-medium text-paper hover:opacity-90">
-          <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
-            <rect width="10" height="10" fill="currentColor" />
-          </svg>
-          Stop
-        </button>
-      ) : (
-        <button
-          title="Build and run (F5)"
-          disabled={!active}
-          onClick={() => void start(false)}
-          className="flex h-9 items-center gap-2 rounded-[3px] bg-ink px-3 text-[13px] font-medium text-paper hover:bg-soft disabled:bg-rule disabled:text-faint"
+    <div className="flex shrink-0 items-center gap-1.5">
+      <label className="relative flex h-8 items-center rounded-[6px] text-ink transition hover:bg-raised" title="What Build and Run use">
+        <Icon name="filter" size={16} className="pointer-events-none absolute left-2.5 text-soft" />
+        <select
+          aria-label="What to run"
+          value={active?.key ?? ""}
+          onChange={(event) => choose(event.target.value)}
+          disabled={all.length === 0}
+          className="h-8 max-w-44 cursor-pointer min-[1500px]:max-w-60 appearance-none truncate bg-transparent pr-7 pl-[34px] text-[14.5px] text-ink outline-none disabled:cursor-default disabled:text-faint"
         >
-          <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
-            <path d="M1 0.5l8 4.5-8 4.5z" fill="currentColor" />
-          </svg>
-          Run
-        </button>
-      )}
+          {all.length === 0 && <option value="">Nothing to run</option>}
+          {all.map((option) => (
+            <option key={option.key} value={option.key}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <Icon name="caret" size={11} className="pointer-events-none absolute right-2.5 text-faint" strokeWidth={2} />
+      </label>
+      <button aria-label="Build" title="Build (Ctrl+Shift+B)" disabled={running || !active} onClick={() => void start(true)} className="icon-button">
+        <Icon name="hammer" />
+      </button>
+      <button aria-label="Run" title="Build and run (F5)" disabled={running || !active} onClick={() => void start(false)} className="icon-button !text-ok">
+        <Icon name="play" />
+      </button>
+      <button aria-label="Stop" title="Stop (Shift+F5)" disabled={!running} onClick={() => void stop()} className={`icon-button ${running ? "!text-signal" : ""}`}>
+        <Icon name={running ? "stopFilled" : "stop"} />
+      </button>
       <button
         aria-label={outputOpen ? "Hide the output panel" : "Show the output panel"}
         aria-pressed={outputOpen}
         title="Output panel"
         onClick={() => setOutputOpen(!outputOpen)}
-        className={`flex h-9 w-9 items-center justify-center rounded-[3px] border transition ${outputOpen ? "border-ink text-ink" : "border-rule text-muted hover:border-ink hover:text-ink"}`}
+        className="icon-button"
       >
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-          <rect x="3" y="4" width="18" height="16" rx="1.5" />
-          <path d="M3 14h18" />
-        </svg>
+        <Icon name="panelBottom" />
       </button>
     </div>
   );

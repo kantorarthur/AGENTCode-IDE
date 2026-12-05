@@ -10,10 +10,12 @@ interface SplitterProps {
   side: "left" | "right" | "bottom";
   defaultValue: number;
   label: string;
+  /** No line of its own: it sits in the gap between two panels. */
+  quiet?: boolean;
 }
 
 /** A border that resizes the panel next to it. Double-click restores the default size. */
-export function Splitter({ value, onChange, minimum, maximum, side, defaultValue, label }: SplitterProps) {
+export function Splitter({ value, onChange, minimum, maximum, side, defaultValue, label, quiet = false }: SplitterProps) {
   const start = useRef<{ position: number; size: number } | null>(null);
   const horizontal = side === "bottom";
   const clamp = (width: number) => Math.min(maximum, Math.max(minimum, Math.round(width)));
@@ -28,7 +30,7 @@ export function Splitter({ value, onChange, minimum, maximum, side, defaultValue
       aria-valuemax={maximum}
       tabIndex={0}
       title="Drag to resize · double-click to reset"
-      className={`group relative z-10 shrink-0 bg-rule outline-none ${horizontal ? "h-px cursor-row-resize" : "w-px cursor-col-resize"}`}
+      className={`group relative z-10 shrink-0 outline-none ${quiet ? "bg-transparent" : "bg-rule"} ${horizontal ? "h-px cursor-row-resize" : "w-px cursor-col-resize"}`}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId);
         start.current = { position: horizontal ? event.clientY : event.clientX, size: value };

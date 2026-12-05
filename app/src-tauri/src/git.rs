@@ -54,6 +54,21 @@ pub async fn ensure_data_directory(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The branch the project is on, for the title bar. A detached HEAD gives its short hash; a folder
+/// that is not a git repository (or a missing git) gives None.
+pub async fn current_branch(root: &Path) -> Option<String> {
+    let output = run("git", &["rev-parse", "--abbrev-ref", "HEAD"], root).await.ok()?;
+    if !output.success {
+        return None;
+    }
+    let branch = output.stdout.trim();
+    if branch != "HEAD" {
+        return (!branch.is_empty()).then(|| branch.to_string());
+    }
+    let hash = run("git", &["rev-parse", "--short", "HEAD"], root).await.ok()?;
+    hash.success.then(|| hash.stdout.trim().to_string()).filter(|text| !text.is_empty())
+}
+
 pub async fn create_worktree(root: &Path, tab_id: &str) -> Result<PathBuf, String> {
     validate_tab_id(tab_id)?;
     ensure_data_directory(root).await?;
@@ -257,6 +272,19 @@ mod tests {
             run_checked("git", &args, &root).await.unwrap();
         }
         root
+    }
+
+    #[tokio::test]
+    async fn current_branch_is_read_and_absent_outside_git() {
+        let root = temporary_repository("branch").await;
+        run_checked("git", &["checkout", "-q", "-b", "feature/stats"], &root).await.unwrap();
+        assert_eq!(current_branch(&root).await.as_deref(), Some("feature/stats"));
+
+        let outside = std::env::temp_dir().join(format!("agentic_ide_not_git_{}", std::process::id()));
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        assert_eq!(current_branch(&outside).await, None);
+        let _ = tokio::fs::remove_dir_all(&outside).await;
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
     #[tokio::test]

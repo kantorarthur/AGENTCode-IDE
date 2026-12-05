@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLspStore, type ServerView } from "../lib/lsp";
 import type { LspMissing } from "../lib/api";
 
-const chip = "flex h-9 items-center gap-2 rounded-[3px] border px-3 text-[13px]";
+const chip = "flex h-7 items-center gap-[7px] rounded-[6px] border px-2.5 text-[13.5px]";
 
 function ServerChip({ server }: { server: ServerView }) {
   const restart = useLspStore((state) => state.restart);
@@ -18,9 +18,9 @@ function ServerChip({ server }: { server: ServerView }) {
     .join("\n");
   return (
     <span className={`${chip} ${crashed ? "border-signal text-signal" : "border-rule text-soft"}`} title={title}>
-      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${crashed ? "bg-signal" : busy ? "animate-pulse bg-muted" : "bg-added"}`} />
-      <span className="font-medium text-ink">{server.name.replace(/-langserver$/, "")}</span>
-      <span className={crashed ? "" : "text-muted"}>{text}</span>
+      <span aria-hidden="true" className={`h-[7px] w-[7px] rounded-full ${crashed ? "bg-signal" : busy ? "animate-pulse bg-muted" : "bg-ok"}`} />
+      <span className="text-soft">{server.name.replace(/-langserver$/, "")}</span>
+      <span className={crashed ? "" : "text-faint"}>{text}</span>
       {crashed && (
         <button onClick={() => void restart(server.server)} className="ml-1 font-medium text-ink underline decoration-rule-strong underline-offset-2 hover:text-signal">
           Restart
@@ -80,7 +80,7 @@ export function LanguageServers() {
     return null;
   }
   return (
-    <div className="flex flex-wrap items-center gap-2" aria-label="Language servers">
+    <div className="flex items-center gap-2" aria-label="Language servers">
       {running.map((server) => (
         <ServerChip key={server.server} server={server} />
       ))}
