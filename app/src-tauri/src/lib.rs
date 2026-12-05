@@ -1,5 +1,6 @@
 mod agents;
 mod anthropic;
+mod backlog;
 mod chatgpt;
 mod compile_db;
 mod codex_agent;
@@ -505,6 +506,39 @@ async fn review_note(project_root: String, tab_id: String, note: u32, status: St
     review::update_note(&PathBuf::from(project_root), &tab_id, note, &status, answer).await
 }
 
+/// Whether the project's Backlog.md tasks can be shown: the command, the folder, the statuses.
+#[tauri::command]
+async fn backlog_status(project_root: String) -> backlog::Status {
+    backlog::status(&PathBuf::from(project_root)).await
+}
+
+/// Sets Backlog.md up in the project (its backlog/ folder).
+#[tauri::command]
+async fn backlog_init(project_root: String, name: String) -> Result<(), String> {
+    backlog::init(&PathBuf::from(project_root), &name).await
+}
+
+#[tauri::command]
+async fn backlog_tasks(project_root: String) -> Result<Value, String> {
+    backlog::tasks(&PathBuf::from(project_root)).await
+}
+
+#[tauri::command]
+async fn backlog_task(project_root: String, id: String) -> Result<Value, String> {
+    backlog::task(&PathBuf::from(project_root), &id).await
+}
+
+#[tauri::command]
+async fn backlog_create(project_root: String, title: String, description: String, criteria: Vec<String>, priority: Option<String>) -> Result<String, String> {
+    backlog::create(&PathBuf::from(project_root), &title, &description, &criteria, priority.as_deref()).await
+}
+
+/// Moves a task to a status, with who it is given to, notes, or its final summary.
+#[tauri::command]
+async fn backlog_update(project_root: String, id: String, status: String, assignee: Option<String>, notes: Option<String>, summary: Option<String>) -> Result<(), String> {
+    backlog::update(&PathBuf::from(project_root), &id, &status, assignee.as_deref(), notes.as_deref(), summary.as_deref()).await
+}
+
 /// The pull requests merged or sent to GitHub, newest first.
 #[tauri::command]
 fn pull_history(project_root: String) -> Vec<pulls::Record> {
@@ -700,6 +734,12 @@ pub fn run() {
             pull_history,
             open_github_page,
             review_start,
+            backlog_status,
+            backlog_init,
+            backlog_tasks,
+            backlog_task,
+            backlog_create,
+            backlog_update,
             review_stop,
             reviews_load,
             review_note,

@@ -335,6 +335,30 @@ export interface ReviewRequest {
   codexPath: string | null;
 }
 
+/** Whether the project's Backlog.md tasks can be shown (see backlog.rs). */
+export interface BacklogStatus {
+  installed: boolean;
+  initialized: boolean;
+  /** First to last, e.g. "To Do", "In Progress", "Done". */
+  statuses: string[];
+}
+
+/** A task as Backlog.md lists it (`backlog task list --json`, schema 1); the view adds the rest. */
+export interface BacklogTask {
+  id: string;
+  title: string;
+  status: string;
+  priority: string | null;
+  assignees: string[];
+  labels: string[];
+  acceptanceCriteriaCount: number;
+  acceptanceCriteriaCompleted: number;
+  ordinal: number | null;
+  createdAt: string | null;
+  description?: string;
+  acceptanceCriteria?: { index: number; text: string; checked: boolean }[];
+}
+
 /** What merging an agent's pull request would do (see pulls.rs). */
 export interface PullPlan {
   /** The branch the project is on; null when HEAD is detached. */
@@ -534,6 +558,14 @@ export const api = {
   pullGithub: (projectRoot: string, tabId: string, agent: string, title: string, body: string) => invoke<PullRecord>("pull_github", { projectRoot, tabId, agent, title, body }),
   pullHistory: (projectRoot: string) => invoke<PullRecord[]>("pull_history", { projectRoot }),
   openGithubPage: (url: string) => invoke<void>("open_github_page", { url }),
+  backlogStatus: (projectRoot: string) => invoke<BacklogStatus>("backlog_status", { projectRoot }),
+  backlogInit: (projectRoot: string, name: string) => invoke<void>("backlog_init", { projectRoot, name }),
+  backlogTasks: (projectRoot: string) => invoke<BacklogTask[]>("backlog_tasks", { projectRoot }),
+  backlogTask: (projectRoot: string, id: string) => invoke<BacklogTask>("backlog_task", { projectRoot, id }),
+  /** Returns the new task's id. */
+  backlogCreate: (projectRoot: string, title: string, description: string, criteria: string[], priority: string | null) => invoke<string>("backlog_create", { projectRoot, title, description, criteria, priority }),
+  backlogUpdate: (projectRoot: string, id: string, status: string, change: { assignee?: string; notes?: string; summary?: string } = {}) =>
+    invoke<void>("backlog_update", { projectRoot, id, status, assignee: change.assignee ?? null, notes: change.notes ?? null, summary: change.summary ?? null }),
   reviewStart: (request: ReviewRequest) => invoke<void>("review_start", { request }),
   reviewStop: (tabId: string) => invoke<boolean>("review_stop", { tabId }),
   reviewsLoad: (projectRoot: string) => invoke<{ reviews: Review[]; running: string[] }>("reviews_load", { projectRoot }),

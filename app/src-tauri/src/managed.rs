@@ -44,6 +44,9 @@ enum Source {
     Go { module: &'static str, command: &'static str },
     /// Eclipse's jdtls snapshot.
     Eclipse,
+    /// A program published on npm as one package per platform (`<package>-windows-x64`...), the
+    /// way Bun-built tools ship: the platform's package holds the program, no Node needed.
+    Npm { package: &'static str },
 }
 
 /// A language server Agentic IDE can install, at the version tested with this release.
@@ -99,6 +102,22 @@ const TOOLS: &[ManagedTool] = &[
     },
     ManagedTool { name: "dlv", version: "1.27.2", source: Source::Go { module: "github.com/go-delve/delve", command: "github.com/go-delve/delve/cmd/dlv" }, size: "", pinned: &[] },
     ManagedTool { name: JDTLS, version: "latest", source: Source::Eclipse, size: "about 50 MB", pinned: &[] },
+    // Backlog.md's command, for Tasks and pull requests. Pinned: npm's sha512 integrity of each
+    // platform's package.
+    ManagedTool {
+        name: "backlog",
+        version: "1.57.4",
+        source: Source::Npm { package: "backlog.md" },
+        size: "about 120 MB",
+        pinned: &[
+            ("windows-x64", "sha512-t8g/hmweO92R2dZvtjxqsTSExkoFMQ8+Rbffnb6GBI7fWUZ5NO8HofMmKUCWQtiDVhuUtyyBRhAVs7A2VqUppQ=="),
+            ("windows-arm64", "sha512-txS56lZ9aRRLBVcCiIT4nm/QdFiGNjSZAM8cAyGNzHQrcBIRkMGJkKDhlW1ETLN2Nnosv+UZzWHO+oQEgVn55A=="),
+            ("darwin-x64", "sha512-/YeaB1WzsZYVJw/2FYvGtxkRf0bG16RSoNCO784Qv/cnp4DWssDuQYjey0HSPvrEsWcocQwDHrWg9P6JzXlYlg=="),
+            ("darwin-arm64", "sha512-roYON7NIWMLnVzxIMG8O7A9E5nx9Sk7VINQ2fdlNsOoYW2I9ykQfwvptWwSa7z5Q6odLSPZT77VXNRJkeq2gfg=="),
+            ("linux-x64", "sha512-HngZXajSA83Fmzg32J+U18t1h/xcCkWur2x5g3HPlOHFATveXJFbpP2vXiP8lYvV/MGrfkzpxuI9+phFlhRTkg=="),
+            ("linux-arm64", "sha512-nO865UkuU/pDlKA+e0Jj4dEnKps8zOHaZCS1sJe6YyTx41a0jSxU+URqiKSveDFLqgqFeTIDSCNBlTDWjVDgaw=="),
+        ],
+    },
 ];
 
 pub fn tool(name: &str) -> Option<&'static ManagedTool> {
@@ -109,6 +128,7 @@ pub fn tool(name: &str) -> Option<&'static ManagedTool> {
 pub fn can_install(name: &str) -> bool {
     match tool(name).map(|tool| tool.source) {
         Some(Source::GitHub { .. }) => github_asset(name, "0").is_some(),
+        Some(Source::Npm { .. }) => npm_platform().is_some(),
         Some(_) => true,
         None => false,
     }
@@ -125,6 +145,7 @@ pub fn install_hint(name: &str) -> Option<String> {
         ),
         Source::Go { .. } => format!("Install builds {name} v{} with your Go. It needs Go: winget install --id GoLang.Go -e", tool.version),
         Source::Eclipse => format!("Install downloads it for Agentic IDE ({}). It runs on {JAVA_HINT}", tool.size),
+        Source::Npm { package } => format!("Install downloads {package} {} for Agentic IDE ({})", tool.version, tool.size),
     })
 }
 
@@ -259,6 +280,7 @@ pub struct Endpoints {
     pypi: String,
     go_proxy: String,
     eclipse: String,
+    npm: String,
     /// Programs used to install; found on PATH when None.
     python: Option<PathBuf>,
     go: Option<PathBuf>,
@@ -272,6 +294,7 @@ impl Default for Endpoints {
             pypi: "https://pypi.org".to_string(),
             go_proxy: "https://proxy.golang.org".to_string(),
             eclipse: JDTLS_URL.to_string(),
+            npm: "https://registry.npmjs.org".to_string(),
             python: None,
             go: None,
         }
@@ -357,6 +380,7 @@ async fn install_with(tools: &Path, endpoints: &Endpoints, name: &str, version: 
         }
         Source::Go { command, .. } => install_go(tools, endpoints, spec, command, version, &events).await,
         Source::Eclipse => install_jdtls(&endpoints.eclipse, tools, &events).await,
+        Source::Npm { package } => install_npm(tools, endpoints, spec, package, version, &events).await,
     };
     match &result {
         Ok(()) => {
@@ -667,6 +691,7 @@ async fn latest_version(endpoints: &Endpoints, spec: &ManagedTool) -> Result<Opt
         Source::Go { module, .. } => get_json(&format!("{}/{module}/@latest", endpoints.go_proxy)).await?["Version"].as_str().map(|version| version.trim_start_matches('v').to_string()),
         // Snapshots have no version to compare.
         Source::Eclipse => None,
+        Source::Npm { package } => get_json(&format!("{}/{package}/latest", endpoints.npm)).await?["version"].as_str().map(str::to_string),
     })
 }
 
@@ -901,6 +926,79 @@ async fn extract(archive: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// npm's name for this computer's platform package: "windows-x64", "darwin-arm64"...
+fn npm_platform() -> Option<&'static str> {
+    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("macos", "x86_64") => "darwin-x64",
+        ("macos", "aarch64") => "darwin-arm64",
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        _ => return None,
+    })
+}
+
+/// npm's integrity string ("sha512-<base64>") of a file.
+fn npm_integrity(file: &Path) -> Result<String, String> {
+    use base64::Engine;
+    use sha2::Sha512;
+    use std::io::Read;
+    let mut input = std::fs::File::open(file).map_err(|error| error.to_string())?;
+    let mut hasher = Sha512::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = input.read(&mut buffer).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode(hasher.finalize())))
+}
+
+/// Downloads this platform's package of `package`, checks npm's integrity, and keeps its program.
+async fn install_npm(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, package: &str, version: &str, events: &Arc<dyn LspEvents>) -> Result<(), String> {
+    let name = spec.name;
+    let platform = npm_platform().ok_or_else(|| format!("{name} has no build for this computer"))?;
+    let platform_package = format!("{package}-{platform}");
+    let pinned = (version == spec.version).then(|| spec.pinned.iter().find(|(entry, _)| *entry == platform).map(|(_, integrity)| integrity.to_string())).flatten();
+    let expected = match pinned {
+        Some(integrity) => integrity,
+        None => get_json(&format!("{}/{platform_package}/{version}", endpoints.npm)).await?["dist"]["integrity"]
+            .as_str()
+            .filter(|integrity| integrity.starts_with("sha512-"))
+            .map(str::to_string)
+            .ok_or_else(|| format!("npm publishes no sha512 for {platform_package} {version}, so it cannot be checked"))?,
+    };
+    let folder_name = format!("{version}-{}", stamp());
+    let folder = tools.join(name).join(&folder_name);
+    let archive = tools.join(name).join(format!("{folder_name}.download.tgz"));
+    let result = async {
+        emit_progress(events, name, "downloading", Some(0), "");
+        let url = format!("{}/{platform_package}/-/{platform_package}-{version}.tgz", endpoints.npm);
+        download(&url, &archive, events, name).await?;
+        let archive_path = archive.clone();
+        let actual = tokio::task::spawn_blocking(move || npm_integrity(&archive_path)).await.map_err(|error| error.to_string())??;
+        if actual != expected {
+            return Err(format!("The download of {name} does not match npm's integrity hash, so it was not installed"));
+        }
+        emit_progress(events, name, "unpacking", None, "");
+        extract(&archive, &folder).await?;
+        let binary = format!("package/{}", executable(name));
+        if !folder.join(&binary).is_file() {
+            return Err(format!("The download does not contain {binary}"));
+        }
+        commit(tools, name, &Record { version: version.to_string(), folder: folder_name.clone(), binary })
+    }
+    .await;
+    let _ = std::fs::remove_file(&archive);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    result
+}
+
 /// jdtls keeps its own folder, tools/jdtls: download, unpack beside it, then swap it in.
 async fn install_jdtls(url: &str, tools: &Path, events: &Arc<dyn LspEvents>) -> Result<(), String> {
     let tool = JDTLS;
@@ -988,6 +1086,7 @@ mod tests {
             pypi: format!("{base}/pypi-index"),
             go_proxy: format!("{base}/goproxy"),
             eclipse: format!("{base}/jdtls.tar.gz"),
+            npm: format!("{base}/npm"),
             python: None,
             go: None,
         }
@@ -1201,6 +1300,42 @@ mod tests {
         assert_eq!(launch_command(&["clangd".to_string()]).unwrap(), None);
     }
 
+    /// Backlog.md's platform package from a fake npm: a wrong integrity is refused.
+    #[tokio::test]
+    async fn npm_platform_packages_are_checked_and_unpacked() {
+        let Some(platform) = npm_platform() else { return };
+        let base = scratch("npm");
+        let package = base.join("source/package");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join(executable("backlog")), b"#!/bin/sh\necho 9.9.9\n").unwrap();
+        let tarball = base.join("backlog.tgz");
+        let status = std::process::Command::new(tar_program()).arg("-czf").arg(&tarball).arg("-C").arg(base.join("source")).arg("package").status().unwrap();
+        assert!(status.success());
+        let bytes = std::fs::read(&tarball).unwrap();
+        let integrity = npm_integrity(&tarball).unwrap();
+        let name = format!("backlog.md-{platform}");
+        let metadata = serde_json::to_vec(&json!({ "dist": { "integrity": integrity } })).unwrap();
+        let wrong = serde_json::to_vec(&json!({ "dist": { "integrity": "sha512-AAAA" } })).unwrap();
+        let server = serve(vec![
+            (format!("/npm/{name}/9.9.9"), 200, metadata, None),
+            (format!("/npm/{name}/-/{name}-9.9.9.tgz"), 200, bytes.clone(), None),
+            (format!("/npm/{name}/9.9.8"), 200, wrong, None),
+            (format!("/npm/{name}/-/{name}-9.9.8.tgz"), 200, bytes, None),
+        ])
+        .await;
+        let tools = base.join("tools");
+        let recorder = Arc::new(Recorder::default());
+        let error = install_with(&tools, &endpoints(&server), "backlog", Some("9.9.8"), recorder.clone()).await.unwrap_err();
+        assert!(error.contains("integrity"), "{error}");
+        assert!(installed_in(&tools, "backlog").is_none());
+        install_with(&tools, &endpoints(&server), "backlog", Some("9.9.9"), recorder.clone()).await.unwrap();
+        let installed = installed_in(&tools, "backlog").unwrap();
+        assert_eq!(installed.version, "9.9.9");
+        assert!(installed.binary.ends_with(format!("package/{}", executable("backlog"))));
+        assert!(installed.binary.is_file());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     /// A local web server serves a fake jdtls archive: download, progress, unpack and swap in.
     #[tokio::test]
     async fn downloads_unpacks_and_swaps_in_jdtls() {
@@ -1235,4 +1370,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 }
+
 

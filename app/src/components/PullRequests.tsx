@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, errorText, type PullPlan, type PullRecord, type Review, type ReviewNote } from "../lib/api";
+import { api, errorText, type BacklogTask, type PullPlan, type PullRecord, type Review, type ReviewNote } from "../lib/api";
+import { openTasks, useTaskStore, type Assignee } from "../lib/tasks";
 import { allModels, useStore, type AgentTab } from "../store";
 import { reviewStage, taskOf, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
 import { formatUsd } from "../lib/models";
@@ -18,7 +19,9 @@ const BUSY = new Set(["starting", "running", "verifying"]);
 
 /** The pull request's title: the first line of what the agent was asked. */
 export function pullTitle(tab: AgentTab): string {
-  const line = taskOf(tab).split("\n").find((part) => part.trim())?.trim() ?? "";
+  const first = taskOf(tab).split("\n").find((part) => part.trim())?.trim() ?? "";
+  // A Backlog.md task given to the agent: its title (the id is on the card).
+  const line = first.replace(/^Task \S+ from the project's backlog: /, "");
   if (!line) {
     return `Changes by ${tab.name}`;
   }
@@ -78,7 +81,7 @@ function Checks({ tab }: { tab: AgentTab }) {
   return <span className="truncate text-[13px] text-ok">✓ {names.length > 0 ? names.join(", ") : "checked"}</span>;
 }
 
-function Column({ title, count, children, hint }: { title: string; count: number; children: ReactNode; hint?: string }) {
+function Column({ title, count, children, hint, action }: { title: string; count: number; children: ReactNode; hint?: string; action?: ReactNode }) {
   return (
     <section aria-label={title} className="flex min-h-0 min-w-0 flex-col rounded-[9px] border border-rule bg-paper">
       <h2 className="flex shrink-0 items-center gap-2 border-b border-rule px-3.5 py-2.5 text-[14px] font-semibold">
@@ -86,10 +89,19 @@ function Column({ title, count, children, hint }: { title: string; count: number
         <span className="font-[family-name:var(--font-mono)] text-[12px] font-normal text-faint">{count}</span>
         <span className="flex-1" />
         {hint && <span className="text-[12px] font-normal text-faint">{hint}</span>}
+        {action}
       </h2>
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">{children}</div>
     </section>
   );
+}
+
+/** The Backlog.md task an agent was given, on its cards. */
+function TaskChip({ tab }: { tab: AgentTab }) {
+  if (!tab.taskId) {
+    return null;
+  }
+  return <span className="self-start rounded-[3px] border border-rule px-1.5 font-[family-name:var(--font-mono)] text-[11px] text-muted">{tab.taskId}</span>;
 }
 
 function AgentName({ tab }: { tab: AgentTab }) {
@@ -108,6 +120,7 @@ function WorkingCard({ tab }: { tab: AgentTab }) {
   const diffs = useDiffs(tab);
   return (
     <article aria-label={pullTitle(tab)} className="flex flex-col gap-1.5 rounded-[7px] border border-rule bg-raised px-3.5 py-3">
+      <TaskChip tab={tab} />
       <span className="text-[14.5px] leading-snug font-semibold">{pullTitle(tab)}</span>
       <AgentName tab={tab} />
       <span className="truncate text-[12.5px] text-muted">{tab.status === "verifying" ? "Building and testing…" : (tab.activity.at(-1) ?? "Starting…")}</span>
@@ -136,6 +149,7 @@ function PullCard({ tab }: { tab: AgentTab }) {
       onClick={() => setPulls({ pull: tab.id })}
       className={`flex flex-col gap-1.5 rounded-[7px] border px-3.5 py-3 text-left transition-colors hover:border-rule-strong hover:bg-sunk ${tone}`}
     >
+      <TaskChip tab={tab} />
       <span className="text-[14.5px] leading-snug font-semibold">{pullTitle(tab)}</span>
       <AgentName tab={tab} />
       <span className="flex min-w-0 items-center gap-2">
@@ -221,6 +235,181 @@ function MergedCard({ record }: { record: PullRecord }) {
   );
 }
 
+/** Who should do a task: an idle agent of the project, or a new agent with a chosen model. */
+function GiveToAgent({ task }: { task: BacklogTask }) {
+  const tabs = useStore((state) => state.tabs);
+  const chatgptModels = useStore((state) => state.chatgptModels);
+  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const give = useTaskStore((state) => state.give);
+  const idle = tabs.filter((tab) => !BUSY.has(tab.status) && !tab.taskId);
+  const pick = (to: Assignee, close: () => void) => {
+    close();
+    void give(task.id, to);
+  };
+  return (
+    <Dropdown
+      width={320}
+      trigger={({ open, toggle }) => (
+        <button className={`ghost-button ${open ? "!border-ink !text-ink" : ""}`} onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+          Give to agent ▾
+        </button>
+      )}
+    >
+      {(close) => (
+        <>
+          {idle.length > 0 && <p className="label px-4 pt-1 pb-1.5 !text-[10.5px] !text-faint">An agent of this project</p>}
+          {idle.map((agent) => (
+            <button key={agent.id} role="menuitem" onClick={() => pick({ kind: "agent", tabId: agent.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
+              <span className="truncate">{agent.name}</span>
+              <span className="shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-faint">{agent.changes.length > 0 ? "has changes" : (models.find((model) => model.id === agent.model)?.label ?? agent.model)}</span>
+            </button>
+          ))}
+          {idle.length > 0 && <MenuRule />}
+          <p className="label px-4 pt-1 pb-1.5 !text-[10.5px] !text-faint">A new agent named {task.id}</p>
+          {models.map((model) => (
+            <button key={`${model.provider}:${model.id}`} role="menuitem" onClick={() => pick({ kind: "new", model: model.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
+              <span>{model.label}</span>
+              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : "ChatGPT plan"}</span>
+            </button>
+          ))}
+          <p className="px-4 pt-1.5 pb-1 text-[12px] leading-relaxed text-faint">The task becomes the agent's message, and moves to In Progress in the backlog.</p>
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function TaskCard({ task, firstStatus }: { task: BacklogTask; firstStatus: string }) {
+  return (
+    <article aria-label={task.title} className="flex flex-col gap-1.5 rounded-[7px] border border-rule bg-raised px-3.5 py-3">
+      <span className="flex items-center gap-2">
+        <span className="font-[family-name:var(--font-mono)] text-[11.5px] text-faint">{task.id}</span>
+        {task.status !== firstStatus && <span className="rounded-[3px] bg-sunk px-1.5 text-[11px] text-muted">{task.status}</span>}
+        {task.priority && <span className={`text-[11.5px] ${task.priority === "high" ? "text-signal" : "text-faint"}`}>{task.priority}</span>}
+      </span>
+      <span className="text-[14.5px] leading-snug font-semibold">{task.title}</span>
+      <span className="text-[12.5px] text-muted">
+        {task.acceptanceCriteriaCount === 0 ? "No acceptance criteria" : task.acceptanceCriteriaCount === 1 ? "1 acceptance criterion" : `${task.acceptanceCriteriaCount} acceptance criteria`}
+        {task.assignees.length > 0 ? ` · ${task.assignees.join(", ")}` : ""}
+      </span>
+      <div className="mt-0.5">
+        <GiveToAgent task={task} />
+      </div>
+    </article>
+  );
+}
+
+/** A new task in the backlog: title, what it is about, how to know it is done, priority. */
+function NewTask({ onClose }: { onClose: () => void }) {
+  const create = useTaskStore((state) => state.create);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [priority, setPriority] = useState("medium");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const field = "rounded-[5px] border border-rule-strong bg-transparent px-3 py-2 text-[14px] text-ink outline-none focus:border-ink";
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-label="New task"
+        className="panel flex w-full max-w-[560px] flex-col gap-4 !bg-raised p-5 shadow-[0_20px_60px_rgba(0,0,0,0.25)]"
+        onKeyDown={(event) => event.key === "Escape" && !busy && onClose()}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            await create(title, description, criteria.split("\n"), priority);
+            onClose();
+          } catch (problem) {
+            setError(errorText(problem));
+            setBusy(false);
+          }
+        }}
+      >
+        <h2 className="text-[17px] font-semibold">New task</h2>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] text-muted">Title</span>
+          <input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} className={field} placeholder="Add stop-loss orders" />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] text-muted">What it is about</span>
+          <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} className={`${field} resize-y`} />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] text-muted">How you will know it is done (one per line)</span>
+          <textarea value={criteria} onChange={(event) => setCriteria(event.target.value)} rows={3} className={`${field} resize-y`} placeholder={"The tests pass\nInsert stays O(log n)"} />
+        </label>
+        <label className="flex items-center gap-3">
+          <span className="text-[12.5px] text-muted">Priority</span>
+          <select value={priority} onChange={(event) => setPriority(event.target.value)} className="rounded-[5px] border border-rule-strong bg-raised px-2 py-1.5 text-[14px] text-ink">
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+        <p className="text-[12.5px] leading-relaxed text-faint">Saved by Backlog.md as a Markdown file in backlog/tasks; commit it with your code.</p>
+        {error && (
+          <p role="alert" className="text-[13.5px] text-signal">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="ghost-button" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="ink-button" disabled={busy || !title.trim()}>
+            {busy ? "Saving…" : "Add task"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Backlog.md's tasks not yet given to an agent; or how to get Backlog.md. */
+function TodoColumn() {
+  const tabs = useStore((state) => state.tabs);
+  const status = useTaskStore((state) => state.status);
+  const tasks = useTaskStore((state) => state.tasks);
+  const error = useTaskStore((state) => state.error);
+  const installing = useTaskStore((state) => state.installing);
+  const install = useTaskStore((state) => state.install);
+  const setUp = useTaskStore((state) => state.setUp);
+  const [adding, setAdding] = useState(false);
+  const taken = new Set(tabs.map((tab) => tab.taskId).filter((id): id is string => !!id));
+  const shown = openTasks({ status, tasks }, taken);
+  const ready = status?.installed && status.initialized;
+  return (
+    <Column title="To do" count={shown.length} action={ready ? <button className="text-action !text-[11px]" onClick={() => setAdding(true)}>+ New task</button> : undefined}>
+      {error && <p role="alert" className="px-1.5 text-[13px] leading-relaxed text-signal">{error}</p>}
+      {status && !status.installed && (
+        <div className="flex flex-col items-start gap-2.5 px-1.5 py-1 text-[13px] leading-relaxed text-muted">
+          <p>Tasks come from Backlog.md: Markdown files in your project's backlog/ folder, which agents can be given.</p>
+          <button className="ghost-button" disabled={installing} onClick={() => void install()}>
+            {installing ? "Installing Backlog.md…" : "Install Backlog.md"}
+          </button>
+          <p className="text-[12px] text-faint">Or install it yourself: npm i -g backlog.md</p>
+        </div>
+      )}
+      {status?.installed && !status.initialized && (
+        <div className="flex flex-col items-start gap-2.5 px-1.5 py-1 text-[13px] leading-relaxed text-muted">
+          <p>This project has no backlog yet. Setting it up adds a backlog/ folder with Backlog.md's settings; nothing is committed.</p>
+          <button className="ghost-button" onClick={() => void setUp()}>
+            Set up Backlog.md here
+          </button>
+        </div>
+      )}
+      {ready && shown.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Nothing to do. Add a task, then give it to an agent.</p>}
+      {ready && shown.map((task) => <TaskCard key={task.id} task={task} firstStatus={status.statuses[0] ?? "To Do"} />)}
+      {adding && <NewTask onClose={() => setAdding(false)} />}
+    </Column>
+  );
+}
+
 const REVIEWED: ReviewStage[] = ["problems", "looksRight"];
 
 function Board({ history }: { history: PullRecord[] }) {
@@ -233,7 +422,8 @@ function Board({ history }: { history: PullRecord[] }) {
   // What is wrong comes first.
   reviewed.sort((left, right) => Number(reviewStage(right.id, reviewState) === "problems") - Number(reviewStage(left.id, reviewState) === "problems"));
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-4 gap-3">
+    <div className="grid min-h-0 flex-1 grid-cols-5 gap-3">
+      <TodoColumn />
       <Column title="Agent working" count={working.length}>
         {working.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">No agent is working now.</p>}
         {working.map((tab) => (
@@ -585,12 +775,14 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
     try {
       if (github) {
         const record = await openPullOnGithub(tab.id, title, pullSummary(tab));
+        await useTaskStore.getState().merged(tab.id, record);
         if (record.url) {
           await api.openGithubPage(record.url).catch(() => undefined);
         }
         onDone(record.url ? `Pushed ${record.branch}; the pull request opened in your browser.` : `Pushed ${record.branch} to origin.`);
       } else {
         const merged = await mergePull(tab.id, title, push);
+        await useTaskStore.getState().merged(tab.id, merged.record);
         onDone(
           merged.pushError
             ? `Merged into ${merged.record.target} (${merged.record.commit}), but not pushed: ${merged.pushError}`
@@ -691,6 +883,7 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
   const discard = async () => {
     if (window.confirm(`Throw away what ${tab.name} changed? The agent and its chat stay.`)) {
       await resetChanges(tab.id);
+      await useTaskStore.getState().released(tab.id);
       setPulls({ pull: null });
     }
   };
@@ -771,6 +964,14 @@ export function PullRequests() {
   // Reviews, and whether each still matches its changes: again whenever an agent's changes change.
   const changeKey = tabs.map((tab) => `${tab.id}:${tab.status}:${tab.changes.length}:${tab.changes.map((change) => change.modified.length).join(",")}`).join("|");
   const loadReviews = useReviewStore((state) => state.load);
+  const loadTasks = useTaskStore((state) => state.load);
+  // Tasks can change outside the IDE too (Backlog.md's own board or command): read them again on focus.
+  useEffect(() => {
+    void loadTasks();
+    const reload = () => void loadTasks();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [loadTasks, projectRoot]);
   useEffect(() => {
     void loadReviews();
   }, [loadReviews, projectRoot, changeKey]);
@@ -784,7 +985,7 @@ export function PullRequests() {
         <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 py-4">
           <div className="flex items-center gap-3">
             <h1 className="text-[21px] font-semibold">Tasks and pull requests</h1>
-            <span className="text-[13px] text-muted">each agent works on its own branch; its changes wait here until you merge them</span>
+            <span className="text-[13px] text-muted">tasks from Backlog.md go to agents; each agent works on its own branch, and its changes wait here until you merge them</span>
             <span className="flex-1" />
             <button className="ghost-button" onClick={() => setPulls(null)}>
               Close

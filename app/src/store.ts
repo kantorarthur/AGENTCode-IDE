@@ -83,6 +83,8 @@ export interface AgentTab {
   /** When its last changes were accepted, merged or thrown away: its pull request is what it was
    *  asked after that (ms since 1970; 0 for all of the chat). */
   pullSince: number;
+  /** The Backlog.md task this agent was given ("TASK-7"), until its pull request is merged. */
+  taskId: string | null;
   selectedFile: string | null;
   error: string | null;
 }
@@ -230,6 +232,8 @@ interface State {
   loadToolchain: () => Promise<void>;
   acceptTab: (tabId: string, force: boolean) => Promise<string[]>;
   discardTab: (tabId: string) => Promise<void>;
+  /** Links an agent to the Backlog.md task it was given. */
+  setAgentTask: (tabId: string, taskId: string | null) => void;
   /** Merges an agent's pull request into the project's branch (and pushes it); throws git's reason. */
   mergePull: (tabId: string, title: string, push: boolean) => Promise<PullMerged>;
   /** Pushes the agent's branch and opens a pull request on GitHub. */
@@ -275,12 +279,14 @@ interface SavedAgent {
   messages: ChatMessage[];
   costUsd: number | null;
   pullSince?: number;
+  taskId?: string | null;
 }
 
 function newTab(agent: SavedAgent): AgentTab {
   return {
     ...agent,
     pullSince: agent.pullSince ?? 0,
+    taskId: agent.taskId ?? null,
     skillsSent: agent.skillsSent ?? (agent.started ? agent.skills : []),
     prompt: "",
     status: "idle",
@@ -310,8 +316,8 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince };
+  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince, taskId } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince, taskId };
 }
 
 /** Skills turned on or off during a conversation: the agent is told with the next message, since
@@ -1124,6 +1130,11 @@ export const useStore = create<State>((set, get) => {
         }
       }
       return result.conflicts;
+    },
+
+    setAgentTask: (tabId, taskId) => {
+      updateTab(tabId, () => ({ taskId }));
+      saveAgents();
     },
 
     mergePull: async (tabId, title, push) => {
