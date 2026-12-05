@@ -37,6 +37,18 @@ enum Install {
     Command(&'static str),
     /// No good one-line install: the official download page.
     Page(&'static str),
+    /// Agentic IDE downloads it into its own tools folder (see managed.rs).
+    Download,
+}
+
+/// What the Install button did.
+pub enum InstallOutcome {
+    /// The install command runs in a new terminal window.
+    Terminal,
+    /// Open this download page.
+    Page(String),
+    /// Downloaded and ready.
+    Installed,
 }
 
 struct InstallSpec {
@@ -46,7 +58,7 @@ struct InstallSpec {
 }
 
 fn install_spec(tool: &str) -> Option<InstallSpec> {
-    use Install::{Command, Page};
+    use Install::{Command, Download, Page};
     let spec = |windows, mac, linux| Some(InstallSpec { windows, mac, linux });
     match tool {
         CXX_COMPILER => spec(
@@ -78,7 +90,7 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "pyright-langserver" | "pyright" => spec(Command("npm install -g pyright"), Command("npm install -g pyright"), Command("npm install -g pyright")),
         "rust-analyzer" => spec(Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer")),
         "gopls" => spec(Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest")),
-        "jdtls" => spec(Page("https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation"), Command("brew install jdtls"), Page("https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation")),
+        "jdtls" => spec(Download, Download, Download),
         "java" | "javac" => spec(Command("winget install --id EclipseAdoptium.Temurin.21.JDK -e"), Command("brew install --cask temurin"), Command("sudo apt install openjdk-21-jdk")),
         _ => None,
     }
@@ -103,6 +115,7 @@ pub fn install_hint(tool: &str) -> String {
         }
         Some(Install::Command(command)) => command.to_string(),
         Some(Install::Page(url)) => format!("Download it from {url}"),
+        Some(Install::Download) => format!("Install downloads it for Agentic IDE (about 50 MB). It runs on {}", crate::managed::JAVA_HINT),
         None => format!("Install {tool} and make sure it is on PATH"),
     }
 }
@@ -114,14 +127,18 @@ pub fn can_install(tool: &str) -> bool {
 /// Shows the install command in a new terminal window, where the user sees what it does and
 /// answers its questions (licence, administrator rights, sudo password); nothing is accepted for them.
 /// Returns the page to open instead when a tool has no install command.
-pub fn install(tool: &str) -> Result<Option<String>, String> {
+pub async fn install(tool: &str, events: std::sync::Arc<dyn crate::lsp::LspEvents>) -> Result<InstallOutcome, String> {
     let install = install_for_this_platform(tool).ok_or_else(|| format!("No installer is known for {tool}"))?;
     let command = match install {
-        Install::Page(url) => return Ok(Some(url.to_string())),
+        Install::Page(url) => return Ok(InstallOutcome::Page(url.to_string())),
+        Install::Download => {
+            crate::managed::install(tool, events).await?;
+            return Ok(InstallOutcome::Installed);
+        }
         Install::Command(command) => command,
     };
     open_terminal(command, &format!("Install {tool}"))?;
-    Ok(None)
+    Ok(InstallOutcome::Terminal)
 }
 
 fn open_terminal(command: &str, title: &str) -> Result<(), String> {
@@ -183,6 +200,9 @@ async fn tool_version(path: &Path, tool: &str) -> Option<String> {
     if tool == CXX_COMPILER && path.is_dir() {
         return Some(format!("MSVC · {}", path.file_name()?.to_string_lossy()));
     }
+    if crate::managed::is_managed(tool) && path.is_dir() {
+        return crate::managed::jdtls_version(path);
+    }
     let mut command = crate::process::command(&path.to_string_lossy(), &std::env::temp_dir());
     command.args(version_arguments(tool));
     let output = tokio::time::timeout(VERSION_TIMEOUT, command.output()).await.ok()?.ok()?;
@@ -209,6 +229,9 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
     }
     if let Ok(path) = which::which(tool) {
         return (!is_store_stub(&path)).then_some(path);
+    }
+    if crate::managed::is_managed(tool) {
+        return crate::managed::jdtls_home();
     }
     find_in(&install_locations(tool), tool)
 }
@@ -451,8 +474,8 @@ mod tests {
         assert_eq!(install_hint("zig"), "Install zig and make sure it is on PATH");
     }
 
-    #[test]
-    fn compilers_and_installers_are_known() {
+    #[tokio::test]
+    async fn compilers_and_installers_are_known() {
         // This machine has GCC; on Windows the Visual Studio installer is asked instead.
         if cfg!(unix) && which::which("c++").is_ok() {
             assert!(find_tool(CXX_COMPILER).is_some());
@@ -462,10 +485,18 @@ mod tests {
         assert!(!can_install("zig"));
         if cfg!(all(unix, not(target_os = "macos"))) {
             // No install command on Linux: the download page is opened instead of a terminal.
-            assert_eq!(install("gradle").unwrap().as_deref(), Some("https://gradle.org/install"));
+            let events: std::sync::Arc<dyn crate::lsp::LspEvents> = std::sync::Arc::new(NoEvents);
+            assert!(matches!(install("gradle", events).await.unwrap(), InstallOutcome::Page(page) if page == "https://gradle.org/install"));
             assert_eq!(install_hint(CXX_COMPILER), "sudo apt install build-essential");
         }
-        assert!(install("zig").is_err());
+        assert!(install("zig", std::sync::Arc::new(NoEvents)).await.is_err());
+        assert!(can_install("jdtls") && install_hint("jdtls").contains("Java 21"));
+    }
+
+    struct NoEvents;
+
+    impl crate::lsp::LspEvents for NoEvents {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
     }
 
     #[tokio::test]

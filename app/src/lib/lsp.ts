@@ -32,10 +32,19 @@ export interface ServerView {
   message: string;
 }
 
+/** A download the IDE does itself (the Java language server). */
+export interface ToolInstall {
+  phase: "downloading" | "unpacking" | "done" | "failed";
+  percent: number | null;
+  message: string;
+}
+
 interface LspViewState {
   servers: Record<string, ServerView>;
   /** Editor language -> the server that is not installed. */
   missing: Record<string, LspMissing>;
+  /** Tool -> its download, while the IDE installs it. */
+  installing: Record<string, ToolInstall>;
   restart: (server: string) => Promise<void>;
   install: (language: string) => Promise<void>;
   retry: (language: string) => void;
@@ -44,6 +53,7 @@ interface LspViewState {
 export const useLspStore = create<LspViewState>(() => ({
   servers: {},
   missing: {},
+  installing: {},
   restart: (server) => restartServer(server),
   install: async (language) => {
     const missing = useLspStore.getState().missing[language];
@@ -51,9 +61,19 @@ export const useLspStore = create<LspViewState>(() => ({
       return;
     }
     try {
-      await api.installTool(missing.tool);
+      const outcome = await api.installTool(missing.tool);
+      if (outcome === "installed") {
+        // Downloaded by the IDE: start the server right away.
+        useLspStore.getState().retry(language);
+      }
     } catch (error) {
       useStore.getState().setNotice(errorText(error));
+    } finally {
+      useLspStore.setState((state) => {
+        const installing = { ...state.installing };
+        delete installing[missing.tool];
+        return { installing };
+      });
     }
   },
   retry: (language) => {
@@ -387,7 +407,7 @@ function resetForProject(root: string | null) {
   externalModels.clear();
   projectRoot = root;
   projectUri = null;
-  useLspStore.setState({ servers: {}, missing: {} });
+  useLspStore.setState({ servers: {}, missing: {} }); // A download keeps going.
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -987,4 +1007,11 @@ export function startLanguageClient() {
 
   void listen<{ server: string; method: string; params: any }>("lsp-notification", (event) => handleNotification(event.payload.server, event.payload.method, event.payload.params));
   void listen<{ server: string; name?: string; status: string; message: string }>("lsp-status", (event) => handleStatus(event.payload));
+  void listen<{ tool: string } & ToolInstall>("tool-install", (event) => {
+    const { tool, ...progress } = event.payload;
+    useLspStore.setState((state) => ({ installing: { ...state.installing, [tool]: progress } }));
+    if (progress.phase === "done" && progress.message) {
+      useStore.getState().setNotice(progress.message);
+    }
+  });
 }

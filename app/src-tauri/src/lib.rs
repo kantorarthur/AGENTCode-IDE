@@ -7,6 +7,7 @@ mod core_bridge;
 mod files;
 mod git;
 mod lsp;
+mod managed;
 mod process;
 mod run;
 mod secrets;
@@ -275,14 +276,20 @@ fn read_external_file(path: String) -> Result<String, String> {
     lsp::read_external(&path)
 }
 
-/// Opens the installer for a missing tool in a terminal window, or returns its download page.
+/// Installs a missing tool: its install command in a terminal window, its download page, or a
+/// download into Agentic IDE's tools folder (progress as "tool-install" events).
+/// Returns "terminal", "page" or "installed".
 #[tauri::command]
-fn install_tool(app: AppHandle, tool: String) -> Result<(), String> {
-    if let Some(page) = toolchain::install(&tool)? {
-        use tauri_plugin_opener::OpenerExt;
-        app.opener().open_url(page, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))?;
+async fn install_tool(app: AppHandle, tool: String) -> Result<String, String> {
+    match toolchain::install(&tool, Arc::new(app.clone())).await? {
+        toolchain::InstallOutcome::Terminal => Ok("terminal".into()),
+        toolchain::InstallOutcome::Installed => Ok("installed".into()),
+        toolchain::InstallOutcome::Page(page) => {
+            use tauri_plugin_opener::OpenerExt;
+            app.opener().open_url(page, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))?;
+            Ok("page".into())
+        }
     }
-    Ok(())
 }
 
 #[tauri::command]

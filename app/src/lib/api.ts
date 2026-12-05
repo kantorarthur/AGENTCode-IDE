@@ -334,7 +334,8 @@ export const api = {
   runInput: (text: string) => invoke<boolean>("run_input", { text }),
   runCloseInput: () => invoke<boolean>("run_close_input"),
   runStop: () => invoke<boolean>("run_stop"),
-  installTool: (tool: string) => invoke<void>("install_tool", { tool }),
+  /** "terminal": the install command runs in a new window; "page": the download page opened; "installed": downloaded by the IDE. */
+  installTool: (tool: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool }),
   runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>

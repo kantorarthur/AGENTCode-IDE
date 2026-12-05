@@ -275,7 +275,10 @@ its chip in the top bar turns red with a Restart button, which also reopens your
 TypeScript, JavaScript, JSON, CSS and HTML need no `lsp`: the editor has those built in.
 
 The built-in profiles use clangd (C and C++), pyright (Python), rust-analyzer (Rust), gopls (Go)
-and jdtls (Java).
+and jdtls (Java). jdtls has no package on most systems, so Install downloads it for Agentic IDE
+(about 50 MB, into `%LOCALAPPDATA%\agentic-ide\tools` on Windows, `~/.local/share/agentic-ide/tools`
+on Linux) and starts it with Java 21 or newer, found through `JAVA_HOME`, `PATH` or the usual JDK
+folders (IntelliJ's `~/.jdks` included). A `jdtls` on `PATH` is used instead when there is one.
 
 ### C and C++: where clangd finds your headers
 

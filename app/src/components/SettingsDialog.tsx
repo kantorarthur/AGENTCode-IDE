@@ -6,23 +6,39 @@ import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 const inputClass =
   "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[13px] text-ink outline-none placeholder:text-faint focus:border-ink";
 
-/** Opens the tool's installer in a terminal window (or its download page). */
+/** Opens the tool's installer in a terminal window (or its download page), or downloads it. */
 function InstallButton({ tool }: { tool: string }) {
-  const [opened, setOpened] = useState(false);
+  const [state, setState] = useState<"idle" | "busy" | "opened" | "installed">("idle");
   const setNotice = useStore((state) => state.setNotice);
-  if (opened) {
+  const loadToolchain = useStore((state) => state.loadToolchain);
+  if (state === "busy") {
+    return <span className="shrink-0 text-[11px] text-muted">Installing…</span>;
+  }
+  if (state === "installed") {
+    return <span className="shrink-0 text-[11px] text-muted">Installed</span>;
+  }
+  if (state === "opened") {
     return <span className="shrink-0 text-[11px] text-muted">Opened · Check again when done</span>;
   }
   return (
     <button
       className="label shrink-0 !text-[10px] !text-signal hover:underline"
-      title="Opens a terminal window that runs the command; you answer its questions there"
-      onClick={() =>
+      title="Runs the install command in a terminal window, where you answer its questions; some tools Agentic IDE downloads itself"
+      onClick={() => {
+        setState("busy");
         void api
           .installTool(tool)
-          .then(() => setOpened(true))
-          .catch((error: unknown) => setNotice(errorText(error)))
-      }
+          .then((outcome) => {
+            setState(outcome === "installed" ? "installed" : "opened");
+            if (outcome === "installed") {
+              void loadToolchain();
+            }
+          })
+          .catch((error: unknown) => {
+            setState("idle");
+            setNotice(errorText(error));
+          });
+      }}
     >
       Install…
     </button>

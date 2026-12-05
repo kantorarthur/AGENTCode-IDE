@@ -33,12 +33,23 @@ function ServerChip({ server }: { server: ServerView }) {
 function MissingChip({ missing }: { missing: LspMissing }) {
   const install = useLspStore((state) => state.install);
   const retry = useLspStore((state) => state.retry);
+  const download = useLspStore((state) => state.installing[missing.tool]);
   const [opened, setOpened] = useState(false);
+  if (download && download.phase !== "done" && download.phase !== "failed") {
+    const text = download.phase === "unpacking" ? "unpacking" : `downloading${download.percent != null ? ` ${download.percent}%` : ""}`;
+    return (
+      <span className={`${chip} border-rule text-soft`} title={`Agentic IDE is installing ${missing.tool}`}>
+        <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted" />
+        <span className="font-medium text-ink">{missing.tool}</span>
+        <span className="text-muted">{text}</span>
+      </span>
+    );
+  }
   return (
     <span className={`${chip} border-rule text-soft`} title={`Without ${missing.tool} the editor only highlights ${missing.language} files.\nInstall: ${missing.hint}`}>
       <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-faint" />
-      <span className="font-medium text-ink">{missing.tool}</span>
-      <span className="text-muted">not installed</span>
+      <span className="font-medium text-ink">{missing.tool === "java" ? "Java 21+" : missing.tool}</span>
+      <span className="text-muted">{missing.tool === "java" ? "needed for jdtls" : "not installed"}</span>
       {missing.installable && !opened && (
         <button
           onClick={() => {

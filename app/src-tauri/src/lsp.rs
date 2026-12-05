@@ -5,7 +5,7 @@
 //! turns them into Monaco features.
 
 use crate::core_bridge::CoreBridge;
-use crate::{compile_db, git, process, toolchain, verify};
+use crate::{compile_db, git, managed, process, toolchain, verify};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -290,6 +290,14 @@ impl LspManager {
             return Ok(OpenOutcome::None);
         };
         for tool in choice.lsp["tools"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if managed::needs_java(tool) {
+                return Ok(OpenOutcome::Missing(MissingServer {
+                    tool: "java".to_string(),
+                    hint: managed::JAVA_HINT.to_string(),
+                    installable: toolchain::can_install("java"),
+                    language: language.to_string(),
+                }));
+            }
             if toolchain::find_tool(tool).is_none() {
                 return Ok(OpenOutcome::Missing(MissingServer {
                     tool: tool.to_string(),
@@ -433,6 +441,15 @@ async fn start(context: &LspContext, project_root: &Path, choice: &Choice) -> Re
                 .replace("{data_dir}", &data.to_string_lossy())
         })
         .collect();
+    // A server Agentic IDE downloaded (jdtls) starts through java.
+    let command = match managed::launch_command(&command) {
+        Ok(Some(launch)) => launch,
+        Ok(None) => command,
+        Err(error) => {
+            emit_status(&context.events, &choice.key, &choice.name, "crashed", &error);
+            return Err(error);
+        }
+    };
     let program = command.first().ok_or("The language server has no command")?;
     let resolved = verify::resolve_program(program, &choice.root).ok_or_else(|| format!("{program} was not found"))?;
     emit_status(&context.events, &choice.key, &choice.name, "starting", "");
@@ -720,11 +737,19 @@ mod tests {
         let diagnostics = wait_for_diagnostics(&recorder, &document.uri).await;
         assert!(diagnostics.as_array().unwrap().iter().any(|diagnostic| diagnostic["message"].as_str().unwrap_or("").contains("undefinedThing")), "{diagnostics}");
 
-        // std::cou -> cout
-        let completion = manager
-            .request(&document.server, "textDocument/completion", json!({ "textDocument": { "uri": document.uri }, "position": { "line": 7, "character": 12 } }))
-            .await
-            .unwrap();
+        // std::cou -> cout. Under load clangd may answer before <iostream> is parsed; the editor
+        // asks again as the user types, so the test does too.
+        let mut completion = Value::Null;
+        for _ in 0..20 {
+            completion = manager
+                .request(&document.server, "textDocument/completion", json!({ "textDocument": { "uri": document.uri }, "position": { "line": 7, "character": 12 } }))
+                .await
+                .unwrap();
+            if labels(&completion).iter().any(|label| label == "cout") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         assert!(labels(&completion).iter().any(|label| label == "cout"), "{completion}");
 
         // insertLast -> its declaration in include/list.h
