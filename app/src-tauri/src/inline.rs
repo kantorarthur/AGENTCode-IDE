@@ -127,10 +127,11 @@ fn body(request: &InlineRequest) -> Value {
     json!({
         "model": MODEL,
         "max_tokens": MAX_TOKENS,
-        "temperature": 0,
+        // Haiku 5.5 thinks by default, and thinking counts toward max_tokens: a suggestion could end
+        // before any text. Off is accepted at the default effort (medium). Sampling parameters
+        // (temperature, top_p, top_k) are refused by this model, so none are sent.
+        "thinking": { "type": "disabled" },
         "system": SYSTEM,
-        // A blank line ends a suggestion: one block of code at a time.
-        "stop_sequences": ["\n\n"],
         "messages": [{
             "role": "user",
             "content": [
@@ -154,6 +155,17 @@ pub fn clean(answer: &str, line_before: &str, after: &str) -> String {
         }
     }
     text = text.replace("<CURSOR>", "");
+    // A blank line ends a suggestion: one block of code at a time. This cannot be a stop sequence:
+    // the API refuses stop sequences made only of whitespace. The first line may be empty, when
+    // the suggestion starts on the next line.
+    let mut offset = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        if index > 0 && line.trim().is_empty() {
+            text.truncate(offset);
+            break;
+        }
+        offset += line.len();
+    }
     // The current line repeated from its start.
     let typed = line_before.trim_start();
     if !typed.is_empty() {
@@ -320,6 +332,11 @@ mod tests {
         let sent = bodies.lock().unwrap()[0].clone();
         assert_eq!(sent["model"], MODEL);
         assert_eq!(sent["max_tokens"], MAX_TOKENS);
+        // The API refuses whitespace-only stop sequences ("\n\n"); clean() cuts at a blank line instead.
+        assert!(sent.get("stop_sequences").is_none());
+        // Haiku 5.5 refuses temperature; it thinks unless told not to.
+        assert!(sent.get("temperature").is_none());
+        assert_eq!(sent["thinking"]["type"], "disabled");
         let content = sent["messages"][0]["content"].as_array().unwrap();
         assert_eq!(content[0]["cache_control"]["type"], "ephemeral");
         assert!(content[0]["text"].as_str().unwrap().contains("File: src/sum.cpp (C++23)") && content[0]["text"].as_str().unwrap().contains("function sum"));
@@ -376,6 +393,9 @@ mod tests {
         assert_eq!(clean("compute(a, b))", "    print(", ")"), "compute(a, b)", "only the overlap with the rest of the line");
         assert_eq!(clean("values[i]]", "x = ", "]"), "values[i]");
         assert_eq!(clean("   \n", "x", ""), "");
+        assert_eq!(clean("total += value;\n}\n\nint main()\n{", "    ", ""), "total += value;\n}", "a blank line ends the suggestion");
+        assert_eq!(clean("\n    return total;\n  \n}", "{", ""), "\n    return total;", "a suggestion may start on the next line");
+        assert_eq!(clean("\n\nint main()", "}", ""), "", "nothing before the blank line");
         assert_eq!(clean("ă + ș", "", "ș"), "ă + ", "multi-byte text is cut at a character boundary");
     }
 }
