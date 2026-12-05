@@ -7,6 +7,7 @@ import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
 import { startInlineSuggestions } from "./lib/inline";
 import { startDebugger, useDebugStore } from "./lib/debug";
+import { useReviewStore } from "./lib/reviews";
 import { chooseProject } from "./lib/project";
 import { activeEditor, defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
 import { matches, useShortcuts } from "./lib/shortcuts";
@@ -69,6 +70,7 @@ function AppShell() {
         listen<Record<string, unknown>>(name, (event) => useRunStore.getState().handleEvent(name, event.payload)),
       ),
       ...["debug-event", "debug-status"].map((name) => listen<Record<string, unknown>>(name, (event) => useDebugStore.getState().handleEvent(name, event.payload))),
+      listen<{ tabId: string; kind: string; payload: unknown }>("review-event", (event) => useReviewStore.getState().handleEvent(event.payload)),
     ];
     // Notices and errors stay listed under the bell after they leave the screen.
     const stopLogging = useStore.subscribe((state, previous) => {

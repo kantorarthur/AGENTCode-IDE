@@ -13,6 +13,7 @@ mod managed;
 mod profile_files;
 mod process;
 mod pulls;
+mod review;
 mod run;
 mod secrets;
 mod terminal;
@@ -27,7 +28,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     core: Result<Arc<CoreBridge>, String>,
@@ -36,6 +37,7 @@ struct AppState {
     trust: Arc<trust::TrustStore>,
     runs: run::RunManager,
     debugger: Arc<debug::DebugManager>,
+    reviews: Arc<review::ReviewManager>,
     lsp: lsp::LspManager,
     terminals: terminal::TerminalManager,
     inline: inline::InlineState,
@@ -448,14 +450,20 @@ async fn pull_plan(project_root: String, tab_id: String) -> Result<pulls::Plan, 
 #[tauri::command]
 async fn pull_merge(state: State<'_, AppState>, project_root: String, tab_id: String, agent: String, title: String, push: bool) -> Result<pulls::Merged, String> {
     state.agents.stop(&tab_id).await;
-    pulls::merge(&PathBuf::from(project_root), &tab_id, &agent, &title, push).await
+    let root = PathBuf::from(project_root);
+    let merged = pulls::merge(&root, &tab_id, &agent, &title, push).await?;
+    let _ = review::forget(&root, &tab_id).await;
+    Ok(merged)
 }
 
 /// Pushes an agent's branch and opens a pull request for it on GitHub.
 #[tauri::command]
 async fn pull_github(state: State<'_, AppState>, project_root: String, tab_id: String, agent: String, title: String, body: String) -> Result<pulls::Record, String> {
     state.agents.stop(&tab_id).await;
-    pulls::open_on_github(&PathBuf::from(project_root), &tab_id, &agent, &title, &body).await
+    let root = PathBuf::from(project_root);
+    let record = pulls::open_on_github(&root, &tab_id, &agent, &title, &body).await?;
+    let _ = review::forget(&root, &tab_id).await;
+    Ok(record)
 }
 
 /// A pull request's page on GitHub, in the browser (only github.com pages).
@@ -466,6 +474,35 @@ fn open_github_page(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Only github.com pages open from here".to_string());
     }
     app.opener().open_url(url, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))
+}
+
+/// Asks an agent to review a pull request; progress and the result arrive as "review-event".
+#[tauri::command]
+async fn review_start(app: AppHandle, state: State<'_, AppState>, request: review::ReviewRequest) -> Result<(), String> {
+    let tab_id = request.tab_id.clone();
+    let events: review::ReviewEvents = Arc::new(move |kind, payload| {
+        let _ = app.emit("review-event", json!({ "tabId": tab_id, "kind": kind, "payload": payload }));
+    });
+    state.reviews.start(request, state.chatgpt.clone(), events).await
+}
+
+#[tauri::command]
+async fn review_stop(state: State<'_, AppState>, tab_id: String) -> Result<bool, String> {
+    Ok(state.reviews.stop(&tab_id).await)
+}
+
+/// The project's reviews (each marked outdated when its changes changed since), and the pull
+/// requests being reviewed now.
+#[tauri::command]
+async fn reviews_load(state: State<'_, AppState>, project_root: String) -> Result<Value, String> {
+    let reviews = review::load(&PathBuf::from(project_root)).await;
+    Ok(json!({ "reviews": reviews, "running": state.reviews.running().await }))
+}
+
+/// The user dismissed a note, sent it to the author, or answered a question.
+#[tauri::command]
+async fn review_note(project_root: String, tab_id: String, note: u32, status: String, answer: Option<String>) -> Result<(), String> {
+    review::update_note(&PathBuf::from(project_root), &tab_id, note, &status, answer).await
 }
 
 /// The pull requests merged or sent to GitHub, newest first.
@@ -484,7 +521,8 @@ async fn reset_agent_changes(state: State<'_, AppState>, project_root: String, t
     if worktree.exists() {
         git::reset_worktree(&worktree).await?;
     }
-    Ok(())
+    state.reviews.stop(&tab_id).await;
+    review::forget(&root, &tab_id).await
 }
 
 /// The project's agents (names, models, skills, chats), kept in .agentic_ide/agents.json.
@@ -570,7 +608,10 @@ async fn discard_agent(state: State<'_, AppState>, project_root: String, tab_id:
     if let Some(sender) = state.verifications.lock().await.get(&tab_id) {
         let _ = sender.send(true);
     }
-    cleanup_tab(&PathBuf::from(project_root), &tab_id).await
+    state.reviews.stop(&tab_id).await;
+    let root = PathBuf::from(project_root);
+    let _ = review::forget(&root, &tab_id).await;
+    cleanup_tab(&root, &tab_id).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -593,6 +634,7 @@ pub fn run() {
                 trust: Arc::new(trust::TrustStore::new(&data_directory)),
                 runs: run::RunManager::default(),
                 debugger: Arc::new(debug::DebugManager::default()),
+                reviews: Arc::new(review::ReviewManager::default()),
                 lsp: lsp::LspManager::default(),
                 terminals: terminal::TerminalManager::default(),
                 inline: inline::InlineState::default(),
@@ -657,6 +699,10 @@ pub fn run() {
             pull_github,
             pull_history,
             open_github_page,
+            review_start,
+            review_stop,
+            reviews_load,
+            review_note,
             discard_agent,
             chatgpt_status,
             chatgpt_sign_in,

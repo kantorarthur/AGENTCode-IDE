@@ -57,7 +57,7 @@ function useBranch(projectRoot: string | null): string | null {
 function PullsButton() {
   const pulls = useUiStore((state) => state.pulls);
   const setPulls = useUiStore((state) => state.setPulls);
-  const waiting = useWaitingPulls();
+  const { count: waiting, problems } = useWaitingPulls();
   const open = pulls !== null;
   return (
     <button
@@ -69,7 +69,11 @@ function PullsButton() {
       <Icon name="pullRequest" size={16} />
       <span className="hidden min-[1600px]:inline">Tasks and pull requests</span>
       {waiting > 0 && (
-        <span aria-label={`${waiting} waiting`} className="rounded-full bg-ink px-[7px] font-[family-name:var(--font-mono)] text-[11.5px] leading-[18px] text-paper">
+        <span
+          aria-label={problems > 0 ? `${waiting} waiting, ${problems} with problems` : `${waiting} waiting`}
+          title={problems > 0 ? `A review found something wrong in ${problems === 1 ? "1 pull request" : `${problems} pull requests`}` : undefined}
+          className={`rounded-full px-[7px] font-[family-name:var(--font-mono)] text-[11.5px] leading-[18px] ${problems > 0 ? "bg-signal-line text-white" : "bg-ink text-paper"}`}
+        >
           {waiting}
         </span>
       )}

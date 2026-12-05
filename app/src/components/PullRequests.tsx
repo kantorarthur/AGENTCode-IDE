@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, errorText, type PullPlan, type PullRecord } from "../lib/api";
-import { useStore, type AgentTab } from "../store";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, errorText, type PullPlan, type PullRecord, type Review, type ReviewNote } from "../lib/api";
+import { allModels, useStore, type AgentTab } from "../store";
+import { reviewStage, taskOf, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
+import { formatUsd } from "../lib/models";
+import { Dropdown, MenuRule } from "./ui";
 import { useUiStore } from "../uiStore";
-import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
+import { diffLines, type LineDiff } from "../lib/lineDiff";
 import { VerificationPanel } from "./VerificationPanel";
 import { Icon } from "./icons";
 
@@ -15,8 +18,7 @@ const BUSY = new Set(["starting", "running", "verifying"]);
 
 /** The pull request's title: the first line of what the agent was asked. */
 export function pullTitle(tab: AgentTab): string {
-  const asked = tab.messages.find((message) => message.role === "user")?.text ?? tab.prompt;
-  const line = asked.split("\n").find((part) => part.trim())?.trim() ?? "";
+  const line = taskOf(tab).split("\n").find((part) => part.trim())?.trim() ?? "";
   if (!line) {
     return `Changes by ${tab.name}`;
   }
@@ -125,12 +127,14 @@ function WorkingCard({ tab }: { tab: AgentTab }) {
 
 function PullCard({ tab }: { tab: AgentTab }) {
   const setPulls = useUiStore((state) => state.setPulls);
+  const stage = useReviewStore((state) => reviewStage(tab.id, state));
   const diffs = useDiffs(tab);
+  const tone = stage === "problems" ? "border-signal-line/55 bg-signal-line/6 shadow-[inset_3px_0_0_var(--color-signal-line)]" : stage === "looksRight" ? "border-rule bg-raised shadow-[inset_3px_0_0_var(--color-ok)]" : "border-rule bg-raised";
   return (
     <button
       aria-label={pullTitle(tab)}
       onClick={() => setPulls({ pull: tab.id })}
-      className="flex flex-col gap-1.5 rounded-[7px] border border-rule bg-raised px-3.5 py-3 text-left transition-colors hover:border-rule-strong hover:bg-sunk"
+      className={`flex flex-col gap-1.5 rounded-[7px] border px-3.5 py-3 text-left transition-colors hover:border-rule-strong hover:bg-sunk ${tone}`}
     >
       <span className="text-[14.5px] leading-snug font-semibold">{pullTitle(tab)}</span>
       <AgentName tab={tab} />
@@ -139,8 +143,47 @@ function PullCard({ tab }: { tab: AgentTab }) {
         <span className="text-faint">·</span>
         <Checks tab={tab} />
       </span>
+      <ReviewLine tab={tab} />
       <span className="font-[family-name:var(--font-mono)] text-[11.5px] text-faint">agentic/{tab.id}</span>
     </button>
+  );
+}
+
+/** The review in a line or two: who, and what they found. */
+function ReviewLine({ tab }: { tab: AgentTab }) {
+  const stage = useReviewStore((state) => reviewStage(tab.id, state));
+  const review = useReviewStore((state) => state.reviews[tab.id]);
+  const running = useReviewStore((state) => state.running[tab.id]);
+  const failure = useReviewStore((state) => state.failures[tab.id]);
+  if (stage === "running") {
+    return (
+      <span className="flex min-w-0 items-center gap-2 text-[13px] text-warn">
+        <span className="spinner" />
+        <span className="truncate">
+          Reviewing… {running?.reviewer && <span className="text-muted">by {running.reviewer}</span>}
+        </span>
+      </span>
+    );
+  }
+  if (failure && stage === "none") {
+    return <span className="truncate text-[13px] text-signal">The review did not finish: {failure}</span>;
+  }
+  if (!review || stage === "none") {
+    return <span className="text-[13px] text-muted">○ Not reviewed yet</span>;
+  }
+  if (stage === "outdated") {
+    return <span className="text-[13px] text-warn">◐ Changed after {review.reviewer}'s review</span>;
+  }
+  const problem = review.notes.find((note) => note.kind === "problem" && note.status === "open");
+  const questions = review.notes.filter((note) => note.kind === "question" && note.status === "open").length;
+  return (
+    <span className="flex flex-col gap-0.5">
+      {stage === "problems" ? <span className="text-[13.5px] font-semibold text-signal">✗ Something is wrong</span> : <span className="text-[13.5px] font-semibold text-ok">✓ Looks right</span>}
+      {problem && <span className="line-clamp-2 text-[12.5px] leading-snug text-signal">“{problem.text}”</span>}
+      <span className="text-[12px] text-faint">
+        {questions > 0 ? `${questions === 1 ? "1 question" : `${questions} questions`} for you · ` : ""}reviewed by {review.reviewer}
+      </span>
+    </span>
   );
 }
 
@@ -178,12 +221,19 @@ function MergedCard({ record }: { record: PullRecord }) {
   );
 }
 
+const REVIEWED: ReviewStage[] = ["problems", "looksRight"];
+
 function Board({ history }: { history: PullRecord[] }) {
   const tabs = useStore((state) => state.tabs);
+  const reviewState = useReviewStore((state) => state);
   const working = tabs.filter((tab) => BUSY.has(tab.status));
-  const waiting = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
+  const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
+  const reviewed = open.filter((tab) => REVIEWED.includes(reviewStage(tab.id, reviewState)));
+  const waiting = open.filter((tab) => !reviewed.includes(tab));
+  // What is wrong comes first.
+  reviewed.sort((left, right) => Number(reviewStage(right.id, reviewState) === "problems") - Number(reviewStage(left.id, reviewState) === "problems"));
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-3 gap-3">
+    <div className="grid min-h-0 flex-1 grid-cols-4 gap-3">
       <Column title="Agent working" count={working.length}>
         {working.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">No agent is working now.</p>}
         {working.map((tab) => (
@@ -193,6 +243,12 @@ function Board({ history }: { history: PullRecord[] }) {
       <Column title="Waiting for review" count={waiting.length}>
         {waiting.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">When an agent finishes and has changed files, its pull request waits here.</p>}
         {waiting.map((tab) => (
+          <PullCard key={tab.id} tab={tab} />
+        ))}
+      </Column>
+      <Column title="Reviewed" count={reviewed.length}>
+        {reviewed.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Ask an agent to review a pull request: what it finds shows here, wrong in red.</p>}
+        {reviewed.map((tab) => (
           <PullCard key={tab.id} tab={tab} />
         ))}
       </Column>
@@ -206,9 +262,70 @@ function Board({ history }: { history: PullRecord[] }) {
   );
 }
 
-/** One file of the pull request: every change, with three lines around it. */
-function FileDiff({ path, status, diff, tooLarge }: { path: string; status: string; diff: LineDiff | undefined; tooLarge: boolean }) {
-  const rows = useMemo(() => (diff ? previewLines(diff, 3, Number.MAX_SAFE_INTEGER) : []), [diff]);
+interface Row {
+  kind: "same" | "add" | "del";
+  text: string;
+  /** The line in the new file (same, add), or in the old one (del). */
+  number: number;
+  newNumber: number | null;
+}
+
+/** Every change of a file, with three lines around it; null marks the lines left out. */
+function rowsOf(diff: LineDiff): (Row | null)[] {
+  const rows: Row[] = [];
+  let next = 1;
+  for (const line of diff.lines) {
+    if (line.kind === "del") {
+      rows.push({ kind: "del", text: line.text, number: line.number, newNumber: null });
+    } else {
+      rows.push({ kind: line.kind, text: line.text, number: next, newNumber: next });
+      next += 1;
+    }
+  }
+  const keep = new Set<number>();
+  rows.forEach((row, index) => {
+    if (row.kind !== "same") {
+      for (let near = index - 3; near <= index + 3; ++near) {
+        keep.add(near);
+      }
+    }
+  });
+  const shown: (Row | null)[] = [];
+  let previous = -1;
+  rows.forEach((row, index) => {
+    if (!keep.has(index)) {
+      return;
+    }
+    if (previous !== -1 && index !== previous + 1) {
+      shown.push(null);
+    }
+    shown.push(row);
+    previous = index;
+  });
+  return shown;
+}
+
+/** The review's notes on a file, by line: their number on the left, in the note's colour. */
+type Marks = Map<number, ReviewNote[]>;
+
+function marksOf(review: Review | undefined, path: string): Marks {
+  const marks: Marks = new Map();
+  for (const note of review?.notes ?? []) {
+    if (note.file === path && note.line && note.kind !== "fine") {
+      marks.set(note.line, [...(marks.get(note.line) ?? []), note]);
+    }
+  }
+  return marks;
+}
+
+function noteTone(note: ReviewNote): string {
+  return note.kind === "problem" ? "bg-signal-line text-white" : "bg-warn text-[#1a1408]";
+}
+
+/** One file of the pull request: every change, with three lines around it, and the review's marks. */
+function FileDiff({ path, status, diff, tooLarge, review }: { path: string; status: string; diff: LineDiff | undefined; tooLarge: boolean; review: Review | undefined }) {
+  const rows = useMemo(() => (diff ? rowsOf(diff) : []), [diff]);
+  const marks = useMemo(() => marksOf(review, path), [review, path]);
   return (
     <section aria-label={path} className="border-b border-rule">
       <h3 className="sticky top-0 z-[1] flex items-center gap-2.5 border-b border-rule bg-raised px-4 py-2">
@@ -224,21 +341,221 @@ function FileDiff({ path, status, diff, tooLarge }: { path: string; status: stri
         <p className="px-4 py-3 text-[13px] text-muted">Larger than 1 MB: open it in the editor to read it.</p>
       ) : (
         <div className="overflow-x-auto py-1 font-[family-name:var(--font-mono)] text-[13.3px] leading-[1.75]">
-          {rows.map((line, index) =>
-            line === null ? (
-              <div key={index} className="px-4 text-faint">
-                ⋯
+          {rows.map((row, index) => {
+            if (row === null) {
+              return (
+                <div key={index} className="px-4 text-faint">
+                  ⋯
+                </div>
+              );
+            }
+            const notes = row.newNumber !== null ? marks.get(row.newNumber) : undefined;
+            const marked = notes?.some((note) => note.kind === "problem") ? "shadow-[inset_3px_0_0_var(--color-signal-line)]" : notes ? "shadow-[inset_3px_0_0_var(--color-warn)]" : "";
+            return (
+              <div
+                key={index}
+                data-line={row.newNumber !== null ? `${path}:${row.newNumber}` : undefined}
+                className={`flex whitespace-pre ${row.kind === "add" ? "bg-ok/12 text-ink" : row.kind === "del" ? "bg-signal-line/12 text-muted" : "text-muted"} ${marked}`}
+              >
+                <span className="inline-block w-[52px] shrink-0 pr-3 text-right text-faint select-none">{row.number}</span>
+                <span className="inline-block w-5 shrink-0 text-faint select-none">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
+                <span className={row.kind === "del" ? "line-through decoration-signal-line/60" : ""}>{row.text}</span>
+                {notes?.map((note) => (
+                  <span key={note.id} aria-label={`Note ${note.id}`} className={`ml-3 inline-flex h-[18px] min-w-[18px] items-center justify-center self-center rounded-full px-1 font-[family-name:Inter] text-[11px] font-bold ${noteTone(note)}`}>
+                    {note.id}
+                  </span>
+                ))}
               </div>
-            ) : (
-              <div key={index} className={`flex whitespace-pre ${line.kind === "add" ? "bg-ok/12 text-ink" : line.kind === "del" ? "bg-signal-line/12 text-muted" : "text-muted"}`}>
-                <span className="inline-block w-[52px] shrink-0 pr-3 text-right text-faint select-none">{line.number}</span>
-                <span className="inline-block w-5 shrink-0 text-faint select-none">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : ""}</span>
-                <span className={line.kind === "del" ? "line-through decoration-signal-line/60" : ""}>{line.text}</span>
-              </div>
-            ),
-          )}
+            );
+          })}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Scrolls the code to a note's line and makes it blink once. */
+function showLine(note: ReviewNote) {
+  if (!note.file || !note.line) {
+    return;
+  }
+  const row = [...document.querySelectorAll<HTMLElement>("[data-line]")].find((element) => element.dataset.line === `${note.file}:${note.line}`);
+  if (row) {
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    row.animate([{ backgroundColor: "color-mix(in srgb, var(--color-warn) 35%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1400 });
+  }
+}
+
+/** Who should review: one of the project's agents, or a new review agent with a chosen model. */
+function AskForReview({ tab, label = "Ask for a review" }: { tab: AgentTab; label?: string }) {
+  const tabs = useStore((state) => state.tabs);
+  const chatgptModels = useStore((state) => state.chatgptModels);
+  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const request = useReviewStore((state) => state.request);
+  const others = tabs.filter((candidate) => candidate.id !== tab.id);
+  const pick = (reviewer: Reviewer, close: () => void) => {
+    close();
+    void request(tab.id, reviewer);
+  };
+  return (
+    <Dropdown
+      width={320}
+      trigger={({ open, toggle }) => (
+        <button className={`ghost-button ${open ? "!border-ink !text-ink" : ""}`} onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+          {label} ▾
+        </button>
+      )}
+    >
+      {(close) => (
+        <>
+          <p className="label px-4 pt-1 pb-1.5 !text-[10.5px] !text-faint">Who reviews</p>
+          {others.map((agent) => (
+            <button key={agent.id} role="menuitem" onClick={() => pick({ kind: "agent", tabId: agent.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
+              <span className="truncate">{agent.name}</span>
+              <span className="shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-faint">{models.find((model) => model.id === agent.model)?.label ?? agent.model}</span>
+            </button>
+          ))}
+          {others.length > 0 && <MenuRule />}
+          <p className="label px-4 pt-1 pb-1.5 !text-[10.5px] !text-faint">A new review agent</p>
+          {models.map((model) => (
+            <button key={`${model.provider}:${model.id}`} role="menuitem" onClick={() => pick({ kind: "new", provider: model.provider, model: model.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
+              <span>{model.label}</span>
+              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : "ChatGPT plan"}</span>
+            </button>
+          ))}
+          <p className="px-4 pt-1.5 pb-1 text-[12px] leading-relaxed text-faint">It reads {tab.name}'s branch only and changes nothing.</p>
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+function NoteCard({ tab, note }: { tab: AgentTab; note: ReviewNote }) {
+  const act = useReviewStore((state) => state.act);
+  const [answer, setAnswer] = useState("");
+  const busy = BUSY.has(tab.status);
+  const done = note.status !== "open";
+  const tone = note.kind === "problem" ? "border-signal-line/50 bg-signal-line/6" : note.kind === "question" ? "border-warn/45 bg-warn/5" : "border-rule";
+  const heading = note.kind === "problem" ? "Probably wrong" : note.kind === "question" ? "Question for you" : "Looks fine";
+  return (
+    <article aria-label={`${heading} ${note.id}`} className={`flex flex-col gap-1.5 rounded-[8px] border px-4 py-3 ${tone} ${done ? "opacity-60" : ""}`}>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+        {note.kind !== "fine" && <span className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] font-bold ${noteTone(note)}`}>{note.id}</span>}
+        <span className={`font-semibold ${note.kind === "problem" ? "text-signal" : note.kind === "question" ? "text-warn" : "text-ok"}`}>{heading}</span>
+        {note.file && (
+          <>
+            <span>·</span>
+            <button className="font-[family-name:var(--font-mono)] text-[12.5px] text-ink underline decoration-rule-strong underline-offset-[3px] hover:decoration-ink" onClick={() => showLine(note)}>
+              {note.file}
+              {note.line ? `, line ${note.line}` : ""}
+            </button>
+          </>
+        )}
+      </div>
+      <p className={`text-[14.5px] leading-relaxed whitespace-pre-wrap ${note.kind === "fine" ? "text-muted" : "text-soft"}`}>{note.text}</p>
+      {note.status === "sent" && <p className="text-[12.5px] text-muted">Sent to {tab.name}.</p>}
+      {note.status === "dismissed" && <p className="text-[12.5px] text-muted">You said it is fine.</p>}
+      {note.status === "answered" && <p className="text-[12.5px] text-muted">You answered: {note.answer}</p>}
+      {!done && note.kind === "problem" && (
+        <div className="mt-1 flex flex-wrap gap-2">
+          <button className="ghost-button" disabled={busy} title={busy ? `${tab.name} is working` : undefined} onClick={() => void act(tab.id, note, "fix")}>
+            Ask {tab.name} to fix it
+          </button>
+          <button className="ghost-button" onClick={() => void act(tab.id, note, "dismiss")}>
+            It's fine, ignore
+          </button>
+        </div>
+      )}
+      {!done && note.kind === "question" && (
+        <form
+          className="mt-1 flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (answer.trim()) {
+              void act(tab.id, note, "answer", answer);
+            }
+          }}
+        >
+          <input
+            aria-label={`Your answer to question ${note.id}`}
+            value={answer}
+            onChange={(event) => setAnswer(event.target.value)}
+            placeholder={`Your answer (goes to ${tab.name})`}
+            className="min-w-0 flex-1 rounded-[5px] border border-rule-strong bg-transparent px-3 py-1.5 text-[14px] text-ink outline-none focus:border-ink"
+          />
+          <button type="submit" className="ghost-button" disabled={busy || !answer.trim()}>
+            Send
+          </button>
+        </form>
+      )}
+    </article>
+  );
+}
+
+function ReviewPanel({ tab }: { tab: AgentTab }) {
+  const review = useReviewStore((state) => state.reviews[tab.id]);
+  const running = useReviewStore((state) => state.running[tab.id]);
+  const failure = useReviewStore((state) => state.failures[tab.id]);
+  const stage = useReviewStore((state) => reviewStage(tab.id, state));
+  const stop = useReviewStore((state) => state.stop);
+  const chatgptModels = useStore((state) => state.chatgptModels);
+  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const canAsk = !BUSY.has(tab.status) && tab.changes.length > 0;
+
+  if (running) {
+    return (
+      <section aria-label="Review" className="flex flex-col gap-2">
+        <h3 className="label !text-[11px]">Review</h3>
+        <p className="flex items-center gap-2.5 text-[14px] text-soft">
+          <span className="spinner" />
+          {running.reviewer || "An agent"} is reviewing…
+          <button className="text-action !text-[11px]" onClick={() => void stop(tab.id)}>
+            Stop
+          </button>
+        </p>
+        {running.activity && <p className="truncate font-[family-name:var(--font-mono)] text-[12.5px] text-faint">{running.activity}</p>}
+      </section>
+    );
+  }
+  if (!review) {
+    return (
+      <section aria-label="Review" className="flex flex-col items-start gap-2.5">
+        <h3 className="label !text-[11px]">Review</h3>
+        <p className="text-[14px] text-muted">Not reviewed yet. Another agent can read these changes and tell you, in plain words, what looks wrong and what it had to assume.</p>
+        {failure && <p className="text-[13.5px] text-signal">The last review did not finish: {failure}</p>}
+        {canAsk && <AskForReview tab={tab} />}
+      </section>
+    );
+  }
+  const problems = review.notes.filter((note) => note.kind === "problem").length;
+  const questions = review.notes.filter((note) => note.kind === "question").length;
+  const counts = [problems > 0 ? (problems === 1 ? "1 problem" : `${problems} problems`) : "", questions > 0 ? (questions === 1 ? "1 question" : `${questions} questions`) : ""].filter(Boolean).join(", ");
+  // Problems first, then questions, then what is fine.
+  const order = { problem: 0, question: 1, fine: 2 };
+  const notes = [...review.notes].sort((left, right) => order[left.kind] - order[right.kind]);
+  return (
+    <section aria-label="Review" className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h3 className="label !text-[11px]">
+          Review <span className="font-normal tracking-normal normal-case">by {review.reviewer} · {models.find((model) => model.id === review.model)?.label ?? review.model}{review.costUsd !== null ? ` · ${formatUsd(review.costUsd)}` : ""}</span>
+        </h3>
+        {stage === "problems" ? (
+          <p className="text-[17px] font-semibold text-signal">✗ Something is wrong{counts ? ` — ${counts}` : ""}</p>
+        ) : stage === "outdated" ? (
+          <p className="text-[17px] font-semibold text-warn">◐ {tab.name} changed the code after this review</p>
+        ) : (
+          <p className="text-[17px] font-semibold text-ok">✓ Looks right{counts ? ` — ${counts}` : ""}</p>
+        )}
+        {review.summary && <p className="text-[14px] leading-relaxed text-soft">{review.summary}</p>}
+        {canAsk && (
+          <div className="mt-1">
+            <AskForReview tab={tab} label="Review again" />
+          </div>
+        )}
+      </div>
+      {notes.map((note) => (
+        <NoteCard key={note.id} tab={tab} note={note} />
+      ))}
     </section>
   );
 }
@@ -255,6 +572,8 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
   const [error, setError] = useState("");
   const target = plan.target ?? "?";
   const failing = tab.verification.some((step) => step.status === "fail" || step.status === "missing");
+  const stage = useReviewStore((state) => reviewStage(tab.id, state));
+  const openProblems = useReviewStore((state) => state.reviews[tab.id]?.notes.filter((note) => note.kind === "problem" && note.status === "open").length ?? 0);
   const commands = github
     ? [`git commit -m "${title}"   (on ${plan.branch})`, `git push -u origin ${plan.branch}`, plan.githubCli ? `gh pr create --base ${target} --head ${plan.branch}` : "then GitHub's page to open the pull request"]
     : [`git commit -m "${title}"   (on ${plan.branch})`, `git merge --no-ff ${plan.branch}   (into ${target})`, ...(push ? [`git push origin ${target}`] : [])];
@@ -299,6 +618,8 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
       >
         <h2 className="text-[17px] font-semibold">{heading}</h2>
         {failing && <p className="text-[13.5px] text-signal">The build or the tests failed on this branch.</p>}
+        {stage === "problems" && <p className="text-[13.5px] text-signal">The review says something is wrong ({openProblems === 1 ? "1 problem" : `${openProblems} problems`} not resolved).</p>}
+        {stage === "none" && <p className="text-[13.5px] text-muted">No agent has reviewed these changes.</p>}
         {!plan.identity && <p className="text-[13.5px] text-signal">git does not know your name and email yet, which the commits carry: set them with git config --global user.name and user.email.</p>}
         <label className="flex flex-col gap-1.5">
           <span className="text-[12.5px] text-muted">Commit message</span>
@@ -332,7 +653,7 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
             Cancel
           </button>
           <button type="submit" className="ink-button" disabled={busy || !title.trim() || !plan.target}>
-            {busy ? "Working…" : github ? "Push and open" : push ? "Merge and push" : "Merge"}
+            {busy ? "Working…" : github ? "Push and open" : push ? (stage === "problems" ? "Merge and push anyway" : "Merge and push") : stage === "problems" ? "Merge anyway" : "Merge"}
           </button>
         </div>
       </form>
@@ -346,6 +667,7 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
   const resetChanges = useStore((state) => state.resetChanges);
   const setNotice = useStore((state) => state.setNotice);
   const diffs = useDiffs(tab);
+  const review = useReviewStore((state) => state.reviews[tab.id]);
   const [plan, setPlan] = useState<PullPlan | null>(null);
   const [confirming, setConfirming] = useState<Confirming>(null);
   const busy = BUSY.has(tab.status);
@@ -399,17 +721,14 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
         <div aria-label="Code" className="min-h-0 overflow-y-auto border-r border-rule">
           {tab.changes.length === 0 && <p className="px-5 py-4 text-[14px] text-muted">{busy ? "The agent is still working." : "Nothing left to merge: these changes were merged or thrown away."}</p>}
           {tab.changes.map((change) => (
-            <FileDiff key={change.path} path={change.path} status={change.status} diff={diffs.get(change.path)} tooLarge={change.too_large} />
+            <FileDiff key={change.path} path={change.path} status={change.status} diff={diffs.get(change.path)} tooLarge={change.too_large} review={review} />
           ))}
         </div>
         <div aria-label="About this pull request" className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 py-4">
-          <section className="flex flex-col gap-2">
-            <h3 className="label !text-[11px]">Review</h3>
-            <p className="text-[14px] text-muted">Not reviewed yet.</p>
-          </section>
+          <ReviewPanel tab={tab} />
           <section className="flex flex-col gap-2">
             <h3 className="label !text-[11px]">What {tab.name} was asked</h3>
-            <p className="text-[14px] leading-relaxed whitespace-pre-wrap text-soft">{tab.messages.find((message) => message.role === "user")?.text ?? tab.prompt}</p>
+            <p className="text-[14px] leading-relaxed whitespace-pre-wrap text-soft">{taskOf(tab) || "—"}</p>
           </section>
           {summary && (
             <section className="flex flex-col gap-2">
@@ -444,25 +763,23 @@ export function PullRequests() {
   const setPulls = useUiStore((state) => state.setPulls);
   const projectRoot = useStore((state) => state.projectRoot);
   const tabs = useStore((state) => state.tabs);
-  const [history, setHistory] = useState<PullRecord[]>([]);
-
-  const loadHistory = useCallback(() => {
-    if (!projectRoot) {
-      setHistory([]);
-      return;
-    }
-    api
-      .pullHistory(projectRoot)
-      .then(setHistory)
-      .catch(() => setHistory([]));
-  }, [projectRoot]);
-  useEffect(loadHistory, [loadHistory]);
+  const history = useReviewStore((state) => state.history);
+  const loadHistory = useReviewStore((state) => state.loadHistory);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory, projectRoot]);
+  // Reviews, and whether each still matches its changes: again whenever an agent's changes change.
+  const changeKey = tabs.map((tab) => `${tab.id}:${tab.status}:${tab.changes.length}:${tab.changes.map((change) => change.modified.length).join(",")}`).join("|");
+  const loadReviews = useReviewStore((state) => state.load);
+  useEffect(() => {
+    void loadReviews();
+  }, [loadReviews, projectRoot, changeKey]);
 
   const open = pulls?.pull ? tabs.find((tab) => tab.id === pulls.pull) : undefined;
   return (
     <main aria-label="Tasks and pull requests" className="panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {open ? (
-        <Detail tab={open} onMerged={loadHistory} />
+        <Detail tab={open} onMerged={() => void loadHistory()} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 py-4">
           <div className="flex items-center gap-3">
@@ -481,6 +798,9 @@ export function PullRequests() {
 }
 
 /** How many pull requests wait, for the button in the title bar. */
-export function useWaitingPulls(): number {
-  return useStore((state) => state.tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0).length);
+export function useWaitingPulls(): { count: number; problems: number } {
+  const tabs = useStore((state) => state.tabs);
+  const reviewState = useReviewStore((state) => state);
+  const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
+  return { count: open.length, problems: open.filter((tab) => reviewStage(tab.id, reviewState) === "problems").length };
 }

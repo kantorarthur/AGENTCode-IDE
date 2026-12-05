@@ -44,6 +44,8 @@ export interface ChatMessage {
   /** Agent replies: what this reply cost (null on the ChatGPT plan). */
   costUsd?: number | null;
   failed?: boolean;
+  /** A message the IDE wrote for the user from a review's note (not the agent's task). */
+  fromReview?: boolean;
 }
 
 /** A deployed agent: its own worktree, model, skills and one conversation. */
@@ -78,6 +80,9 @@ export interface AgentTab {
   /** Set when the project config has commands the user must trust before they run. */
   trustRequest: TrustRequest | null;
   changes: ChangedFile[];
+  /** When its last changes were accepted, merged or thrown away: its pull request is what it was
+   *  asked after that (ms since 1970; 0 for all of the chat). */
+  pullSince: number;
   selectedFile: string | null;
   error: string | null;
 }
@@ -184,7 +189,9 @@ interface State {
   refreshLint: () => Promise<void>;
   refreshForecast: () => Promise<void>;
   deployAgent: (name: string, model: string, skills: string[]) => Promise<string | null>;
-  sendMessage: (tabId: string) => Promise<void>;
+  /** Sends the agent's draft (the prompt box for the selected agent), or `text` when given:
+   *  then the draft is left as it is. */
+  sendMessage: (tabId: string, text?: string, fromReview?: boolean) => Promise<void>;
   setAgentSkills: (tabId: string, skills: string[]) => void;
   newChat: (tabId: string) => void;
   resetChanges: (tabId: string) => Promise<void>;
@@ -267,11 +274,13 @@ interface SavedAgent {
   skillsSent?: string[];
   messages: ChatMessage[];
   costUsd: number | null;
+  pullSince?: number;
 }
 
 function newTab(agent: SavedAgent): AgentTab {
   return {
     ...agent,
+    pullSince: agent.pullSince ?? 0,
     skillsSent: agent.skillsSent ?? (agent.started ? agent.skills : []),
     prompt: "",
     status: "idle",
@@ -301,8 +310,8 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd };
+  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince };
 }
 
 /** Skills turned on or off during a conversation: the agent is told with the next message, since
@@ -331,7 +340,7 @@ function mergeSkills(builtins: SkillInfo[], user: UserSkills): SkillInfo[] {
 }
 
 /** What an agent's skills add to its system prompt. */
-function skillInstructions(skillIds: string[], catalog: SkillInfo[]): string {
+export function skillInstructions(skillIds: string[], catalog: SkillInfo[]): string {
   const texts = skillIds.map((id) => catalog.find((skill) => skill.id === id)?.content ?? "").filter((text) => text.trim() !== "");
   return texts.length === 0 ? "" : `# Skills for this agent\n\nFollow these rules in this project.\n\n${texts.join("\n\n---\n\n")}\n`;
 }
@@ -671,11 +680,11 @@ export const useStore = create<State>((set, get) => {
       return tab.id;
     },
 
-    sendMessage: async (tabId) => {
+    sendMessage: async (tabId, given, fromReview) => {
       const { projectRoot, tokenCount, settings, skillCatalog } = get();
       // The selected agent's message is `prompt`; another agent's is its draft.
       const selected = tabId === get().activeTabId;
-      const prompt = selected ? get().prompt : (get().drafts[tabId] ?? "");
+      const prompt = given ?? (selected ? get().prompt : (get().drafts[tabId] ?? ""));
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const text = prompt.trim();
       if (!projectRoot || !tab || !text || ["starting", "running", "verifying"].includes(tab.status)) {
@@ -693,11 +702,12 @@ export const useStore = create<State>((set, get) => {
         error: null,
         activity: [],
         skillsSent: current.skills,
-        messages: [...current.messages, ...(note ? [{ role: "note" as const, text: note, at: Date.now() }] : []), { role: "user", text, at: Date.now() }],
+        messages: [...current.messages, ...(note ? [{ role: "note" as const, text: note, at: Date.now() }] : []), { role: "user", text, at: Date.now(), ...(fromReview ? { fromReview: true } : {}) }],
       }));
-      if (selected) {
+      // A message from elsewhere (a review's note) leaves the draft as it is.
+      if (given === undefined && selected) {
         set({ prompt: "", lint: null, forecasts: {}, tokenCount: null });
-      } else {
+      } else if (given === undefined) {
         set((state) => ({ drafts: { ...state.drafts, [tabId]: "" } }));
       }
       saveAgents();
@@ -709,7 +719,7 @@ export const useStore = create<State>((set, get) => {
           prompt: skillChange ? `${skillChange}\n\n---\n\n${text}` : text,
           projectRoot,
           planOnly: false,
-          promptTokens: tokenCount?.tokens ?? 0,
+          promptTokens: given !== undefined ? 0 : (tokenCount?.tokens ?? 0),
           cliPath: settings.cliPath || null,
           codexPath: settings.codexPath || null,
           sessionId: tab.provider === ANTHROPIC_PROVIDER ? tab.sessionId : null,
@@ -742,7 +752,8 @@ export const useStore = create<State>((set, get) => {
       }
       try {
         await api.resetAgentChanges(projectRoot, tabId);
-        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
+        saveAgents();
       } catch (error) {
         set({ alert: errorText(error) });
       }
@@ -1101,7 +1112,8 @@ export const useStore = create<State>((set, get) => {
       const result = await api.acceptAgent(projectRoot, tabId, force);
       if (result.conflicts.length === 0) {
         // The agent stays; what it changed is its new starting point.
-        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+        updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
+        saveAgents();
         set({ notice: `Applied ${result.applied.length} file(s) to your project.` });
         void get().openProject(projectRoot);
         // Open editors that have no unsaved edits pick up the agent's version.
@@ -1122,7 +1134,8 @@ export const useStore = create<State>((set, get) => {
       }
       const merged = await api.pullMerge(projectRoot, tabId, tab.name, title, push);
       // As after Accept: the agent goes on from its merged state, and editors show the merged files.
-      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
+      saveAgents();
       void get().openProject(projectRoot);
       for (const file of get().openFiles) {
         if (merged.record.files.includes(file.path) && file.content === file.savedContent) {
@@ -1139,7 +1152,8 @@ export const useStore = create<State>((set, get) => {
         throw new Error("No such agent");
       }
       const record = await api.pullGithub(projectRoot, tabId, tab.name, title, body);
-      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle" }));
+      updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
+      saveAgents();
       return record;
     },
 

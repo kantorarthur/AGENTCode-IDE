@@ -26,6 +26,8 @@ pub struct Run {
     pub thread_id: Option<String>,
     /// The agent's skills, as developer instructions.
     pub instructions: String,
+    /// Developer instructions that replace both of the above (a review asks for its own answer).
+    pub override_instructions: Option<String>,
 }
 
 /// What the runner reports back to the agent manager.
@@ -165,7 +167,9 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
             "approvalPolicy": "never",
             "sandbox": if job.plan_only { "read-only" } else { "workspace-write" },
         });
-        if job.plan_only {
+        if let Some(instructions) = &job.override_instructions {
+            thread_params["developerInstructions"] = Value::String(instructions.clone());
+        } else if job.plan_only {
             thread_params["developerInstructions"] = Value::String(PLAN_ONLY_INSTRUCTIONS.to_string());
         } else if !job.instructions.is_empty() {
             thread_params["developerInstructions"] = Value::String(job.instructions.clone());
@@ -273,7 +277,7 @@ mod live_tests {
         let Ok(cli) = resolve_cli(None) else { return };
         let directory = std::env::temp_dir();
         let (stop_sender, stop_receiver) = oneshot::channel();
-        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true, thread_id: None, instructions: String::new() };
+        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true, thread_id: None, instructions: String::new(), override_instructions: None };
         let stopper = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(8)).await;
             let _ = stop_sender.send(());

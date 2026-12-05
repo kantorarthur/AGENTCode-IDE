@@ -111,7 +111,7 @@ fn emit(app: &AppHandle, tab_id: &str, kind: &str, payload: Value) {
     );
 }
 
-fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
     if let Some(path) = cli_path.filter(|path| !path.trim().is_empty()) {
         return Ok(PathBuf::from(path));
     }
@@ -325,6 +325,7 @@ impl AgentManager {
                 plan_only: args.plan_only,
                 thread_id: args.thread_id.clone(),
                 instructions: args.instructions.clone(),
+                override_instructions: None,
             };
             let mut result = None;
             let outcome = codex_agent::run(job, stop_receiver, |event| match event {

@@ -295,6 +295,46 @@ export interface GitBranch {
   behind: number;
 }
 
+/** One note of a review: "problem" (probably wrong), "question" (an assumption to confirm), "fine". */
+export interface ReviewNote {
+  id: number;
+  kind: "problem" | "question" | "fine";
+  file: string | null;
+  /** In the new version of the file. */
+  line: number | null;
+  text: string;
+  status: "open" | "dismissed" | "sent" | "answered";
+  answer: string | null;
+}
+
+/** A pull request's review by another agent (see review.rs). */
+export interface Review {
+  tabId: string;
+  reviewer: string;
+  model: string;
+  verdict: "problems" | "looksRight";
+  summary: string;
+  notes: ReviewNote[];
+  diffHash: string;
+  costUsd: number | null;
+  at: number;
+  /** The agent's changes changed after this review. */
+  outdated: boolean;
+}
+
+export interface ReviewRequest {
+  projectRoot: string;
+  tabId: string;
+  author: string;
+  task: string;
+  reviewer: string;
+  provider: string;
+  model: string;
+  instructions: string;
+  cliPath: string | null;
+  codexPath: string | null;
+}
+
 /** What merging an agent's pull request would do (see pulls.rs). */
 export interface PullPlan {
   /** The branch the project is on; null when HEAD is detached. */
@@ -494,6 +534,10 @@ export const api = {
   pullGithub: (projectRoot: string, tabId: string, agent: string, title: string, body: string) => invoke<PullRecord>("pull_github", { projectRoot, tabId, agent, title, body }),
   pullHistory: (projectRoot: string) => invoke<PullRecord[]>("pull_history", { projectRoot }),
   openGithubPage: (url: string) => invoke<void>("open_github_page", { url }),
+  reviewStart: (request: ReviewRequest) => invoke<void>("review_start", { request }),
+  reviewStop: (tabId: string) => invoke<boolean>("review_stop", { tabId }),
+  reviewsLoad: (projectRoot: string) => invoke<{ reviews: Review[]; running: string[] }>("reviews_load", { projectRoot }),
+  reviewNote: (projectRoot: string, tabId: string, note: number, status: ReviewNote["status"], answer: string | null) => invoke<void>("review_note", { projectRoot, tabId, note, status, answer }),
   readFile: (projectRoot: string, path: string) => invoke<OpenedFile>("read_project_file", { projectRoot, path }),
   writeFile: (projectRoot: string, path: string, content: string, expectedModifiedMs: number | null) =>
     invoke<number>("write_project_file", { projectRoot, path, content, expectedModifiedMs }),
