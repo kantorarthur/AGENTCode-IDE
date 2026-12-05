@@ -2,6 +2,7 @@ import { useState } from "react";
 import { chooseProject, forgetProject, recentProjects } from "../lib/project";
 import { useStore } from "../store";
 import { SectionLabel } from "./ui";
+import { useBinding } from "../lib/shortcuts";
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -30,6 +31,7 @@ function Action({ label, detail, shortcut, onClick, primary = false }: { label: 
 
 /** The start page, in the editor area while no project is open. */
 export function Welcome() {
+  const openBinding = useBinding("project.open");
   const apiKeySet = useStore((state) => state.apiKeySet);
   const chatgpt = useStore((state) => state.chatgpt);
   const setSettingsOpen = useStore((state) => state.setSettingsOpen);
@@ -56,9 +58,9 @@ export function Welcome() {
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-2">
           <section className="flex flex-col gap-3">
             <SectionLabel tone="ink">Start</SectionLabel>
-            <Action primary label="Open project…" detail="A folder on this computer, any language" shortcut="Ctrl+O" onClick={() => void chooseProject()} />
-            <Action label="Connect agents" detail="Anthropic API key or your ChatGPT plan" onClick={() => setSettingsOpen(true)} />
-            <Action label="Toolchain and language profiles" detail="Compilers, Build and Run commands, language servers" onClick={() => setSettingsOpen(true)} />
+            <Action primary label="Open project…" detail="A folder on this computer, any language" shortcut={openBinding} onClick={() => void chooseProject()} />
+            <Action label="Connect agents" detail="Anthropic API key or your ChatGPT plan" onClick={() => setSettingsOpen(true, "agents")} />
+            <Action label="Toolchain and language profiles" detail="Compilers, Build and Run commands, language servers" onClick={() => setSettingsOpen(true, "toolchain")} />
 
             <div className="flex flex-col gap-2 pt-4">
               <SectionLabel tone="ink">Agents</SectionLabel>

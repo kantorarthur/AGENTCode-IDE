@@ -5,6 +5,7 @@ import { Splitter } from "./Splitter";
 import { useStore } from "../store";
 import { ProblemsView, useProblems } from "./ProblemsView";
 import { TerminalView } from "./TerminalView";
+import { useBinding, useShortcutLabel } from "../lib/shortcuts";
 
 const streamClass: Record<OutputChunk["stream"], string> = {
   stdout: "text-ink",
@@ -71,6 +72,8 @@ function MissingToolBanner({ missing }: { missing: MissingTool }) {
 
 /** Compile errors, program output and an input line for the program. */
 export function OutputPanel() {
+  const runLabel = useShortcutLabel("run.start", "Run");
+  const buildBinding = useBinding("run.build");
   const outputOpen = useRunStore((state) => state.outputOpen);
   const height = useRunStore((state) => state.outputHeight);
   const setHeight = useRunStore((state) => state.setOutputHeight);
@@ -210,7 +213,7 @@ export function OutputPanel() {
           className="min-h-0 flex-1 overflow-auto px-5 py-3 font-[family-name:var(--font-mono)] text-[13.5px] leading-[1.6] break-words whitespace-pre-wrap select-text"
         >
           {chunks.length === 0 && !running ? (
-            <span className="text-muted">Run (F5) builds and runs the file in the editor or the project chosen next to the button. Build: Ctrl+Shift+B.</span>
+            <span className="text-muted">{runLabel} builds and runs the file in the editor or the project chosen next to the button. {buildBinding ? `Build: ${buildBinding}.` : ""}</span>
           ) : (
             chunks.map((chunk, index) => (
               <span key={index} className={streamClass[chunk.stream]}>

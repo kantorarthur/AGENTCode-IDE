@@ -6,12 +6,17 @@ import { create } from "zustand";
 const LAYOUT_KEY = "agentic-ide.layout";
 export const PROJECT_PANEL_WIDTH = 390;
 export const AGENTS_PANEL_WIDTH = 450;
+/** The icon bars on the window's edges: this wide by default, wider when dragged (the icons keep their size). */
+export const RAIL_WIDTH = 46;
+export const RAIL_MAXIMUM = 360;
 
 interface Layout {
   projectPanel: number;
   agentsPanel: number;
   projectOpen: boolean;
   agentsOpen: boolean;
+  leftRail: number;
+  rightRail: number;
 }
 
 /** On a smaller window the side panels start narrower, so the chat keeps its room. */
@@ -23,8 +28,12 @@ export function defaultWidths(): { projectPanel: number; agentsPanel: number } {
   };
 }
 
+function railWidth(stored: unknown): number {
+  return typeof stored === "number" ? Math.min(RAIL_MAXIMUM, Math.max(RAIL_WIDTH, stored)) : RAIL_WIDTH;
+}
+
 function loadLayout(): Layout {
-  const fallback: Layout = { ...defaultWidths(), projectOpen: true, agentsOpen: true };
+  const fallback: Layout = { ...defaultWidths(), projectOpen: true, agentsOpen: true, leftRail: RAIL_WIDTH, rightRail: RAIL_WIDTH };
   try {
     const stored = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") as Partial<Layout>;
     return {
@@ -32,6 +41,8 @@ function loadLayout(): Layout {
       agentsPanel: typeof stored.agentsPanel === "number" ? stored.agentsPanel : fallback.agentsPanel,
       projectOpen: stored.projectOpen !== false,
       agentsOpen: stored.agentsOpen !== false,
+      leftRail: railWidth(stored.leftRail),
+      rightRail: railWidth(stored.rightRail),
     };
   } catch {
     return fallback;

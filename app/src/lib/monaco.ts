@@ -9,6 +9,7 @@ import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import profileSchema from "../../../core/profiles/profile.schema.json";
+import { bindingOf, commandsOf, useShortcuts } from "./shortcuts";
 
 // JSON, CSS, HTML, JavaScript and TypeScript have language services that run in their own workers;
 // every other language uses the generic editor worker for highlighting.
@@ -94,6 +95,91 @@ monaco.editor.defineTheme("agentic-graphite", {
 });
 
 loader.config({ monaco });
+
+// Keyboard shortcuts of the editor commands listed in Settings. Each listed command loses all of
+// Monaco's default keys and gets exactly the one shown in Settings, so what the list says is what
+// the keys do.
+const MONACO_KEYS: Record<string, monaco.KeyCode> = {
+  Space: monaco.KeyCode.Space,
+  Enter: monaco.KeyCode.Enter,
+  Escape: monaco.KeyCode.Escape,
+  Tab: monaco.KeyCode.Tab,
+  Backspace: monaco.KeyCode.Backspace,
+  Delete: monaco.KeyCode.Delete,
+  Insert: monaco.KeyCode.Insert,
+  Home: monaco.KeyCode.Home,
+  End: monaco.KeyCode.End,
+  PageUp: monaco.KeyCode.PageUp,
+  PageDown: monaco.KeyCode.PageDown,
+  Up: monaco.KeyCode.UpArrow,
+  Down: monaco.KeyCode.DownArrow,
+  Left: monaco.KeyCode.LeftArrow,
+  Right: monaco.KeyCode.RightArrow,
+  "/": monaco.KeyCode.Slash,
+  ".": monaco.KeyCode.Period,
+  ",": monaco.KeyCode.Comma,
+  "-": monaco.KeyCode.Minus,
+  "=": monaco.KeyCode.Equal,
+  "[": monaco.KeyCode.BracketLeft,
+  "]": monaco.KeyCode.BracketRight,
+  ";": monaco.KeyCode.Semicolon,
+  "'": monaco.KeyCode.Quote,
+  "`": monaco.KeyCode.Backquote,
+  "\\": monaco.KeyCode.Backslash,
+};
+
+/** "Ctrl+Shift+O" -> Monaco's number for it; null when a key has no Monaco code. */
+export function monacoKeybinding(binding: string): number | null {
+  const parts = binding.split("+");
+  const key = parts.pop() ?? "";
+  let code: monaco.KeyCode | undefined;
+  if (/^[A-Z]$/.test(key)) {
+    code = monaco.KeyCode[`Key${key}` as keyof typeof monaco.KeyCode];
+  } else if (/^[0-9]$/.test(key)) {
+    code = monaco.KeyCode[`Digit${key}` as keyof typeof monaco.KeyCode];
+  } else if (/^F([1-9]|1[0-9])$/.test(key)) {
+    code = monaco.KeyCode[key as keyof typeof monaco.KeyCode];
+  } else {
+    code = MONACO_KEYS[key];
+  }
+  if (code === undefined) {
+    return null;
+  }
+  let value: number = code;
+  if (parts.includes("Ctrl")) {
+    value |= monaco.KeyMod.CtrlCmd;
+  }
+  if (parts.includes("Shift")) {
+    value |= monaco.KeyMod.Shift;
+  }
+  if (parts.includes("Alt")) {
+    value |= monaco.KeyMod.Alt;
+  }
+  return value;
+}
+
+let editorShortcuts: monaco.IDisposable | null = null;
+
+function applyEditorShortcuts() {
+  const rules: monaco.editor.IKeybindingRule[] = [];
+  for (const command of commandsOf("editor")) {
+    // 0: no key, which removes every default key of the command.
+    rules.push({ keybinding: 0, command: `-${command.id}` });
+    const keybinding = monacoKeybinding(bindingOf(command.id));
+    if (keybinding !== null) {
+      rules.push({ keybinding, command: command.id, when: command.when });
+    }
+  }
+  editorShortcuts?.dispose();
+  editorShortcuts = monaco.editor.addKeybindingRules(rules);
+}
+
+applyEditorShortcuts();
+useShortcuts.subscribe((state, previous) => {
+  if (state.overrides !== previous.overrides) {
+    applyEditorShortcuts();
+  }
+});
 
 // Language profiles opened from Settings are checked against their schema as you type, with
 // completion for the field names.

@@ -6,7 +6,8 @@ import { useStore } from "./store";
 import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
 import { chooseProject } from "./lib/project";
-import { defaultWidths, useUiStore } from "./uiStore";
+import { defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
+import { matches, useShortcuts } from "./lib/shortcuts";
 import { TopBar } from "./components/TopBar";
 import { LeftRail, RightRail } from "./components/Rails";
 import { StatusBar } from "./components/StatusBar";
@@ -71,44 +72,50 @@ function AppShell() {
         useUiStore.getState().logNotice({ text: state.alert, kind: "error", at: Date.now() });
       }
     });
-    // F5 runs, Ctrl+Shift+B builds, Shift+F5 stops, Ctrl+P goes to a file: the usual IDE keys.
+    // Run, Build, Stop, Go to file, Open project: keys from Settings > Keyboard shortcuts. Caught
+    // before the editor sees them (capture phase), so they also work while typing code.
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "o") {
-        event.preventDefault();
-        void chooseProject();
+      if (event.defaultPrevented || useShortcuts.getState().recording) {
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "p" && useStore.getState().projectRoot) {
+      const take = () => {
         event.preventDefault();
-        useUiStore.getState().setQuickOpen(true);
+        event.stopPropagation();
+      };
+      if (matches(event, "project.open")) {
+        take();
+        void chooseProject();
         return;
       }
       if (!useStore.getState().projectRoot) {
         return;
       }
       const run = useRunStore.getState();
-      if (event.key === "F5" && event.shiftKey) {
-        event.preventDefault();
+      if (matches(event, "file.quickOpen")) {
+        take();
+        useUiStore.getState().setQuickOpen(true);
+      } else if (matches(event, "run.stop")) {
+        take();
         void run.stop();
-      } else if (event.key === "F5") {
-        event.preventDefault();
+      } else if (matches(event, "run.start")) {
+        take();
         if (!run.running) {
           void run.start(false);
         }
-      } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "b") {
-        event.preventDefault();
+      } else if (matches(event, "run.build")) {
+        take();
         if (!run.running) {
           void run.start(true);
         }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     const stopWatchingTheme = watchSystemTheme((theme) => useStore.getState().setSystemTheme(theme));
     return () => {
       for (const listener of listeners) {
         void listener.then((stop) => stop());
       }
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       stopWatchingTheme();
       stopLogging();
     };
@@ -119,16 +126,17 @@ function AppShell() {
       <TopBar />
       {/* Rails on both edges, and between them three floating panels: project, editor and chat, agents. */}
       <div className="flex min-h-0 flex-1">
-        <LeftRail />
+        <LeftRail width={layout.leftRail} />
+        {/* Dragging the edge of a rail widens it: the icons stay where they are and the panels move toward the middle. */}
+        <PaneSplitter label="Resize the left bar" side="left" value={layout.leftRail} onChange={(leftRail) => setLayout({ leftRail })} minimum={RAIL_WIDTH} maximum={RAIL_MAXIMUM} defaultValue={RAIL_WIDTH} />
         {layout.projectOpen && (
           <>
-            <div className="ml-1.5 flex min-h-0">
+            <div className="flex min-h-0">
               <Explorer width={layout.projectPanel} />
             </div>
             <PaneSplitter label="Resize the project panel" side="left" value={layout.projectPanel} onChange={(projectPanel) => setLayout({ projectPanel })} minimum={260} maximum={640} defaultValue={defaultWidths().projectPanel} />
           </>
         )}
-        {!layout.projectOpen && <div className="w-1.5 shrink-0" />}
         <AgentWorkspace />
         {layout.agentsOpen && (
           <>
@@ -136,8 +144,8 @@ function AppShell() {
             <RunPanel width={layout.agentsPanel} />
           </>
         )}
-        <div className="w-1.5 shrink-0" />
-        <RightRail />
+        <PaneSplitter label="Resize the right bar" side="right" value={layout.rightRail} onChange={(rightRail) => setLayout({ rightRail })} minimum={RAIL_WIDTH} maximum={RAIL_MAXIMUM} defaultValue={RAIL_WIDTH} />
+        <RightRail width={layout.rightRail} />
       </div>
       <StatusBar />
       {notice && (

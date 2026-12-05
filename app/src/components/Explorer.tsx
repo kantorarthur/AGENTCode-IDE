@@ -4,6 +4,7 @@ import { colorLanguageForPath, isSourceLanguage, languageColor } from "../lib/fi
 import { formatTokens, formatUsd } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { chooseProject } from "../lib/project";
+import { useShortcutLabel } from "../lib/shortcuts";
 import { todaySpend, useSpend } from "../lib/spend";
 import { useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
@@ -103,6 +104,7 @@ function agentSummary(tabs: AgentTab[]): string {
 
 /** The open project and its files, with the buttons to open or switch projects. */
 export function Explorer({ width }: { width: number }) {
+  const openLabel = useShortcutLabel("project.open", "Open a folder");
   const projectRoot = useStore((state) => state.projectRoot);
   const scan = useStore((state) => state.scan);
   const scanning = useStore((state) => state.scanning);
@@ -190,7 +192,7 @@ export function Explorer({ width }: { width: number }) {
         </button>
       </div>
       <div className="flex gap-2 px-4 pb-3">
-        <button className="pane-button primary" onClick={() => void chooseProject()} title="Open a folder (Ctrl+O)">
+        <button className="pane-button primary" onClick={() => void chooseProject()} title={openLabel}>
           <Icon name="plus" size={15} />
           Add project
         </button>

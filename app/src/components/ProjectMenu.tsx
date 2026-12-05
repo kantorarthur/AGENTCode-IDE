@@ -3,6 +3,7 @@ import { chooseProject, forgetProject, recentProjects } from "../lib/project";
 import { useStore } from "../store";
 import { Icon } from "./icons";
 import { MenuItem, MenuRule, ProjectBadge } from "./ui";
+import { useBinding } from "../lib/shortcuts";
 
 export function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -12,6 +13,7 @@ const samePath = (first: string, second: string) => first.replace(/[\\/]+$/, "")
 
 /** The other recent projects, then "Open folder…": the content of the project switchers. */
 export function ProjectMenuItems({ close }: { close: () => void }) {
+  const openBinding = useBinding("project.open");
   const projectRoot = useStore((state) => state.projectRoot);
   const openProject = useStore((state) => state.openProject);
   const [recent, setRecent] = useState(recentProjects);
@@ -57,7 +59,7 @@ export function ProjectMenuItems({ close }: { close: () => void }) {
       >
         <Icon name="folder" size={16} className="text-soft" />
         Open folder…
-        <span className="ml-auto font-[family-name:var(--font-mono)] text-[12px] text-faint">Ctrl+O</span>
+        <span className="ml-auto font-[family-name:var(--font-mono)] text-[12px] text-faint">{openBinding}</span>
       </MenuItem>
     </>
   );

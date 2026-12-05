@@ -5,6 +5,7 @@ import { chooseProject } from "../lib/project";
 import { useStore } from "../store";
 import { useUiStore } from "../uiStore";
 import { Icon } from "./icons";
+import { useShortcutLabel } from "../lib/shortcuts";
 import { LanguageServers } from "./LanguageServers";
 import { folderName, ProjectMenuItems } from "./ProjectMenu";
 import { RunToolbar } from "./RunToolbar";
@@ -48,6 +49,8 @@ function useBranch(projectRoot: string | null): string | null {
 }
 
 export function TopBar() {
+  const openLabel = useShortcutLabel("project.open", "Open a folder");
+  const goToFileLabel = useShortcutLabel("file.quickOpen", "Go to file");
   const projectRoot = useStore((state) => state.projectRoot);
   const detection = useStore((state) => state.detection);
   const tabs = useStore((state) => state.tabs);
@@ -87,7 +90,7 @@ export function TopBar() {
           {(close) => <ProjectMenuItems close={close} />}
         </Dropdown>
       ) : (
-        <button className={chip} onClick={() => void chooseProject()} title="Open a folder (Ctrl+O)">
+        <button className={chip} onClick={() => void chooseProject()} title={openLabel}>
           <Icon name="folder" size={16} />
           Open project…
         </button>
@@ -137,7 +140,7 @@ export function TopBar() {
         <Icon name="plus" size={16} />
         <span className="hidden min-[1500px]:inline">Deploy agent</span>
       </button>
-      <button aria-label="Go to file" title="Go to file (Ctrl+P)" disabled={!projectRoot} onClick={() => setQuickOpen(true)} className="icon-button">
+      <button aria-label="Go to file" title={goToFileLabel} disabled={!projectRoot} onClick={() => setQuickOpen(true)} className="icon-button">
         <Icon name="search" size={17} />
       </button>
       <button aria-label={`Switch to ${nextTheme} mode`} title={`Switch to ${nextTheme} mode`} onClick={() => setThemePreference(nextTheme)} className="icon-button">

@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, errorText, type ProfileSummary } from "../lib/api";
-import { useStore } from "../store";
+import {
+  bindingFromEvent,
+  bindingProblem,
+  commandById,
+  displayBinding,
+  SHORTCUT_GROUPS,
+  SHORTCUTS,
+  useShortcuts,
+  type ShortcutCommand,
+} from "../lib/shortcuts";
+import { useStore, type SettingsTab } from "../store";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass =
@@ -61,7 +71,7 @@ function ToolchainSection() {
 
   const missing = toolchain?.filter((tool) => !tool.found && !tool.optional).length ?? 0;
   return (
-    <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+    <section className="flex flex-col gap-3 px-6 py-5">
       <SectionLabel
         tone="ink"
         right={
@@ -130,7 +140,7 @@ function ProfilesSection() {
   const sorted = [...(profiles ?? [])].sort((first, second) => Number(detected.has(second.id)) - Number(detected.has(first.id)) || first.name.localeCompare(second.name));
 
   return (
-    <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+    <section className="flex flex-col gap-3 px-6 py-5">
       <SectionLabel tone="ink">Language profiles</SectionLabel>
       <p className="text-[13px] leading-[1.7] text-muted">
         Where the IDE looks for each language's compiler, its Build and Run commands, verification steps and language server. Edit opens the profile in the
@@ -165,11 +175,38 @@ function ProfilesSection() {
   );
 }
 
-export function SettingsDialog() {
-  const open = useStore((state) => state.settingsOpen);
+/** Theme: the same three choices as before, now on their own tab. */
+function AppearanceSection() {
+  const themePreference = useStore((state) => state.settings.theme);
+  const setThemePreference = useStore((state) => state.setThemePreference);
+  return (
+    <section className="flex flex-col gap-3 px-6 py-5">
+      <SectionLabel tone="ink">Theme</SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">System follows your operating system's light or dark mode.</p>
+      <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 overflow-hidden rounded-[4px] border border-rule">
+        {(["system", "light", "dark"] as const).map((option, index) => {
+          const selected = themePreference === option;
+          return (
+            <button
+              key={option}
+              role="radio"
+              aria-checked={selected}
+              onClick={() => setThemePreference(option)}
+              className={`label h-10 !text-[11.5px] transition ${index > 0 ? "border-l border-rule" : ""} ${selected ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
+            >
+              {option === "system" ? "System" : option === "light" ? "Paper" : "Graphite"}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** Anthropic API key and ChatGPT plan: what the agents run on. */
+function AgentsSection() {
   const apiKeySet = useStore((state) => state.apiKeySet);
   const settings = useStore((state) => state.settings);
-  const setSettingsOpen = useStore((state) => state.setSettingsOpen);
   const saveApiKey = useStore((state) => state.saveApiKey);
   const removeApiKey = useStore((state) => state.removeApiKey);
   const setCliPath = useStore((state) => state.setCliPath);
@@ -178,14 +215,8 @@ export function SettingsDialog() {
   const chatgptBusy = useStore((state) => state.chatgptBusy);
   const signInChatGPT = useStore((state) => state.signInChatGPT);
   const signOutChatGPT = useStore((state) => state.signOutChatGPT);
-  const themePreference = useStore((state) => state.settings.theme);
-  const setThemePreference = useStore((state) => state.setThemePreference);
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
-
-  if (!open) {
-    return null;
-  }
 
   const save = async () => {
     try {
@@ -198,15 +229,290 @@ export function SettingsDialog() {
   };
 
   return (
+    <>
+      <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+        <SectionLabel right={<span className={`label !text-[11px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
+          <label htmlFor="api-key">Anthropic · API key</label>
+        </SectionLabel>
+        <p className="text-[13px] leading-[1.7] text-muted">
+          For Claude agents. Stored in your operating system's credential store, never in a file. Max, Ultra and Team plans include monthly API credits:
+          create the key in the Console organization linked to your plan.
+        </p>
+        <div className="flex gap-2">
+          <input
+            id="api-key"
+            type="password"
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+            placeholder={apiKeySet ? "Paste a new key to replace the saved one" : "sk-ant-..."}
+            autoComplete="off"
+            className={`${inputClass} flex-1`}
+          />
+          <OutlineButton disabled={!key.trim()} onClick={() => void save()}>
+            Save
+          </OutlineButton>
+        </div>
+        {apiKeySet && (
+          <button className="label self-start !text-[11px] !text-signal hover:underline" onClick={() => void removeApiKey()}>
+            Remove saved key
+          </button>
+        )}
+        {error && <p className="text-[13px] text-signal">{error}</p>}
+        <input aria-label="Claude agent CLI path" value={settings.cliPath} onChange={(event) => setCliPath(event.target.value)} placeholder="claude CLI path (empty: use PATH)" className={inputClass} />
+      </section>
+
+      <section className="flex flex-col gap-3 px-6 py-5">
+        <SectionLabel right={<span className={`label !text-[11px] ${chatgpt.planUsage ? "!text-ink" : "!text-muted"}`}>{chatgpt.connected ? "Connected" : "Not connected"}</span>}>
+          ChatGPT · plan
+        </SectionLabel>
+        <p className="text-[13px] leading-[1.7] text-muted">
+          Run agents on your ChatGPT Go, Plus, Pro or Business plan. Sign-in opens your browser; usage comes from your plan's Codex allowance. Needs the
+          Codex CLI: npm install -g @openai/codex.
+        </p>
+        {chatgpt.connected ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex-1 text-[14px] text-soft">
+              {chatgpt.email ?? "Signed in"}
+              {!chatgpt.planUsage && <span className="text-signal"> · plan usage not allowed</span>}
+            </span>
+            {!chatgpt.planUsage && (
+              <OutlineButton disabled={chatgptBusy} onClick={() => void signInChatGPT()}>
+                Allow plan usage
+              </OutlineButton>
+            )}
+            <OutlineButton className="!border-signal !text-signal hover:!bg-signal hover:!text-paper" onClick={() => void signOutChatGPT()}>
+              Sign out
+            </OutlineButton>
+          </div>
+        ) : (
+          <PrimaryButton disabled={chatgptBusy} onClick={() => void signInChatGPT()}>
+            {chatgptBusy ? "Waiting for the browser…" : "Sign in with ChatGPT"}
+          </PrimaryButton>
+        )}
+        <input aria-label="Codex CLI path" value={settings.codexPath} onChange={(event) => setCodexPath(event.target.value)} placeholder="codex CLI path (empty: use PATH)" className={inputClass} />
+      </section>
+    </>
+  );
+}
+
+/** A binding drawn as keys: Ctrl + Shift + B. */
+function Keys({ binding }: { binding: string }) {
+  const parts = displayBinding(binding).split("+");
+  return (
+    <span className="flex items-center gap-1">
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && <span className="text-[11px] text-faint">+</span>}
+          <kbd className="rounded-[4px] border border-rule border-b-rule-strong bg-paper px-1.5 py-px font-[family-name:var(--font-mono)] text-[12.5px] text-ink">{part}</kbd>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+const SCOPE_NOTE: Record<ShortcutCommand["scope"], string> = {
+  app: "Anywhere in the app",
+  editor: "In the code editor",
+  chat: "In an agent's message box",
+};
+
+/** One command: its keys, and a button that waits for new ones. */
+function ShortcutRow({ command, recording, onRecord, onStop, onAssigned }: { command: ShortcutCommand; recording: boolean; onRecord: () => void; onStop: () => void; onAssigned: (message: string) => void }) {
+  const binding = useShortcuts((state) => state.overrides[command.id] ?? command.defaultBinding);
+  const changed = useShortcuts((state) => command.id in state.overrides);
+  const assign = useShortcuts((state) => state.assign);
+  const reset = useShortcuts((state) => state.reset);
+  const [held, setHeld] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!recording) {
+      setHeld("");
+      setProblem(null);
+    }
+  }, [recording]);
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!recording) {
+      return;
+    }
+    // Nothing else may act on these keys: not the app's shortcuts, not the dialog.
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      onStop();
+      return;
+    }
+    const pressed = bindingFromEvent(event.nativeEvent);
+    if (!pressed) {
+      // Only modifiers so far: show them while the user looks for the key.
+      setHeld([event.ctrlKey || event.metaKey ? "Ctrl" : "", event.shiftKey ? "Shift" : "", event.altKey ? "Alt" : ""].filter(Boolean).join("+"));
+      return;
+    }
+    const why = bindingProblem(pressed);
+    if (why) {
+      setProblem(why);
+      setHeld("");
+      return;
+    }
+    const taken = assign(command.id, pressed);
+    const other = taken ? commandById(taken) : undefined;
+    onAssigned(other ? `${displayBinding(pressed)} now runs “${command.label}”. “${other.label}” has no shortcut until you give it one.` : `${displayBinding(pressed)} now runs “${command.label}”.`);
+    onStop();
+  };
+
+  return (
+    <div className="group flex flex-col border-t border-rule py-2">
+      <div className="flex min-h-9 items-center gap-3">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[14px] text-ink">{command.label}</span>
+          <span className="text-[12px] text-faint">{SCOPE_NOTE[command.scope]}</span>
+        </div>
+        {changed && !recording && (
+          <button className="text-action shrink-0 text-[12.5px]" title={command.defaultBinding ? `Back to ${displayBinding(command.defaultBinding)}` : "Back to no shortcut"} onClick={() => reset(command.id)}>
+            Reset
+          </button>
+        )}
+        {binding && !recording && (
+          <button className="text-action shrink-0 text-[12.5px] opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Leave this command without a shortcut" onClick={() => assign(command.id, "")}>
+            Remove
+          </button>
+        )}
+        <button
+          aria-label={recording ? `Press the new keys for ${command.label}` : `Change the shortcut of ${command.label}`}
+          title={recording ? "Press the new keys · Esc cancels" : "Click, then press the new keys"}
+          onClick={() => (recording ? onStop() : onRecord())}
+          onKeyDown={onKeyDown}
+          onBlur={() => recording && onStop()}
+          className={`flex h-9 w-[200px] shrink-0 items-center justify-center rounded-[6px] border px-2 transition ${recording ? "border-signal-line bg-paper" : "border-rule hover:border-rule-strong hover:bg-paper/60"}`}
+        >
+          {recording ? (
+            <span className="text-[12.5px] text-signal">{held ? `${displayBinding(held)}+…` : "Press the new keys…"}</span>
+          ) : binding ? (
+            <Keys binding={binding} />
+          ) : (
+            <span className="text-[12.5px] text-faint">No shortcut</span>
+          )}
+        </button>
+      </div>
+      {recording && problem && <p className="pt-1.5 text-right text-[12.5px] text-signal">{problem}</p>}
+    </div>
+  );
+}
+
+/** Every keyboard shortcut, grouped, each one changeable. */
+function ShortcutsSection() {
+  const overrides = useShortcuts((state) => state.overrides);
+  const resetAll = useShortcuts((state) => state.resetAll);
+  const setRecording = useShortcuts((state) => state.setRecording);
+  const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+
+  // No command runs while a row waits for keys, and none stays blocked once Settings closes.
+  useEffect(() => {
+    setRecording(recordingId !== null);
+  }, [recordingId, setRecording]);
+  useEffect(() => () => setRecording(false), [setRecording]);
+
+  const text = query.trim().toLowerCase();
+  const visible = SHORTCUTS.filter((command) => {
+    if (!text) {
+      return true;
+    }
+    const binding = overrides[command.id] ?? command.defaultBinding;
+    return command.label.toLowerCase().includes(text) || displayBinding(binding).toLowerCase().includes(text);
+  });
+  const changedCount = Object.keys(overrides).length;
+
+  return (
+    <section className="flex flex-col gap-3 px-6 py-5">
+      <SectionLabel
+        tone="ink"
+        right={
+          changedCount > 0 && (
+            <button className="label ml-auto !text-[11px] hover:!text-signal" onClick={() => window.confirm("Put every shortcut back to its default?") && (resetAll(), setMessage("All shortcuts are back to their defaults."))}>
+              Reset all ({changedCount})
+            </button>
+          )
+        }
+      >
+        Keyboard shortcuts
+      </SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        Click a shortcut and press the new keys; Esc cancels. A key can run only one command here: giving it to a new command takes it from the old one.
+        Run, Save and the other app shortcuts work everywhere, also with the cursor in the code.
+      </p>
+      <input aria-label="Search the shortcuts" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search a command or a key, for example F12" className={inputClass} />
+      {message && (
+        <p role="status" className="text-[13px] text-soft">
+          {message}
+        </p>
+      )}
+      {visible.length === 0 && <p className="text-[13px] text-muted">No command matches.</p>}
+      {SHORTCUT_GROUPS.map((group) => {
+        const commands = visible.filter((command) => command.group === group);
+        if (commands.length === 0) {
+          return null;
+        }
+        return (
+          <div key={group} className="flex flex-col pt-2">
+            <span className="pb-1.5 text-[12.5px] font-semibold text-soft">{group}</span>
+            {commands.map((command) => (
+              <ShortcutRow
+                key={command.id}
+                command={command}
+                recording={recordingId === command.id}
+                onRecord={() => {
+                  setMessage(null);
+                  setRecordingId(command.id);
+                }}
+                onStop={() => setRecordingId(null)}
+                onAssigned={setMessage}
+              />
+            ))}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: "agents", label: "Agents & API keys" },
+  { id: "appearance", label: "Appearance" },
+  { id: "shortcuts", label: "Shortcuts" },
+  { id: "toolchain", label: "Toolchain" },
+  { id: "languages", label: "Languages" },
+];
+
+const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = {
+  agents: () => <AgentsSection />,
+  appearance: () => <AppearanceSection />,
+  shortcuts: () => <ShortcutsSection />,
+  toolchain: () => <ToolchainSection />,
+  languages: () => <ProfilesSection />,
+};
+
+export function SettingsDialog() {
+  const open = useStore((state) => state.settingsOpen);
+  const tab = useStore((state) => state.settingsTab);
+  const setSettingsOpen = useStore((state) => state.setSettingsOpen);
+
+  if (!open) {
+    return null;
+  }
+
+  return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onClick={() => setSettingsOpen(false)}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="panel flex max-h-[90vh] w-[560px] flex-col overflow-y-auto !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.25)]"
+        className="panel flex h-[min(760px,90vh)] w-[min(860px,100%)] flex-col overflow-hidden !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.25)]"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-rule px-6 py-5">
+        <div className="flex items-center justify-between px-6 pt-5 pb-4">
           <h2 id="settings-title" className="display text-[22px] font-medium tracking-[0.12em]">
             Settings
           </h2>
@@ -215,90 +521,31 @@ export function SettingsDialog() {
           </button>
         </div>
 
-        <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
-          <SectionLabel tone="ink">Appearance</SectionLabel>
-          <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 overflow-hidden rounded-[4px] border border-rule">
-            {(["system", "light", "dark"] as const).map((option, index) => {
-              const selected = themePreference === option;
+        {/* One button per group of settings, in the style of the theme switch. */}
+        <div className="border-b border-rule px-6 pb-4">
+          <div role="tablist" aria-label="Settings" className="grid grid-cols-5 overflow-hidden rounded-[4px] border border-rule">
+            {TABS.map((option, index) => {
+              const selected = tab === option.id;
               return (
                 <button
-                  key={option}
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => setThemePreference(option)}
-                  className={`label h-10 !text-[11.5px] transition ${index > 0 ? "border-l border-rule" : ""} ${selected ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
+                  key={option.id}
+                  role="tab"
+                  id={`settings-tab-${option.id}`}
+                  aria-selected={selected}
+                  aria-controls="settings-panel"
+                  onClick={() => setSettingsOpen(true, option.id)}
+                  className={`label h-10 truncate px-2 !text-[11.5px] transition ${index > 0 ? "border-l border-rule" : ""} ${selected ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
                 >
-                  {option === "system" ? "System" : option === "light" ? "Paper" : "Graphite"}
+                  {option.label}
                 </button>
               );
             })}
           </div>
-        </section>
+        </div>
 
-        <ToolchainSection />
-        <ProfilesSection />
-
-        <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
-          <SectionLabel right={<span className={`label !text-[11px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
-            <label htmlFor="api-key">Anthropic · API key</label>
-          </SectionLabel>
-          <p className="text-[13px] leading-[1.7] text-muted">
-            Stored in your operating system's credential store, never in a file. Max, Ultra and Team plans include monthly API credits: create the key in
-            the Console organization linked to your plan.
-          </p>
-          <div className="flex gap-2">
-            <input
-              id="api-key"
-              type="password"
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-              placeholder={apiKeySet ? "Paste a new key to replace the saved one" : "sk-ant-..."}
-              autoComplete="off"
-              className={`${inputClass} flex-1`}
-            />
-            <OutlineButton disabled={!key.trim()} onClick={() => void save()}>
-              Save
-            </OutlineButton>
-          </div>
-          {apiKeySet && (
-            <button className="label self-start !text-[11px] !text-signal hover:underline" onClick={() => void removeApiKey()}>
-              Remove saved key
-            </button>
-          )}
-          {error && <p className="text-[13px] text-signal">{error}</p>}
-          <input aria-label="Claude agent CLI path" value={settings.cliPath} onChange={(event) => setCliPath(event.target.value)} placeholder="claude CLI path (empty: use PATH)" className={inputClass} />
-        </section>
-
-        <section className="flex flex-col gap-3 px-6 py-5">
-          <SectionLabel right={<span className={`label !text-[11px] ${chatgpt.planUsage ? "!text-ink" : "!text-muted"}`}>{chatgpt.connected ? "Connected" : "Not connected"}</span>}>
-            ChatGPT · plan
-          </SectionLabel>
-          <p className="text-[13px] leading-[1.7] text-muted">
-            Run agents on your ChatGPT Go, Plus, Pro or Business plan. Sign-in opens your browser; usage comes from your plan's Codex allowance. Needs the
-            Codex CLI: npm install -g @openai/codex.
-          </p>
-          {chatgpt.connected ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex-1 text-[14px] text-soft">
-                {chatgpt.email ?? "Signed in"}
-                {!chatgpt.planUsage && <span className="text-signal"> · plan usage not allowed</span>}
-              </span>
-              {!chatgpt.planUsage && (
-                <OutlineButton disabled={chatgptBusy} onClick={() => void signInChatGPT()}>
-                  Allow plan usage
-                </OutlineButton>
-              )}
-              <OutlineButton className="!border-signal !text-signal hover:!bg-signal hover:!text-paper" onClick={() => void signOutChatGPT()}>
-                Sign out
-              </OutlineButton>
-            </div>
-          ) : (
-            <PrimaryButton disabled={chatgptBusy} onClick={() => void signInChatGPT()}>
-              {chatgptBusy ? "Waiting for the browser…" : "Sign in with ChatGPT"}
-            </PrimaryButton>
-          )}
-          <input aria-label="Codex CLI path" value={settings.codexPath} onChange={(event) => setCodexPath(event.target.value)} placeholder="codex CLI path (empty: use PATH)" className={inputClass} />
-        </section>
+        <div id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className="min-h-0 flex-1 overflow-y-auto">
+          {TAB_CONTENT[tab]()}
+        </div>
       </div>
     </div>
   );

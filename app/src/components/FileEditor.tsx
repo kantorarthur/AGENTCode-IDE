@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { languageForPath } from "../lib/monaco";
+import { matches, useBinding, useShortcuts } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
 import { useStore, type OpenFile } from "../store";
 import { useRunStore } from "../runStore";
@@ -10,7 +11,7 @@ import { Icon } from "./icons";
 
 const EMPTY_MAP: Record<string, string> = {};
 
-/** Editor for one project file. Ctrl+S (Cmd+S on macOS) saves. */
+/** Editor for one project file. Ctrl+S (Cmd+S on macOS) saves; the key can be changed in Settings. */
 export function FileEditor({ file }: { file: OpenFile }) {
   const editFile = useStore((state) => state.editFile);
   const saveFile = useStore((state) => state.saveFile);
@@ -27,16 +28,19 @@ export function FileEditor({ file }: { file: OpenFile }) {
   fileRef.current = file;
   const modelPath = file.external ? file.external.modelUri : file.path;
 
+  const saveBinding = useBinding("file.save");
   useEffect(() => {
+    // Caught before the editor sees the key, so it works with the cursor in the code. With the
+    // editor split, only the file in the focused group is saved.
     const onKeyDown = (event: KeyboardEvent) => {
-      // With the editor split, only the file in the focused group is saved.
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && useStore.getState().activeFilePath === pathRef.current) {
+      if (!useShortcuts.getState().recording && matches(event, "file.save") && useStore.getState().activeFilePath === pathRef.current) {
         event.preventDefault();
+        event.stopPropagation();
         void useStore.getState().saveFile(pathRef.current);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
@@ -57,7 +61,6 @@ export function FileEditor({ file }: { file: OpenFile }) {
       activeEditor.current = editor;
     });
     monacoRef.current = monaco;
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void useStore.getState().saveFile(pathRef.current));
     editor.focus();
     setMounted(true);
   };
@@ -108,7 +111,7 @@ export function FileEditor({ file }: { file: OpenFile }) {
           <Icon name="file" size={15} style={{ color: language?.color }} className={language ? "" : "text-faint"} />
           <span className="truncate font-[family-name:var(--font-mono)] text-[13.5px]">{file.path}</span>
         </span>
-        <span className={`hidden truncate text-[13.5px] @min-[480px]:inline ${dirty || file.readOnly ? "text-signal" : "text-faint"}`}>{file.note ?? (dirty ? "Unsaved · Ctrl+S to save" : "Saved")}</span>
+        <span className={`hidden truncate text-[13.5px] @min-[480px]:inline ${dirty || file.readOnly ? "text-signal" : "text-faint"}`}>{file.note ?? (dirty ? (saveBinding ? `Unsaved · ${saveBinding} to save` : "Unsaved") : "Saved")}</span>
         <span className="flex-1" />
         {!file.readOnly && (
           <>

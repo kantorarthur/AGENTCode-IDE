@@ -5,6 +5,7 @@ import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
 import { CHATGPT_PROVIDER, formatTokens, formatUsd } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
+import { matches, useBinding, useShortcutLabel } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
 import { modelLabel, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
@@ -506,6 +507,8 @@ function SuggestionStrip() {
 /** The message box and the estimated cost of the message. With the editor split, each agent's
  * box keeps its own text; the selected agent's text is the store's prompt. */
 function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
+  const sendBinding = useBinding("chat.send");
+  const sendLabel = useShortcutLabel("chat.send", "Send");
   const prompt = useStore((state) => (selected ? state.prompt : (state.drafts[tab.id] ?? "")));
   const setPrompt = useStore((state) => state.setPrompt);
   const sendMessage = useStore((state) => state.sendMessage);
@@ -552,7 +555,7 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          if (matches(event.nativeEvent, "chat.send")) {
             event.preventDefault();
             void sendMessage(tab.id);
           }
@@ -568,7 +571,7 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
         className="block w-full resize-none bg-transparent text-[15.5px] leading-[1.55] text-ink outline-none placeholder:text-faint own-focus"
       />
       <div className="mt-1.5 flex items-center gap-2.5">
-        <span className="min-w-0 flex-1 truncate text-[13px] text-faint">Ctrl+Enter to send · skills on the right</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-faint">{sendBinding ? `${sendBinding} to send` : "Send with the arrow"} · skills on the right</span>
         {estimate && (
           <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13px] whitespace-nowrap text-faint" title={estimate.title}>
             {estimate.text}
@@ -581,7 +584,7 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
         ) : (
           <button
             aria-label="Send"
-            title="Send (Ctrl+Enter)"
+            title={sendLabel}
             disabled={!prompt.trim() || busy}
             onClick={() => void sendMessage(tab.id)}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-[6px] bg-ink text-paper hover:bg-soft disabled:cursor-not-allowed disabled:opacity-35"

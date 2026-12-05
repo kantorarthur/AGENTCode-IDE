@@ -5,6 +5,7 @@ import { activeEditor, useUiStore } from "../uiStore";
 import { agentKey } from "../lib/editorGroups";
 import { Icon, type IconName } from "./icons";
 import { useProblemCounts } from "./ProblemsView";
+import { useShortcutLabel } from "../lib/shortcuts";
 
 function RailButton({ icon, label, pressed, onClick, disabled = false, badge, edge = "left" }: { icon: IconName; label: string; pressed?: boolean; onClick: () => void; disabled?: boolean; badge?: string | number | null; edge?: "left" | "right" }) {
   return (
@@ -26,8 +27,8 @@ function RailButton({ icon, label, pressed, onClick, disabled = false, badge, ed
   );
 }
 
-/** Left edge of the window: the panels and tools on the project side. */
-export function LeftRail() {
+/** Left edge of the window: the panels and tools on the project side. Dragged wider, the icons stay at the edge. */
+export function LeftRail({ width }: { width: number }) {
   const projectRoot = useStore((state) => state.projectRoot);
   const setSettingsOpen = useStore((state) => state.setSettingsOpen);
   const projectOpen = useUiStore((state) => state.layout.projectOpen);
@@ -42,26 +43,29 @@ export function LeftRail() {
   const bottomTab = useRunStore((state) => state.bottomTab);
   const showBottomTab = useRunStore((state) => state.showBottomTab);
   const { errors } = useProblemCounts();
+  const goToFileLabel = useShortcutLabel("file.quickOpen", "Go to file");
   // The same button opens a tab of the bottom panel and closes the panel when that tab is shown.
   const toggleTab = (tab: "terminal" | "problems") => (outputOpen && bottomTab === tab ? useRunStore.getState().setOutputOpen(false) : showBottomTab(tab));
 
   return (
-    <nav aria-label="Tools" className="flex w-[46px] shrink-0 flex-col items-center gap-1 pt-1.5 pb-2">
-      <RailButton icon="folders" label={projectOpen ? "Hide the project panel" : "Show the project panel"} pressed={projectOpen} onClick={() => setLayout({ projectOpen: !projectOpen })} />
-      <RailButton icon="file" label="Go to file (Ctrl+P)" disabled={!projectRoot} onClick={() => setQuickOpen(true)} />
-      <RailButton icon="changes" label="Only the files the selected agent changed" pressed={changedOnly} disabled={!projectRoot} onClick={() => setChangedOnly(!changedOnly)} />
-      <RailButton icon="search" label="Filter the project's files" pressed={filterOpen} disabled={!projectRoot} onClick={() => setFilterOpen(!filterOpen)} />
-      <RailButton icon="fileLines" label="Add a skill" onClick={() => setNewSkillOpen(true)} />
-      <div className="flex-1" />
-      <RailButton icon="terminal" label="Terminal in the project folder" pressed={outputOpen && bottomTab === "terminal"} onClick={() => toggleTab("terminal")} />
-      <RailButton icon="problems" label="Problems: errors and warnings" pressed={outputOpen && bottomTab === "problems"} badge={errors || null} onClick={() => toggleTab("problems")} />
-      <RailButton icon="code" label="Language profiles (Settings)" onClick={() => setSettingsOpen(true)} />
+    <nav aria-label="Tools" style={{ width }} className="flex shrink-0 justify-start">
+      <div className="flex w-[46px] shrink-0 flex-col items-center gap-1 pt-1.5 pb-2">
+        <RailButton icon="folders" label={projectOpen ? "Hide the project panel" : "Show the project panel"} pressed={projectOpen} onClick={() => setLayout({ projectOpen: !projectOpen })} />
+        <RailButton icon="file" label={goToFileLabel} disabled={!projectRoot} onClick={() => setQuickOpen(true)} />
+        <RailButton icon="changes" label="Only the files the selected agent changed" pressed={changedOnly} disabled={!projectRoot} onClick={() => setChangedOnly(!changedOnly)} />
+        <RailButton icon="search" label="Filter the project's files" pressed={filterOpen} disabled={!projectRoot} onClick={() => setFilterOpen(!filterOpen)} />
+        <RailButton icon="fileLines" label="Add a skill" onClick={() => setNewSkillOpen(true)} />
+        <div className="flex-1" />
+        <RailButton icon="terminal" label="Terminal in the project folder" pressed={outputOpen && bottomTab === "terminal"} onClick={() => toggleTab("terminal")} />
+        <RailButton icon="problems" label="Problems: errors and warnings" pressed={outputOpen && bottomTab === "problems"} badge={errors || null} onClick={() => toggleTab("problems")} />
+        <RailButton icon="code" label="Language profiles (Settings)" onClick={() => setSettingsOpen(true, "languages")} />
+      </div>
     </nav>
   );
 }
 
 /** Right edge of the window: notifications, the selected agent's diff and the file outline. */
-export function RightRail() {
+export function RightRail({ width }: { width: number }) {
   const tabs = useStore((state) => state.tabs);
   const activeTabId = useStore((state) => state.activeTabId);
   const activeFilePath = useStore((state) => state.activeFilePath);
@@ -72,29 +76,31 @@ export function RightRail() {
   const active = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
   return (
-    <nav aria-label="Panels" className="flex w-[46px] shrink-0 flex-col items-center gap-1 pt-1.5 pb-2">
-      <RailButton icon="panelRight" edge="right" label={agentsOpen ? "Hide the agents panel" : "Show the agents panel"} pressed={agentsOpen} onClick={() => setLayout({ agentsOpen: !agentsOpen })} />
-      <Notifications />
-      <RailButton
-        icon="diff"
-        label={active ? `Diff of ${active.name}'s changes` : "Diff of the selected agent's changes"}
-        disabled={!active || active.changes.length === 0}
-        onClick={() => {
-          if (active) {
-            showPane(agentKey(active.id));
-            setDiffView({ tabId: active.id, path: null });
-          }
-        }}
-      />
-      <RailButton
-        icon="outline"
-        label="Outline of the open file"
-        disabled={!activeFilePath}
-        onClick={() => {
-          activeEditor.current?.focus();
-          activeEditor.current?.trigger("rail", "editor.action.quickOutline", {});
-        }}
-      />
+    <nav aria-label="Panels" style={{ width }} className="flex shrink-0 justify-end">
+      <div className="flex w-[46px] shrink-0 flex-col items-center gap-1 pt-1.5 pb-2">
+        <RailButton icon="panelRight" edge="right" label={agentsOpen ? "Hide the agents panel" : "Show the agents panel"} pressed={agentsOpen} onClick={() => setLayout({ agentsOpen: !agentsOpen })} />
+        <Notifications />
+        <RailButton
+          icon="diff"
+          label={active ? `Diff of ${active.name}'s changes` : "Diff of the selected agent's changes"}
+          disabled={!active || active.changes.length === 0}
+          onClick={() => {
+            if (active) {
+              showPane(agentKey(active.id));
+              setDiffView({ tabId: active.id, path: null });
+            }
+          }}
+        />
+        <RailButton
+          icon="outline"
+          label="Outline of the open file"
+          disabled={!activeFilePath}
+          onClick={() => {
+            activeEditor.current?.focus();
+            activeEditor.current?.trigger("rail", "editor.action.quickOutline", {});
+          }}
+        />
+      </div>
     </nav>
   );
 }

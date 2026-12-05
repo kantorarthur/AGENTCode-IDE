@@ -28,6 +28,9 @@ import * as groups from "./lib/editorGroups";
 import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
 
+/** The tabs of the Settings dialog. */
+export type SettingsTab = "agents" | "appearance" | "shortcuts" | "toolchain" | "languages";
+
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
 
 /** One message of an agent's chat. */
@@ -138,6 +141,8 @@ interface State {
   chatgptModels: ModelOption[];
   chatgptBusy: boolean;
   settingsOpen: boolean;
+  /** The tab Settings shows; kept while the dialog is closed, so it opens where you left it. */
+  settingsTab: SettingsTab;
   settings: Settings;
   theme: Theme;
   notice: string | null;
@@ -212,7 +217,8 @@ interface State {
   acceptTab: (tabId: string, force: boolean) => Promise<string[]>;
   discardTab: (tabId: string) => Promise<void>;
   handleAgentEvent: (event: AgentEvent) => void;
-  setSettingsOpen: (open: boolean) => void;
+  /** Opens Settings, on `tab` when given. */
+  setSettingsOpen: (open: boolean, tab?: SettingsTab) => void;
   saveApiKey: (key: string) => Promise<void>;
   removeApiKey: () => Promise<void>;
   signInChatGPT: () => Promise<void>;
@@ -500,6 +506,7 @@ export const useStore = create<State>((set, get) => {
     chatgptModels: [],
     chatgptBusy: false,
     settingsOpen: false,
+    settingsTab: "agents",
     settings: initialSettings,
     theme: resolveTheme(initialSettings.theme),
     notice: null,
@@ -627,11 +634,11 @@ export const useStore = create<State>((set, get) => {
         return null;
       }
       if (option.provider === ANTHROPIC_PROVIDER && !apiKeySet) {
-        set({ settingsOpen: true, alert: "Add your Anthropic API key in Settings to deploy Claude agents." });
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Add your Anthropic API key in Settings to deploy Claude agents." });
         return null;
       }
       if (option.provider === CHATGPT_PROVIDER && !chatgpt.planUsage) {
-        set({ settingsOpen: true, alert: "Sign in with ChatGPT in Settings to deploy ChatGPT agents." });
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Sign in with ChatGPT in Settings to deploy ChatGPT agents." });
         return null;
       }
       const tab = newTab({
@@ -747,7 +754,7 @@ export const useStore = create<State>((set, get) => {
           ? { id: chatgptModels[0].id, provider: CHATGPT_PROVIDER }
           : null;
       if (!dryRunModel) {
-        set({ settingsOpen: true, alert: "Connect Anthropic or ChatGPT in Settings to predict an outcome." });
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Connect Anthropic or ChatGPT in Settings to predict an outcome." });
         return;
       }
       const tabId = `dryrun-${Date.now().toString(36)}`;
@@ -1213,7 +1220,7 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    setSettingsOpen: (open) => set({ settingsOpen: open }),
+    setSettingsOpen: (open, tab) => set(tab ? { settingsOpen: open, settingsTab: tab } : { settingsOpen: open }),
 
     saveApiKey: async (key) => {
       await api.setApiKey(ANTHROPIC_PROVIDER, key);

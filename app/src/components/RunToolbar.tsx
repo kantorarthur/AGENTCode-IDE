@@ -2,9 +2,13 @@ import { useEffect } from "react";
 import { useStore } from "../store";
 import { useRunStore } from "../runStore";
 import { Icon } from "./icons";
+import { useShortcutLabel } from "../lib/shortcuts";
 
 /** What to run, and the Build, Run, Stop and output-panel buttons, in the title bar. */
 export function RunToolbar() {
+  const buildLabel = useShortcutLabel("run.build", "Build");
+  const runLabel = useShortcutLabel("run.start", "Build and run");
+  const stopLabel = useShortcutLabel("run.stop", "Stop");
   const detection = useStore((state) => state.detection);
   const activeFilePath = useStore((state) => state.activeFilePath);
   const projectRoot = useStore((state) => state.projectRoot);
@@ -46,13 +50,13 @@ export function RunToolbar() {
         </select>
         <Icon name="caret" size={11} className="pointer-events-none absolute right-2.5 text-faint" strokeWidth={2} />
       </label>
-      <button aria-label="Build" title="Build (Ctrl+Shift+B)" disabled={running || !active} onClick={() => void start(true)} className="icon-button">
+      <button aria-label="Build" title={buildLabel} disabled={running || !active} onClick={() => void start(true)} className="icon-button">
         <Icon name="hammer" />
       </button>
-      <button aria-label="Run" title="Build and run (F5)" disabled={running || !active} onClick={() => void start(false)} className="icon-button !text-ok">
+      <button aria-label="Run" title={runLabel} disabled={running || !active} onClick={() => void start(false)} className="icon-button !text-ok">
         <Icon name="play" />
       </button>
-      <button aria-label="Stop" title="Stop (Shift+F5)" disabled={!running} onClick={() => void stop()} className={`icon-button ${running ? "!text-signal" : ""}`}>
+      <button aria-label="Stop" title={stopLabel} disabled={!running} onClick={() => void stop()} className={`icon-button ${running ? "!text-signal" : ""}`}>
         <Icon name={running ? "stopFilled" : "stop"} />
       </button>
       <button
