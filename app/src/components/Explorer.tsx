@@ -137,19 +137,22 @@ export function Explorer({ width }: { width: number }) {
         <SectionLabel right={scan && <span className="readout text-[12px]">~{formatTokens(scan.estimated_tokens)} tok</span>}>Explorer</SectionLabel>
         <button
           onClick={() => void chooseProject()}
-          title={`${projectRoot ?? ""}\nClick to open another folder`}
-          className="flex w-full items-center gap-2.5 rounded-[3px] border border-ink bg-raised px-3 py-2 text-left text-ink transition hover:border-signal-line"
+          title={projectRoot ? `${projectRoot}\nClick to open another folder` : "Open a folder (Ctrl+O)"}
+          className={`flex w-full items-center gap-2.5 rounded-[3px] border px-3 py-2 text-left transition ${
+            projectRoot ? "border-ink bg-raised text-ink hover:border-signal-line" : "border-ink bg-ink text-paper hover:bg-soft"
+          }`}
         >
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" className="shrink-0">
             <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" />
           </svg>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{projectName}</span>
-          <span className="shrink-0 text-[11px] text-muted">Change</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{projectRoot ? projectName : "Open project…"}</span>
+          {projectRoot && <span className="shrink-0 text-[11px] text-muted">Change</span>}
         </button>
       </div>
 
       <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-y-auto pb-4">
         {scanning && <div className="label px-5 py-1">Scanning…</div>}
+        {!projectRoot && <p className="px-5 py-1 text-[12px] leading-[1.7] text-muted">No folder open. Its files appear here.</p>}
         {rows.map(({ node, depth }) => {
           const indent = 16 + depth * 14;
           const guide = depth > 0 && (

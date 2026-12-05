@@ -2,6 +2,7 @@ import { formatUsd } from "../lib/models";
 import { useStore } from "../store";
 import { Glyph } from "./ui";
 import { LanguageServers } from "./LanguageServers";
+import { ownTitleBar, WindowControls } from "./WindowControls";
 
 /** The mark: two triangles of struts and cables, drawn like the agent pipeline diagram. */
 export function Logo() {
@@ -27,16 +28,24 @@ export function TopBar() {
   const spend = tabs.reduce((total, tab) => total + (tab.costUsd ?? 0), 0);
 
   return (
-    <header className="flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-rule px-6 py-4">
-      <div className="flex items-center gap-4">
-        <Logo />
-        <div className="flex flex-col gap-1">
-          <span className="display text-[24px] leading-none font-medium tracking-[0.18em]">Agentic IDE</span>
-          <span className="label !text-[10px] !tracking-[0.16em]">Agents in balance</span>
+    // The top bar is the window's title bar: drag it to move the window, double-click to maximize.
+    // Only the elements marked data-tauri-drag-region drag; buttons stay buttons.
+    <header data-tauri-drag-region className={`relative flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-rule py-4 pl-6 select-none ${ownTitleBar ? "pr-[162px]" : "pr-6"}`}>
+      <div data-tauri-drag-region className="flex items-center gap-4">
+        <span data-tauri-drag-region className="flex [&>svg]:pointer-events-none">
+          <Logo />
+        </span>
+        <div data-tauri-drag-region className="flex flex-col gap-1">
+          <span data-tauri-drag-region className="display text-[24px] leading-none font-medium tracking-[0.18em]">
+            Agentic IDE
+          </span>
+          <span data-tauri-drag-region className="label !text-[10px] !tracking-[0.16em]">
+            Agents in balance
+          </span>
         </div>
       </div>
 
-      <div className="flex-1" />
+      <div data-tauri-drag-region className="flex-1 self-stretch" />
 
       {projectRoot && detection && (
         <span className="label flex items-center gap-2" title={detection.languages.map((language) => `${language.name}${language.directory ? ` in ${language.directory}/` : ""}${language.variant ? ` (${language.variant})` : ""}`).join("\n") || "No language profile matched this project"}>
@@ -78,6 +87,7 @@ export function TopBar() {
         Settings
         <Glyph className="!w-12" />
       </button>
+      <WindowControls />
     </header>
   );
 }

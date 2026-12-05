@@ -8,6 +8,7 @@ import { FileEditor } from "./FileEditor";
 import { OutputPanel } from "./OutputPanel";
 import { RunToolbar } from "./RunToolbar";
 import { VerificationPanel } from "./VerificationPanel";
+import { Welcome } from "./Welcome";
 import { indexLabel, OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const EMPTY_MAP: Record<string, string> = {};
@@ -29,6 +30,7 @@ function StatusDot({ status }: { status: TabStatus }) {
 }
 
 export function AgentWorkspace() {
+  const projectRoot = useStore((state) => state.projectRoot);
   const tabs = useStore((state) => state.tabs);
   const activeTabId = useStore((state) => state.activeTabId);
   const selectTab = useStore((state) => state.selectTab);
@@ -96,7 +98,9 @@ export function AgentWorkspace() {
         </div>
         <RunToolbar />
       </div>
-      <div className="flex min-h-0 flex-1 flex-col">{activeFile ? <FileEditor file={activeFile} /> : active ? <TabView tab={active} /> : <EmptyState />}</div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {activeFile ? <FileEditor file={activeFile} /> : active ? <TabView tab={active} /> : projectRoot ? <EmptyState /> : <Welcome />}
+      </div>
       <OutputPanel />
     </section>
   );

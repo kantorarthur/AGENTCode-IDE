@@ -21,13 +21,15 @@ import {
 } from "./lib/api";
 import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./lib/theme";
 import { restartLanguageServers } from "./lib/lsp";
+import { forgetProject, rememberProject } from "./lib/project";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
 
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
 
 /** One message of an agent's chat. */
 export interface ChatMessage {
-  role: "user" | "agent";
+  /** "note": a line from the IDE in the chat, such as which skills were turned on. */
+  role: "user" | "agent" | "note";
   text: string;
   at: number;
   /** Agent replies: what this reply cost (null on the ChatGPT plan). */
@@ -48,6 +50,8 @@ export interface AgentTab {
   threadId: string | null;
   /** True after the first message: the next one continues the conversation. */
   started: boolean;
+  /** The skills the conversation already knows about; a change is told to the agent with the next message. */
+  skillsSent: string[];
   messages: ChatMessage[];
   model: string;
   prompt: string;
@@ -214,6 +218,7 @@ interface SavedAgent {
   sessionId: string;
   threadId: string | null;
   started: boolean;
+  skillsSent?: string[];
   messages: ChatMessage[];
   costUsd: number | null;
 }
@@ -221,6 +226,7 @@ interface SavedAgent {
 function newTab(agent: SavedAgent): AgentTab {
   return {
     ...agent,
+    skillsSent: agent.skillsSent ?? (agent.started ? agent.skills : []),
     prompt: "",
     status: "idle",
     inputTokens: 0,
@@ -249,8 +255,24 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, messages, costUsd } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, messages, costUsd };
+  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd };
+}
+
+/** Skills turned on or off during a conversation: the agent is told with the next message, since
+ * its instructions stay as they were when the conversation started. */
+function skillChangeMessage(before: string[], after: string[], catalog: SkillInfo[]): string {
+  const name = (id: string) => catalog.find((skill) => skill.id === id)?.name ?? id;
+  const added = after.filter((id) => !before.includes(id));
+  const removed = before.filter((id) => !after.includes(id));
+  const parts: string[] = [];
+  if (added.length > 0) {
+    parts.push(`The user turned on these skills for you. Follow them from now on:\n\n${skillInstructions(added, catalog)}`);
+  }
+  if (removed.length > 0) {
+    parts.push(`The user turned off these skills. Stop following them: ${removed.map(name).join(", ")}.`);
+  }
+  return parts.join("\n\n");
 }
 
 /** What an agent's skills add to its system prompt. */
@@ -440,6 +462,7 @@ export const useStore = create<State>((set, get) => {
         const [scan, detection] = await Promise.all([api.scanProject(root, get().profilesDir), api.detectProject(root)]);
         set({ scan, detection });
         if (!reopening) {
+          rememberProject(root);
           await loadAgents(root);
         }
         const problems = [...detection.profile_errors, ...(detection.config.error ? [detection.config.error] : [])];
@@ -450,6 +473,11 @@ export const useStore = create<State>((set, get) => {
         void get().refreshForecast();
       } catch (error) {
         set({ alert: errorText(error) });
+        if (!reopening) {
+          // A folder that cannot be read (moved, deleted) leaves the start page up.
+          forgetProject(root);
+          set({ projectRoot: null });
+        }
       } finally {
         set({ scanning: false });
       }
@@ -538,12 +566,19 @@ export const useStore = create<State>((set, get) => {
       if (!projectRoot || !tab || !text || ["starting", "running", "verifying"].includes(tab.status)) {
         return;
       }
+      // Skills changed since the conversation last heard of them: say so before the message.
+      const skillChange = tab.started ? skillChangeMessage(tab.skillsSent, tab.skills, skillCatalog) : "";
+      const name = (id: string) => skillCatalog.find((skill) => skill.id === id)?.name ?? id;
+      const on = tab.skills.filter((id) => !tab.skillsSent.includes(id)).map(name);
+      const off = tab.skillsSent.filter((id) => !tab.skills.includes(id)).map(name);
+      const note = skillChange ? [on.length > 0 ? `Skills on: ${on.join(", ")}` : "", off.length > 0 ? `Skills off: ${off.join(", ")}` : ""].filter(Boolean).join(" · ") : "";
       updateTab(tabId, (current) => ({
         status: "starting",
         prompt: text,
         error: null,
         activity: [],
-        messages: [...current.messages, { role: "user", text, at: Date.now() }],
+        skillsSent: current.skills,
+        messages: [...current.messages, ...(note ? [{ role: "note" as const, text: note, at: Date.now() }] : []), { role: "user", text, at: Date.now() }],
       }));
       set({ prompt: "", lint: null, forecasts: {}, tokenCount: null });
       saveAgents();
@@ -552,7 +587,7 @@ export const useStore = create<State>((set, get) => {
           tabId,
           provider: tab.provider,
           model: tab.model,
-          prompt: text,
+          prompt: skillChange ? `${skillChange}\n\n---\n\n${text}` : text,
           projectRoot,
           planOnly: false,
           promptTokens: tokenCount?.tokens ?? 0,
@@ -572,16 +607,12 @@ export const useStore = create<State>((set, get) => {
     },
 
     setAgentSkills: (tabId, skills) => {
-      const tab = get().tabs.find((candidate) => candidate.id === tabId);
       updateTab(tabId, () => ({ skills }));
       saveAgents();
-      if (tab?.started) {
-        set({ notice: "Skill changes reach the agent in a new chat: the current one keeps the rules it started with." });
-      }
     },
 
     newChat: (tabId) => {
-      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, messages: [], resultText: "", activity: [], error: null }));
+      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, skillsSent: [], messages: [], resultText: "", activity: [], error: null }));
       saveAgents();
     },
 

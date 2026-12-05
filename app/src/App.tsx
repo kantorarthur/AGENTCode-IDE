@@ -5,6 +5,7 @@ import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api
 import { useStore } from "./store";
 import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
+import { chooseProject } from "./lib/project";
 import { TopBar } from "./components/TopBar";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
@@ -12,7 +13,6 @@ import { RunPanel } from "./components/RunPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Alert } from "./components/Alert";
 import { Splitter } from "./components/Splitter";
-import { Welcome } from "./components/Welcome";
 
 // The UI only works inside the Tauri window, which provides the bridge to the Rust backend.
 const insideApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -56,7 +56,6 @@ function AppShell() {
       localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
       return next;
     });
-  const projectRoot = useStore((state) => state.projectRoot);
   const notice = useStore((state) => state.notice);
   const setNotice = useStore((state) => state.setNotice);
 
@@ -73,6 +72,11 @@ function AppShell() {
     ];
     // F5 runs, Ctrl+Shift+B builds, Shift+F5 stops: the usual IDE keys.
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        void chooseProject();
+        return;
+      }
       if (!useStore.getState().projectRoot) {
         return;
       }
@@ -106,17 +110,14 @@ function AppShell() {
   return (
     <div className="flex h-full flex-col">
       <TopBar />
-      {projectRoot ? (
-        <div className="flex min-h-0 flex-1">
-          <Explorer width={layout.explorer} />
-          <Splitter label="Resize the explorer" side="left" value={layout.explorer} onChange={(explorer) => resize({ explorer })} minimum={180} maximum={560} defaultValue={EXPLORER_WIDTH} />
-          <AgentWorkspace />
-          <Splitter label="Resize the run panel" side="right" value={layout.runPanel} onChange={(runPanel) => resize({ runPanel })} minimum={340} maximum={640} defaultValue={RUN_PANEL_WIDTH} />
-          <RunPanel width={layout.runPanel} />
-        </div>
-      ) : (
-        <Welcome />
-      )}
+      {/* The same layout with or without a project; without one the editor area is the start page. */}
+      <div className="flex min-h-0 flex-1">
+        <Explorer width={layout.explorer} />
+        <Splitter label="Resize the explorer" side="left" value={layout.explorer} onChange={(explorer) => resize({ explorer })} minimum={180} maximum={560} defaultValue={EXPLORER_WIDTH} />
+        <AgentWorkspace />
+        <Splitter label="Resize the run panel" side="right" value={layout.runPanel} onChange={(runPanel) => resize({ runPanel })} minimum={340} maximum={640} defaultValue={RUN_PANEL_WIDTH} />
+        <RunPanel width={layout.runPanel} />
+      </div>
       {notice && (
         <div role="status" className="panel fixed bottom-5 left-1/2 z-[100] flex max-w-xl -translate-x-1/2 items-start gap-3 !bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.18)]">
           <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-signal-line" />
