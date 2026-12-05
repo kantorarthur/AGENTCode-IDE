@@ -38,25 +38,25 @@ function TrustPrompt({ tab }: { tab: AgentTab }) {
   }
   return (
     <div role="alertdialog" aria-labelledby={`trust-${tab.id}`} className="mx-6 mt-3 mb-4 flex flex-col gap-3 rounded-[4px] border border-signal-line bg-raised px-4 py-3.5">
-      <span id={`trust-${tab.id}`} className="label !text-[10px] !text-signal">
+      <span id={`trust-${tab.id}`} className="label !text-[11px] !text-signal">
         This project's .agentic_ide/config.json runs these commands
       </span>
       <ul className="flex flex-col gap-1">
         {tab.trustRequest.commands.map((command) => (
-          <li key={command} className="font-[family-name:var(--font-mono)] text-[12px] break-all text-ink">
+          <li key={command} className="font-[family-name:var(--font-mono)] text-[13px] break-all text-ink">
             $ {command}
           </li>
         ))}
       </ul>
-      <p className="text-[12px] leading-relaxed text-muted">
+      <p className="text-[13px] leading-relaxed text-muted">
         Anyone who can change the repository can change this file. Trust it only if you know where these commands come from. You are asked again when they
         change.
       </p>
       <div className="flex flex-wrap gap-4">
-        <button className="label !text-[10px] !text-signal hover:underline" onClick={() => void trustAndVerify(tab.id)}>
+        <button className="label !text-[11px] !text-signal hover:underline" onClick={() => void trustAndVerify(tab.id)}>
           Trust and run
         </button>
-        <button className="label !text-[10px] hover:!text-ink hover:underline" onClick={() => void verifyTab(tab.id, true)}>
+        <button className="label !text-[11px] hover:!text-ink hover:underline" onClick={() => void verifyTab(tab.id, true)}>
           Run without them
         </button>
       </div>
@@ -90,24 +90,24 @@ export function VerificationPanel({ tab }: { tab: AgentTab }) {
   return (
     <div className="border-t border-rule">
       <div className="flex items-center gap-3 px-6 pt-3">
-        <span className="label !text-[10px] !text-muted">
+        <span className="label !text-[11px] !text-muted">
           {verifying ? "Building and testing the agent's changes…" : entries.length > 0 ? "Verification" : "Verification runs when the agent finishes"}
         </span>
         <div className="flex-1" />
         {verifying && (
-          <button className="label !text-[10px] !text-signal hover:underline" onClick={() => void cancelVerification(tab.id)}>
+          <button className="label !text-[11px] !text-signal hover:underline" onClick={() => void cancelVerification(tab.id)}>
             Stop
           </button>
         )}
         {canRerun && (
-          <button className="label !text-[10px] !text-signal hover:underline" onClick={() => void verifyTab(tab.id)}>
+          <button className="label !text-[11px] !text-signal hover:underline" onClick={() => void verifyTab(tab.id)}>
             Run again
           </button>
         )}
       </div>
 
       {tab.verifyWarnings.map((warning) => (
-        <p key={warning} className="px-6 pt-1.5 text-[11.5px] leading-relaxed text-signal">
+        <p key={warning} className="px-6 pt-1.5 text-[12.5px] leading-relaxed text-signal">
           {warning}
         </p>
       ))}
@@ -118,7 +118,7 @@ export function VerificationPanel({ tab }: { tab: AgentTab }) {
         <div className="flex overflow-x-auto">
           {groups.map((group, groupIndex) => (
             <div key={group.name} className={`flex min-w-0 flex-[1_0_auto] flex-col ${groupIndex > 0 ? "border-l border-rule-strong" : ""}`} style={{ flexGrow: group.entries.length }}>
-              <span className="label truncate px-6 pt-3 !text-[9.5px] !text-muted" title={group.name}>
+              <span className="label truncate px-6 pt-3 !text-[10.5px] !text-muted" title={group.name}>
                 {group.name}
               </span>
               <div className="flex">
@@ -136,12 +136,12 @@ export function VerificationPanel({ tab }: { tab: AgentTab }) {
                           <span className="h-px w-3 bg-signal-line" />
                           <span className={`h-1.5 w-1.5 rounded-full ${result ? (alarming ? "bg-signal-line" : "bg-ink") : "bg-rule-strong"}`} />
                         </span>
-                        <span className="label truncate !text-[10px]">{entry.name}</span>
+                        <span className="label truncate !text-[11px]">{entry.name}</span>
                       </span>
                       <span className={`display truncate text-[18px] leading-tight font-medium tracking-[0.04em] ${alarming ? "text-signal" : "text-ink"}`}>
                         {headline(result?.status, result?.summary, verifying)}
                       </span>
-                      <span className={`truncate text-[11.5px] ${result?.status === "missing" ? "text-signal" : "text-muted"}`}>{captionOf(entry, result)}</span>
+                      <span className={`truncate text-[12.5px] ${result?.status === "missing" ? "text-signal" : "text-muted"}`}>{captionOf(entry, result)}</span>
                     </div>
                   );
                 })}

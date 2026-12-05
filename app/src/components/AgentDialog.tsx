@@ -6,7 +6,7 @@ import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
 
-const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[13px] text-ink outline-none placeholder:text-faint focus:border-ink";
+const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
 
 /** Deploys a new agent (name, model, skills), or changes the skills of an existing one. */
 export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () => void }) {
@@ -68,7 +68,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
       >
         <div className="flex items-center gap-4 border-b border-rule px-6 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="label !text-[10px] !text-muted">{agent ? "Agent · skills" : "New agent"}</span>
+            <span className="label !text-[11px] !text-muted">{agent ? "Agent · skills" : "New agent"}</span>
             <h2 id="agent-dialog-title" className="display truncate text-[20px] leading-tight font-medium tracking-[0.04em] text-ink">
               {agent ? agent.name : "Deploy agent"}
             </h2>
@@ -84,12 +84,12 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
           {!agent && (
             <>
               <label className="flex flex-col gap-2">
-                <span className="label !text-[10px]">Name</span>
+                <span className="label !text-[11px]">Name</span>
                 <input ref={nameRef} value={name} onChange={(event) => setName(event.target.value)} maxLength={40} className={inputClass} placeholder="Optimizer" />
-                {duplicate && <span className="text-[11.5px] text-signal">Another agent already has this name.</span>}
+                {duplicate && <span className="text-[12.5px] text-signal">Another agent already has this name.</span>}
               </label>
               <label className="flex flex-col gap-2">
-                <span className="label !text-[10px]">Model</span>
+                <span className="label !text-[11px]">Model</span>
                 <select value={model} onChange={(event) => setModel(event.target.value)} className={inputClass}>
                   {models.map((option) => (
                     <option key={option.id} value={option.id}>
@@ -104,7 +104,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
 
           <section className="flex flex-col gap-2">
             <SectionLabel tone="ink">Skills</SectionLabel>
-            <p className="text-[12px] leading-[1.7] text-muted">Only this agent reads them: they are added to its instructions, and nothing is written into your project.</p>
+            <p className="text-[13px] leading-[1.7] text-muted">Only this agent reads them: they are added to its instructions, and nothing is written into your project.</p>
             <div className="flex flex-col">
               {catalog.map((skill) => {
                 const fits = skillFitsProject(skill, detection);
@@ -121,11 +121,11 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
                       className="mt-1 h-3.5 w-3.5 accent-[var(--color-signal-line)]"
                     />
                     <label htmlFor={`skill-${skill.id}`} className={`flex flex-1 flex-col gap-0.5 ${locked ? "opacity-50" : "cursor-pointer"}`} title={locked ? "Only for C and C++ projects" : undefined}>
-                      <span className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
+                      <span className="flex items-center gap-2 text-[14px] font-medium text-ink">
                         {skill.name}
-                        {skill.only_for.length > 0 && <span className="label !text-[9px] !text-muted">C/C++ only</span>}
+                        {skill.only_for.length > 0 && <span className="label !text-[10.5px] !text-muted">C/C++ only</span>}
                       </span>
-                      <span className="text-[12px] text-muted">{skill.summary}</span>
+                      <span className="text-[13px] text-muted">{skill.summary}</span>
                     </label>
                     <button
                       type="button"
@@ -147,7 +147,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
         </div>
 
         <div className="flex items-center justify-end gap-4 border-t border-rule px-6 py-4">
-          <button type="button" className="label !text-[11px] hover:!text-ink" onClick={onClose}>
+          <button type="button" className="label !text-[11.5px] hover:!text-ink" onClick={onClose}>
             Cancel
           </button>
           <PrimaryButton type="submit" className="min-w-48" disabled={busy || (!agent && (!name.trim() || duplicate || !model))}>

@@ -29,12 +29,12 @@ export function SkillDialog({ skill, onClose }: { skill: SkillInfo; onClose: () 
       <div role="dialog" aria-modal="true" aria-labelledby="skill-dialog-title" className="panel flex max-h-[85vh] w-full max-w-[760px] flex-col !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.25)]">
         <div className="flex items-center gap-4 border-b border-rule px-6 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="label !text-[10px] !text-muted">Skill · what the agent reads</span>
+            <span className="label !text-[11px] !text-muted">Skill · what the agent reads</span>
             <h2 id="skill-dialog-title" className="display truncate text-[20px] leading-tight font-medium tracking-[0.04em] text-ink">
               {skill.name}
             </h2>
           </div>
-          <button className="label !text-[10px] hover:!text-ink" onClick={copy}>
+          <button className="label !text-[11px] hover:!text-ink" onClick={copy}>
             {copied ? "Copied" : "Copy"}
           </button>
           <button aria-label="Close" className="text-muted hover:text-signal" onClick={onClose}>
@@ -45,10 +45,10 @@ export function SkillDialog({ skill, onClose }: { skill: SkillInfo; onClose: () 
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
-          <pre className="rounded-[3px] border border-rule bg-raised px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.65] break-words whitespace-pre-wrap text-ink select-text">
+          <pre className="rounded-[3px] border border-rule bg-raised px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap text-ink select-text">
             {skill.content}
           </pre>
-          <p className="text-[12px] leading-[1.7] text-muted">
+          <p className="text-[13px] leading-[1.7] text-muted">
             An agent with this skill gets this text added to its instructions; other agents do not see it, and nothing is written into your project.
             {skill.only_for.includes("cpp") && " Only for C and C++ projects."}
           </p>

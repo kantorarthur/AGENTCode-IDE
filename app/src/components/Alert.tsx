@@ -42,7 +42,7 @@ export function Alert() {
             !
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <span className="label !text-[11px] !text-signal">Error</span>
+            <span className="label !text-[11.5px] !text-signal">Error</span>
             <p className="text-[14px] leading-relaxed whitespace-pre-wrap text-ink select-text">{alert}</p>
           </div>
           <button className="text-muted hover:text-signal" onClick={() => setAlert(null)} aria-label="Close the error">

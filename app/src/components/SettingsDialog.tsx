@@ -4,7 +4,7 @@ import { useStore } from "../store";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass =
-  "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[13px] text-ink outline-none placeholder:text-faint focus:border-ink";
+  "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
 
 /** Opens the tool's installer in a terminal window (or its download page), or downloads it. */
 function InstallButton({ tool }: { tool: string }) {
@@ -12,17 +12,17 @@ function InstallButton({ tool }: { tool: string }) {
   const setAlert = useStore((state) => state.setAlert);
   const loadToolchain = useStore((state) => state.loadToolchain);
   if (state === "busy") {
-    return <span className="shrink-0 text-[11px] text-muted">Installing…</span>;
+    return <span className="shrink-0 text-[12px] text-muted">Installing…</span>;
   }
   if (state === "installed") {
-    return <span className="shrink-0 text-[11px] text-muted">Installed</span>;
+    return <span className="shrink-0 text-[12px] text-muted">Installed</span>;
   }
   if (state === "opened") {
-    return <span className="shrink-0 text-[11px] text-muted">Opened · Check again when done</span>;
+    return <span className="shrink-0 text-[12px] text-muted">Opened · Check again when done</span>;
   }
   return (
     <button
-      className="label shrink-0 !text-[10px] !text-signal hover:underline"
+      className="label shrink-0 !text-[11px] !text-signal hover:underline"
       title="Runs the install command in a terminal window, where you answer its questions; some tools Agentic IDE downloads itself"
       onClick={() => {
         setState("busy");
@@ -66,7 +66,7 @@ function ToolchainSection() {
         tone="ink"
         right={
           projectRoot && (
-            <button className="label !text-[10px] hover:!text-signal" disabled={loading} onClick={() => void loadToolchain()}>
+            <button className="label !text-[11px] hover:!text-signal" disabled={loading} onClick={() => void loadToolchain()}>
               {loading ? "Checking…" : "Check again"}
             </button>
           )
@@ -75,10 +75,10 @@ function ToolchainSection() {
         Toolchain
       </SectionLabel>
       {!projectRoot ? (
-        <p className="text-[12px] leading-[1.7] text-muted">Open a project to see which tools its languages need.</p>
+        <p className="text-[13px] leading-[1.7] text-muted">Open a project to see which tools its languages need.</p>
       ) : (
         <>
-          <p className="text-[12px] leading-[1.7] text-muted">
+          <p className="text-[13px] leading-[1.7] text-muted">
             {detection && detection.languages.length > 0
               ? `${detection.languages.map((language) => `${language.version || language.name}${language.from_files_only ? " (no build file)" : ""}`).join(", ")}. `
               : "No language profile matched this project. "}
@@ -88,12 +88,12 @@ function ToolchainSection() {
             {(toolchain ?? []).map((tool) => (
               <div key={tool.tool} className="flex items-baseline gap-3 border-t border-rule py-2" title={`Used by ${tool.neededBy.join(", ")}${tool.path ? `\n${tool.path}` : ""}`}>
                 <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${tool.found ? "bg-ink" : tool.optional ? "bg-rule-strong" : "bg-signal-line"}`} />
-                <span className="w-28 shrink-0 font-[family-name:var(--font-mono)] text-[12.5px] text-ink">{tool.tool}</span>
+                <span className="w-28 shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] text-ink">{tool.tool}</span>
                 {tool.found ? (
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{tool.version ?? "installed"}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{tool.version ?? "installed"}</span>
                 ) : (
                   <>
-                    <span className={`min-w-0 flex-1 text-[12px] leading-relaxed select-text ${tool.optional ? "text-muted" : "text-signal"}`}>
+                    <span className={`min-w-0 flex-1 text-[13px] leading-relaxed select-text ${tool.optional ? "text-muted" : "text-signal"}`}>
                       {tool.optional ? "Optional · " : ""}
                       {tool.hint}
                     </span>
@@ -132,7 +132,7 @@ function ProfilesSection() {
   return (
     <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
       <SectionLabel tone="ink">Language profiles</SectionLabel>
-      <p className="text-[12px] leading-[1.7] text-muted">
+      <p className="text-[13px] leading-[1.7] text-muted">
         Where the IDE looks for each language's compiler, its Build and Run commands, verification steps and language server. Edit opens the profile in the
         editor; saving keeps your copy in <span className="font-[family-name:var(--font-mono)] break-all text-soft select-text">{profilesDir}</span>, used instead of the
         built-in one. See docs/profiles.md.
@@ -141,17 +141,17 @@ function ProfilesSection() {
         {sorted.map((profile) => (
           <div key={profile.id} className="flex items-center gap-3 border-t border-rule py-2">
             <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${detected.has(profile.id) ? "bg-ink" : "bg-rule-strong"}`} />
-            <span className="w-44 shrink-0 truncate text-[13px] text-ink">{profile.name}</span>
-            <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
+            <span className="w-44 shrink-0 truncate text-[14px] text-ink">{profile.name}</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-muted">
               {profile.custom ? "Your copy" : "Built-in"}
               {detected.has(profile.id) ? " · in this project" : ""}
             </span>
-            <button className="label shrink-0 !text-[10px] !text-signal hover:underline" onClick={() => void openProfile(profile.id)}>
+            <button className="label shrink-0 !text-[11px] !text-signal hover:underline" onClick={() => void openProfile(profile.id)}>
               Edit
             </button>
             {profile.custom && (
               <button
-                className="label shrink-0 !text-[10px] hover:!text-ink"
+                className="label shrink-0 !text-[11px] hover:!text-ink"
                 title="Delete your copy and use the built-in profile again"
                 onClick={() => window.confirm(`Go back to the built-in ${profile.name} profile? Your copy is deleted.`) && void resetProfile(profile.id)}
               >
@@ -226,7 +226,7 @@ export function SettingsDialog() {
                   role="radio"
                   aria-checked={selected}
                   onClick={() => setThemePreference(option)}
-                  className={`label h-10 !text-[11px] transition ${index > 0 ? "border-l border-rule" : ""} ${selected ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
+                  className={`label h-10 !text-[11.5px] transition ${index > 0 ? "border-l border-rule" : ""} ${selected ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
                 >
                   {option === "system" ? "System" : option === "light" ? "Paper" : "Graphite"}
                 </button>
@@ -239,10 +239,10 @@ export function SettingsDialog() {
         <ProfilesSection />
 
         <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
-          <SectionLabel right={<span className={`label !text-[10px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
+          <SectionLabel right={<span className={`label !text-[11px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
             <label htmlFor="api-key">Anthropic · API key</label>
           </SectionLabel>
-          <p className="text-[12px] leading-[1.7] text-muted">
+          <p className="text-[13px] leading-[1.7] text-muted">
             Stored in your operating system's credential store, never in a file. Max, Ultra and Team plans include monthly API credits: create the key in
             the Console organization linked to your plan.
           </p>
@@ -261,25 +261,25 @@ export function SettingsDialog() {
             </OutlineButton>
           </div>
           {apiKeySet && (
-            <button className="label self-start !text-[10px] !text-signal hover:underline" onClick={() => void removeApiKey()}>
+            <button className="label self-start !text-[11px] !text-signal hover:underline" onClick={() => void removeApiKey()}>
               Remove saved key
             </button>
           )}
-          {error && <p className="text-[12px] text-signal">{error}</p>}
+          {error && <p className="text-[13px] text-signal">{error}</p>}
           <input aria-label="Claude agent CLI path" value={settings.cliPath} onChange={(event) => setCliPath(event.target.value)} placeholder="claude CLI path (empty: use PATH)" className={inputClass} />
         </section>
 
         <section className="flex flex-col gap-3 px-6 py-5">
-          <SectionLabel right={<span className={`label !text-[10px] ${chatgpt.planUsage ? "!text-ink" : "!text-muted"}`}>{chatgpt.connected ? "Connected" : "Not connected"}</span>}>
+          <SectionLabel right={<span className={`label !text-[11px] ${chatgpt.planUsage ? "!text-ink" : "!text-muted"}`}>{chatgpt.connected ? "Connected" : "Not connected"}</span>}>
             ChatGPT · plan
           </SectionLabel>
-          <p className="text-[12px] leading-[1.7] text-muted">
+          <p className="text-[13px] leading-[1.7] text-muted">
             Run agents on your ChatGPT Go, Plus, Pro or Business plan. Sign-in opens your browser; usage comes from your plan's Codex allowance. Needs the
             Codex CLI: npm install -g @openai/codex.
           </p>
           {chatgpt.connected ? (
             <div className="flex flex-wrap items-center gap-3">
-              <span className="flex-1 text-[13px] text-soft">
+              <span className="flex-1 text-[14px] text-soft">
                 {chatgpt.email ?? "Signed in"}
                 {!chatgpt.planUsage && <span className="text-signal"> · plan usage not allowed</span>}
               </span>

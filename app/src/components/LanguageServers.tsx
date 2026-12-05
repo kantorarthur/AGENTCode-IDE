@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLspStore, type ServerView } from "../lib/lsp";
 import type { LspMissing } from "../lib/api";
 
-const chip = "flex h-9 items-center gap-2 rounded-[3px] border px-3 text-[12px]";
+const chip = "flex h-9 items-center gap-2 rounded-[3px] border px-3 text-[13px]";
 
 function ServerChip({ server }: { server: ServerView }) {
   const restart = useLspStore((state) => state.restart);

@@ -54,7 +54,7 @@ export function AgentWorkspace() {
               <div key={file.path} className={`relative flex min-w-32 border-r border-rule ${selected ? "bg-raised" : "hover:bg-raised/60"}`}>
                 {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-ink" />}
                 <button role="tab" aria-selected={selected} onClick={() => void openFile(file.path)} className="flex flex-1 items-center py-3.5 pr-2 pl-5 text-left" title={file.path}>
-                  <span className="flex items-center gap-2 text-[13.5px] text-ink">
+                  <span className="flex items-center gap-2 text-[14px] text-ink">
                     {name}
                     {dirty && <span aria-label="unsaved" className="h-1.5 w-1.5 rounded-full bg-signal-line" />}
                   </span>
@@ -80,14 +80,14 @@ export function AgentWorkspace() {
                 }`}
               >
                 {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-signal-line" />}
-                <span className="label !text-[10px] !text-muted">
+                <span className="label !text-[11px] !text-muted">
                   Agent_{indexLabel(index)} · {modelLabel({ chatgptModels }, tab.model)}
                 </span>
                 <span className="flex w-full items-baseline justify-between gap-4">
-                  <span className="display max-w-56 truncate text-[17px] font-medium tracking-[0.06em]">{tab.name}</span>
+                  <span className="max-w-56 truncate text-[16px] font-semibold">{tab.name}</span>
                   {tab.costUsd !== null && <span className="readout text-[14px]">{formatUsd(tab.costUsd)}</span>}
                 </span>
-                <span className="label flex items-center gap-2 !text-[10px]">
+                <span className="label flex items-center gap-2 !text-[11px]">
                   <StatusDot status={tab.status} />
                   {statusText[tab.status]}
                   {tab.turns > 0 && ` · ${tab.turns} turns`}
@@ -154,7 +154,7 @@ function TabView({ tab }: { tab: AgentTab }) {
           <SectionLabel>
             Worktree <span className="normal-case">agentic/{tab.id}</span>
           </SectionLabel>
-          <span className="label !text-[10px] !text-muted">
+          <span className="label !text-[11px] !text-muted">
             {tab.inputTokens > 0 ? `In ${formatTokens(tab.inputTokens)} · out ${formatTokens(tab.outputTokens)} tokens` : statusText[tab.status]}
           </span>
         </div>
@@ -173,7 +173,7 @@ function TabView({ tab }: { tab: AgentTab }) {
       </div>
 
       {conflicts.length > 0 && (
-        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[13px] text-soft">
+        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[14px] text-soft">
           <span className="flex-1">
             You changed these files since the agent started: <span className="text-signal">{conflicts.join(", ")}</span>
           </span>
@@ -186,7 +186,7 @@ function TabView({ tab }: { tab: AgentTab }) {
         </div>
       )}
 
-      {tab.error && <div className="mx-6 mb-3 rounded-[4px] border border-signal px-4 py-3 text-[13px] text-signal">{tab.error}</div>}
+      {tab.error && <div className="mx-6 mb-3 rounded-[4px] border border-signal px-4 py-3 text-[14px] text-signal">{tab.error}</div>}
 
       {tab.changes.length > 0 && (
         <div className="flex flex-wrap gap-x-5 gap-y-2 px-6 pb-3">
@@ -194,10 +194,10 @@ function TabView({ tab }: { tab: AgentTab }) {
             const selected = change.path === file?.path;
             return (
               <button key={change.path} onClick={() => selectFile(tab.id, change.path)} className="group flex items-baseline gap-2 text-left">
-                <span className={`text-[12.5px] ${selected ? "text-ink underline decoration-signal-line underline-offset-4" : "text-soft group-hover:text-ink"}`}>
+                <span className={`text-[13.5px] ${selected ? "text-ink underline decoration-signal-line underline-offset-4" : "text-soft group-hover:text-ink"}`}>
                   {change.path}
                 </span>
-                <span className="readout text-[11px]">{change.status === "added" ? "+NEW" : change.status === "deleted" ? "−DEL" : "MOD"}</span>
+                <span className="readout text-[12px]">{change.status === "added" ? "+NEW" : change.status === "deleted" ? "−DEL" : "MOD"}</span>
               </button>
             );
           })}
@@ -207,7 +207,7 @@ function TabView({ tab }: { tab: AgentTab }) {
       <div className="mx-6 mb-4 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-rule bg-raised">
         {file ? (
           file.too_large ? (
-            <div className="p-5 text-[13px] text-muted">{file.path} is larger than 1 MB; open it in your editor to review.</div>
+            <div className="p-5 text-[14px] text-muted">{file.path} is larger than 1 MB; open it in your editor to review.</div>
           ) : (
             <DiffEditor
               key={`${tab.id}:${file.path}`}
@@ -222,8 +222,8 @@ function TabView({ tab }: { tab: AgentTab }) {
                 readOnly: true,
                 renderSideBySide: false,
                 fontFamily: "JetBrains Mono Variable",
-                fontSize: 13,
-                lineHeight: 21,
+                fontSize: 13.5,
+                lineHeight: 22,
                 minimap: { enabled: false },
                 scrollBeyondLastLine: false,
                 renderOverviewRuler: false,
@@ -242,11 +242,11 @@ function TabView({ tab }: { tab: AgentTab }) {
 
 function ActivityLog({ tab, projectRoot }: { tab: AgentTab; projectRoot: string | null }) {
   return (
-    <div className="h-full overflow-y-auto px-5 py-4 text-[12.5px] leading-[1.9]">
+    <div className="h-full overflow-y-auto px-5 py-4 text-[13.5px] leading-[1.9]">
       {tab.activity.length === 0 && <div className="text-muted">Waiting for the agent in {projectRoot}…</div>}
       {tab.activity.map((line, index) => (
         <div key={index} className="flex gap-4 text-soft">
-          <span className="readout w-8 shrink-0 text-right text-[11px] leading-[2.1]">{String(index + 1).padStart(3, "0")}</span>
+          <span className="readout w-8 shrink-0 text-right text-[12px] leading-[2.1]">{String(index + 1).padStart(3, "0")}</span>
           <span className="whitespace-pre-wrap">{line}</span>
         </div>
       ))}

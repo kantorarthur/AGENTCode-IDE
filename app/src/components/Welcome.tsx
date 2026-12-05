@@ -21,9 +21,9 @@ function Action({ label, detail, shortcut, onClick, primary = false }: { label: 
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-[14px] font-medium">{label}</span>
-        <span className={`text-[12px] ${primary ? "text-paper/70" : "text-muted"}`}>{detail}</span>
+        <span className={`text-[13px] ${primary ? "text-paper/70" : "text-muted"}`}>{detail}</span>
       </span>
-      {shortcut && <span className={`label !text-[10px] ${primary ? "!text-paper/70" : "!text-muted"}`}>{shortcut}</span>}
+      {shortcut && <span className={`label !text-[11px] ${primary ? "!text-paper/70" : "!text-muted"}`}>{shortcut}</span>}
     </button>
   );
 }
@@ -64,9 +64,9 @@ export function Welcome() {
               <SectionLabel tone="ink">Agents</SectionLabel>
               {providers.map((provider) => (
                 <div key={provider.name} className="flex items-baseline gap-3 border-t border-rule pt-2">
-                  <span className="w-28 text-[13.5px] font-medium text-ink">{provider.name}</span>
-                  <span className="label w-20 !text-[10px] !text-muted">{provider.mode}</span>
-                  <span className={`label !text-[10px] ${provider.ready ? "!text-ink" : "!text-signal"}`}>{provider.ready ? "● Ready" : "○ Not connected"}</span>
+                  <span className="w-28 text-[14px] font-medium text-ink">{provider.name}</span>
+                  <span className="label w-20 !text-[11px] !text-muted">{provider.mode}</span>
+                  <span className={`label !text-[11px] ${provider.ready ? "!text-ink" : "!text-signal"}`}>{provider.ready ? "● Ready" : "○ Not connected"}</span>
                 </div>
               ))}
             </div>
@@ -75,14 +75,14 @@ export function Welcome() {
           <section className="flex flex-col gap-3">
             <SectionLabel tone="ink">Recent</SectionLabel>
             {recent.length === 0 ? (
-              <p className="text-[12.5px] leading-[1.7] text-muted">Projects you open appear here.</p>
+              <p className="text-[13.5px] leading-[1.7] text-muted">Projects you open appear here.</p>
             ) : (
               <ul className="flex flex-col">
                 {recent.map((path) => (
                   <li key={path} className="group flex items-center gap-2 border-t border-rule first:border-t-0">
                     <button onClick={() => void openProject(path)} className="flex min-w-0 flex-1 flex-col gap-0.5 py-2.5 text-left" title={path}>
-                      <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-signal">{folderName(path)}</span>
-                      <span className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-muted">{path}</span>
+                      <span className="truncate text-[14px] font-medium text-ink group-hover:text-signal">{folderName(path)}</span>
+                      <span className="truncate font-[family-name:var(--font-mono)] text-[12.5px] text-muted">{path}</span>
                     </button>
                     <button
                       aria-label={`Remove ${folderName(path)} from the list`}

@@ -32,7 +32,7 @@ export function RunToolbar() {
         value={active?.key ?? ""}
         onChange={(event) => choose(event.target.value)}
         disabled={all.length === 0}
-        className="h-9 max-w-64 rounded-[3px] border border-rule bg-raised px-2 text-[12.5px] text-ink outline-none focus:border-ink disabled:opacity-50"
+        className="h-9 max-w-64 rounded-[3px] border border-rule bg-raised px-2 text-[13.5px] text-ink outline-none focus:border-ink disabled:opacity-50"
       >
         {all.length === 0 && <option value="">Nothing to run</option>}
         {all.map((option) => (
@@ -45,12 +45,12 @@ export function RunToolbar() {
         title="Build (Ctrl+Shift+B)"
         disabled={running || !active}
         onClick={() => void start(true)}
-        className="h-9 rounded-[3px] border border-ink px-3 text-[12px] font-medium text-ink transition hover:bg-ink hover:text-paper disabled:border-rule disabled:text-faint disabled:hover:bg-transparent"
+        className="h-9 rounded-[3px] border border-ink px-3 text-[13px] font-medium text-ink transition hover:bg-ink hover:text-paper disabled:border-rule disabled:text-faint disabled:hover:bg-transparent"
       >
         Build
       </button>
       {running ? (
-        <button title="Stop (Shift+F5)" onClick={() => void stop()} className="flex h-9 items-center gap-2 rounded-[3px] bg-signal px-3 text-[12px] font-medium text-paper hover:opacity-90">
+        <button title="Stop (Shift+F5)" onClick={() => void stop()} className="flex h-9 items-center gap-2 rounded-[3px] bg-signal px-3 text-[13px] font-medium text-paper hover:opacity-90">
           <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
             <rect width="10" height="10" fill="currentColor" />
           </svg>
@@ -61,7 +61,7 @@ export function RunToolbar() {
           title="Build and run (F5)"
           disabled={!active}
           onClick={() => void start(false)}
-          className="flex h-9 items-center gap-2 rounded-[3px] bg-ink px-3 text-[12px] font-medium text-paper hover:bg-soft disabled:bg-rule disabled:text-faint"
+          className="flex h-9 items-center gap-2 rounded-[3px] bg-ink px-3 text-[13px] font-medium text-paper hover:bg-soft disabled:bg-rule disabled:text-faint"
         >
           <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
             <path d="M1 0.5l8 4.5-8 4.5z" fill="currentColor" />

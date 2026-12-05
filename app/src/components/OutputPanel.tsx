@@ -51,17 +51,17 @@ function MissingToolBanner({ missing }: { missing: MissingTool }) {
   };
   return (
     <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-signal-line px-5 py-2.5">
-      <span className="text-[12.5px] text-signal">{name} is not installed.</span>
-      <code className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[12px] text-soft select-text" title={missing.hint}>
+      <span className="text-[13.5px] text-signal">{name} is not installed.</span>
+      <code className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[13px] text-soft select-text" title={missing.hint}>
         {missing.hint}
       </code>
       {missing.installable && state !== "opened" && (
-        <button onClick={() => void install()} className="h-8 rounded-[3px] bg-ink px-3 text-[12px] font-medium text-paper hover:bg-soft" title="Opens a terminal window that runs this command; you answer its questions there">
+        <button onClick={() => void install()} className="h-8 rounded-[3px] bg-ink px-3 text-[13px] font-medium text-paper hover:bg-soft" title="Opens a terminal window that runs this command; you answer its questions there">
           Install…
         </button>
       )}
-      {state === "opened" && <span className="text-[12px] text-muted">Finish the installer in the new window, then press Run again.</span>}
-      {state === "failed" && <span className="text-[12px] text-signal">{error}</span>}
+      {state === "opened" && <span className="text-[13px] text-muted">Finish the installer in the new window, then press Run again.</span>}
+      {state === "failed" && <span className="text-[13px] text-signal">{error}</span>}
     </div>
   );
 }
@@ -118,18 +118,18 @@ export function OutputPanel() {
       <Splitter label="Resize the output panel" side="bottom" value={height} onChange={setHeight} minimum={120} maximum={720} defaultValue={DEFAULT_OUTPUT_HEIGHT} />
       <section aria-label="Output" className="flex shrink-0 flex-col bg-raised/40" style={{ height }}>
         <div className="flex items-center gap-4 border-b border-rule px-5 py-2">
-          <span className="label !text-[10px] !text-signal">Output</span>
-          <span className="min-w-0 truncate text-[12.5px] text-ink">{title}</span>
-          <span className={`shrink-0 text-[12px] ${status.alarming ? "text-signal" : "text-muted"}`}>{status.text}</span>
+          <span className="label !text-[11px] !text-signal">Output</span>
+          <span className="min-w-0 truncate text-[13.5px] text-ink">{title}</span>
+          <span className={`shrink-0 text-[13px] ${status.alarming ? "text-signal" : "text-muted"}`}>{status.text}</span>
           {(errors > 0 || warnings > 0) && (
-            <span className="shrink-0 text-[12px] text-muted">
+            <span className="shrink-0 text-[13px] text-muted">
               {errors > 0 && <span className="text-signal">{errors === 1 ? "1 error" : `${errors} errors`}</span>}
               {errors > 0 && warnings > 0 && " · "}
               {warnings > 0 && (warnings === 1 ? "1 warning" : `${warnings} warnings`)}
             </span>
           )}
           <div className="flex-1" />
-          <button className="label !text-[10px] hover:!text-ink" onClick={clear}>
+          <button className="label !text-[11px] hover:!text-ink" onClick={clear}>
             Clear
           </button>
           <button aria-label="Close the output panel" className="text-muted hover:text-signal" onClick={() => setOutputOpen(false)}>
@@ -147,7 +147,7 @@ export function OutputPanel() {
               <li key={index}>
                 <button
                   onClick={() => void openDiagnostic(diagnostic)}
-                  className="flex w-full items-baseline gap-3 px-5 py-1 text-left text-[12px] hover:bg-raised"
+                  className="flex w-full items-baseline gap-3 px-5 py-1 text-left text-[13px] hover:bg-raised"
                   title="Open at this line"
                 >
                   <span className={`w-14 shrink-0 ${diagnostic.level === "error" ? "text-signal" : "text-muted"}`}>{diagnostic.level}</span>
@@ -168,7 +168,7 @@ export function OutputPanel() {
             const element = event.currentTarget;
             following.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 24;
           }}
-          className="min-h-0 flex-1 overflow-auto px-5 py-3 font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.6] break-words whitespace-pre-wrap select-text"
+          className="min-h-0 flex-1 overflow-auto px-5 py-3 font-[family-name:var(--font-mono)] text-[13.5px] leading-[1.6] break-words whitespace-pre-wrap select-text"
         >
           {chunks.length === 0 && !running ? (
             <span className="text-muted">Run (F5) builds and runs the file in the editor or the project chosen next to the button. Build: Ctrl+Shift+B.</span>
@@ -188,7 +188,7 @@ export function OutputPanel() {
             submit();
           }}
         >
-          <span aria-hidden="true" className="text-[12px] text-muted">
+          <span aria-hidden="true" className="text-[13px] text-muted">
             ›
           </span>
           <input
@@ -205,9 +205,9 @@ export function OutputPanel() {
             }}
             disabled={!running}
             placeholder={running ? "Input for the program · Enter sends a line · Ctrl+D ends input" : "The program is not running"}
-            className="min-w-0 flex-1 bg-transparent font-[family-name:var(--font-mono)] text-[12.5px] text-ink outline-none placeholder:text-faint disabled:opacity-60"
+            className="min-w-0 flex-1 bg-transparent font-[family-name:var(--font-mono)] text-[13.5px] text-ink outline-none placeholder:text-faint disabled:opacity-60"
           />
-          <button type="button" disabled={!running} className="label !text-[10px] hover:!text-ink disabled:opacity-40" onClick={() => void closeInput()}>
+          <button type="button" disabled={!running} className="label !text-[11px] hover:!text-ink disabled:opacity-40" onClick={() => void closeInput()}>
             End input
           </button>
         </form>

@@ -39,7 +39,7 @@ export function TopBar() {
           <span data-tauri-drag-region className="display text-[24px] leading-none font-medium tracking-[0.18em]">
             Agentic IDE
           </span>
-          <span data-tauri-drag-region className="label !text-[10px] !tracking-[0.16em]">
+          <span data-tauri-drag-region className="label !text-[11px] !tracking-[0.16em]">
             Agents in balance
           </span>
         </div>
@@ -81,7 +81,7 @@ export function TopBar() {
         )}
       </button>
       <button
-        className="chamfer flex h-11 items-center gap-5 bg-ink pr-4 pl-5 font-[family-name:var(--font-display)] text-[12px] font-medium tracking-[0.14em] text-paper uppercase [font-stretch:75%] hover:bg-soft"
+        className="chamfer flex h-11 items-center gap-5 bg-ink pr-4 pl-5 text-[12.5px] font-semibold tracking-[0.08em] text-paper uppercase hover:bg-soft"
         onClick={() => setSettingsOpen(true)}
       >
         Settings

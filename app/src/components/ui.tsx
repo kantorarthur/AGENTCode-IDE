@@ -32,7 +32,7 @@ export function PrimaryButton({ children, glyph = true, className = "", ...props
   return (
     <button
       {...props}
-      className={`chamfer flex h-12 items-center justify-between gap-4 bg-ink px-5 font-[family-name:var(--font-display)] text-[13px] font-medium tracking-[0.12em] text-signal-line uppercase [font-stretch:75%] transition hover:bg-soft disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
+      className={`chamfer flex h-12 items-center justify-between gap-4 bg-ink px-5 text-[13px] font-semibold tracking-[0.06em] text-paper uppercase transition hover:bg-soft disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
     >
       <span>{children}</span>
       {glyph && <Glyph />}
@@ -45,7 +45,7 @@ export function OutlineButton({ children, glyph = false, className = "", ...prop
   return (
     <button
       {...props}
-      className={`flex h-10 items-center justify-center gap-3 rounded-[3px] border border-ink px-4 font-[family-name:var(--font-display)] text-[12px] font-medium tracking-[0.12em] text-ink uppercase [font-stretch:75%] transition hover:bg-ink hover:text-paper disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink ${className}`}
+      className={`flex h-10 items-center justify-center gap-3 rounded-[3px] border border-ink px-4 text-[12.5px] font-semibold tracking-[0.06em] text-ink uppercase transition hover:bg-ink hover:text-paper disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink ${className}`}
     >
       {glyph && <Glyph className="!w-10" />}
       <span>{children}</span>
@@ -57,7 +57,7 @@ export function OutlineButton({ children, glyph = false, className = "", ...prop
 export function Metric({ label, value, size = "md" }: { label: string; value: ReactNode; size?: "md" | "lg" }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="label !text-[10px] !text-muted">{label}</span>
+      <span className="label !text-[11px] !text-muted">{label}</span>
       <span className={`readout ${size === "lg" ? "text-[22px]" : "text-[17px]"}`}>{value}</span>
     </div>
   );
@@ -67,7 +67,7 @@ export function Metric({ label, value, size = "md" }: { label: string; value: Re
 export function TableRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between border-t border-rule px-4 py-2.5">
-      <span className="label !text-[10px]">{label}</span>
+      <span className="label !text-[11px]">{label}</span>
       <span className="readout min-w-0 truncate pl-3 text-right text-[15px]">{value}</span>
     </div>
   );

@@ -134,7 +134,7 @@ export function Explorer({ width }: { width: number }) {
   return (
     <aside aria-label="Files" className="flex shrink-0 flex-col" style={{ width }}>
       <div className="flex flex-col gap-3 px-4 pt-5 pb-3">
-        <SectionLabel right={scan && <span className="readout text-[12px]">~{formatTokens(scan.estimated_tokens)} tok</span>}>Explorer</SectionLabel>
+        <SectionLabel right={scan && <span className="readout text-[13px]">~{formatTokens(scan.estimated_tokens)} tok</span>}>Explorer</SectionLabel>
         <button
           onClick={() => void chooseProject()}
           title={projectRoot ? `${projectRoot}\nClick to open another folder` : "Open a folder (Ctrl+O)"}
@@ -145,14 +145,14 @@ export function Explorer({ width }: { width: number }) {
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" className="shrink-0">
             <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" />
           </svg>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{projectRoot ? projectName : "Open project…"}</span>
-          {projectRoot && <span className="shrink-0 text-[11px] text-muted">Change</span>}
+          <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{projectRoot ? projectName : "Open project…"}</span>
+          {projectRoot && <span className="shrink-0 text-[12px] text-muted">Change</span>}
         </button>
       </div>
 
       <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-y-auto pb-4">
         {scanning && <div className="label px-5 py-1">Scanning…</div>}
-        {!projectRoot && <p className="px-5 py-1 text-[12px] leading-[1.7] text-muted">No folder open. Its files appear here.</p>}
+        {!projectRoot && <p className="px-5 py-1 text-[13px] leading-[1.7] text-muted">No folder open. Its files appear here.</p>}
         {rows.map(({ node, depth }) => {
           const indent = 16 + depth * 14;
           const guide = depth > 0 && (
@@ -169,7 +169,7 @@ export function Explorer({ width }: { width: number }) {
                   role="treeitem"
                   aria-expanded={open}
                   onClick={() => toggle(node.path)}
-                  className="flex w-full items-center gap-1.5 rounded-[3px] px-1 py-[5px] text-left text-[12.5px] text-muted hover:bg-raised/60 hover:text-ink"
+                  className="flex w-full items-center gap-1.5 rounded-[3px] px-1 py-[5px] text-left text-[13.5px] text-muted hover:bg-raised/60 hover:text-ink"
                   title={node.path}
                 >
                   <Chevron open={open} />
@@ -204,7 +204,7 @@ export function Explorer({ width }: { width: number }) {
                 role="treeitem"
                 onClick={() => void openFile(node.path)}
                 style={language ? { borderLeftColor: language.color, borderLeftWidth: 3 } : undefined}
-                className={`my-[2px] flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-[4px] text-left text-[12.5px] transition ${
+                className={`my-[2px] flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-[4px] text-left text-[13.5px] transition ${
                   isActive
                     ? "border-ink bg-ink text-paper"
                     : isChanged
@@ -219,7 +219,7 @@ export function Explorer({ width }: { width: number }) {
                   <span className="truncate">{node.name}</span>
                 </span>
                 {isDirty && <span aria-label="unsaved" className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-line" />}
-                {isChanged && !isDirty && <span className={`readout shrink-0 text-[11px] ${isActive ? "!text-signal-line" : ""}`}>MOD</span>}
+                {isChanged && !isDirty && <span className={`readout shrink-0 text-[12px] ${isActive ? "!text-signal-line" : ""}`}>MOD</span>}
               </button>
             </div>
           );

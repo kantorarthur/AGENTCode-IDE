@@ -121,7 +121,7 @@ function AppShell() {
       {notice && (
         <div role="status" className="panel fixed bottom-5 left-1/2 z-[100] flex max-w-xl -translate-x-1/2 items-start gap-3 !bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.18)]">
           <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-signal-line" />
-          <span className="flex-1 text-[13px] leading-relaxed text-soft">{notice}</span>
+          <span className="flex-1 text-[14px] leading-relaxed text-soft">{notice}</span>
           <button className="text-muted hover:text-ink" onClick={() => setNotice(null)} aria-label="Dismiss">
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
               <path d="M6 6l12 12M18 6L6 18" />

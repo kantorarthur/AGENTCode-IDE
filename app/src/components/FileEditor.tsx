@@ -93,7 +93,7 @@ export function FileEditor({ file }: { file: OpenFile }) {
           <SectionLabel tone={dirty ? "signal" : "ink"}>
             <span className="normal-case">{file.path}</span>
           </SectionLabel>
-          <span className={`label !text-[10px] ${dirty || file.readOnly ? "!text-signal" : "!text-muted"}`}>
+          <span className={`label !text-[11px] ${dirty || file.readOnly ? "!text-signal" : "!text-muted"}`}>
             {file.note ?? (dirty ? "Unsaved changes · Ctrl+S to save" : "Saved")}
           </span>
         </div>
@@ -111,7 +111,7 @@ export function FileEditor({ file }: { file: OpenFile }) {
       </div>
 
       {file.conflict && (
-        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[13px] text-soft">
+        <div className="mx-6 mb-3 flex flex-wrap items-center gap-3 rounded-[4px] border border-signal px-4 py-3 text-[14px] text-soft">
           <span className="flex-1">This file changed on disk since you opened it (another editor or an accepted agent diff).</span>
           <OutlineButton className="!h-9 !border-signal !text-signal hover:!bg-signal hover:!text-paper" onClick={() => void saveFile(file.path, true)}>
             Overwrite
@@ -142,8 +142,8 @@ export function FileEditor({ file }: { file: OpenFile }) {
           options={{
             readOnly: file.readOnly,
             fontFamily: "JetBrains Mono Variable",
-            fontSize: 13,
-            lineHeight: 21,
+            fontSize: 13.5,
+            lineHeight: 22,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             renderLineHighlight: "line",
