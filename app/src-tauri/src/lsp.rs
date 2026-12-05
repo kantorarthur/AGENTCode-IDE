@@ -1,4 +1,4 @@
-//! Language servers (clangd, pyright, rust-analyzer, gopls, jdtls) for autocomplete, live errors,
+//! Language servers (clangd, basedpyright, rust-analyzer, gopls, jdtls) for autocomplete, live errors,
 //! hover and go to definition. Which server a language uses comes from the "lsp" section of its
 //! profile. The backend starts servers, frames LSP messages (JSON-RPC with a Content-Length header)
 //! and answers the server's own requests; the frontend's small LSP client (app/src/lib/lsp.ts)
@@ -349,6 +349,19 @@ impl LspManager {
     pub async fn stop(&self, context: &LspContext, key: &str) {
         let server = self.servers.lock().await.remove(key);
         if let Some(server) = server {
+            server.stop(&context.events).await;
+        }
+    }
+
+    /// Stops the servers started as `program` (before it is updated or removed); each one starts
+    /// again, from the new copy, when a document needs it.
+    pub async fn stop_named(&self, context: &LspContext, program: &str) {
+        let servers: Vec<Arc<Server>> = {
+            let mut servers = self.servers.lock().await;
+            let keys: Vec<String> = servers.iter().filter(|(_, server)| server.name == program).map(|(key, _)| key.clone()).collect();
+            keys.iter().filter_map(|key| servers.remove(key)).collect()
+        };
+        for server in servers {
             server.stop(&context.events).await;
         }
     }
@@ -802,17 +815,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pyright_completes_and_reports_type_errors() {
-        if toolchain::find_tool("pyright-langserver").is_none() {
+    async fn basedpyright_completes_and_reports_type_errors() {
+        if toolchain::find_tool("basedpyright-langserver").is_none() {
             return;
         }
-        let Some((manager, context, recorder, root)) = setup("pyright").await else { return };
-        let source = "import math\n\ndef area(radius: float) -> float:\n    return math.p * radius\n\nvalue: int = \"text\"\n";
+        let Some((manager, context, recorder, root)) = setup("basedpyright").await else { return };
+        // `scale` has no annotations: basedpyright's own default ("recommended") would warn about
+        // that, the profile's "standard" must not.
+        let source = "import math\n\ndef area(radius: float) -> float:\n    return math.p * radius\n\nvalue: int = \"text\"\n\ndef scale(x):\n    return x\n";
         std::fs::write(root.join("shapes.py"), source).unwrap();
         let document = open_document(&manager, &context, &root, "shapes.py", "python", source).await;
 
         let diagnostics = wait_for_diagnostics(&recorder, &document.uri).await;
         assert!(diagnostics.to_string().contains("is not assignable to declared type"), "{diagnostics}");
+        assert!(!diagnostics.to_string().contains("reportMissingParameterType"), "the profile's typeCheckingMode is used: {diagnostics}");
         let completion = manager
             .request(&document.server, "textDocument/completion", json!({ "textDocument": { "uri": document.uri }, "position": { "line": 3, "character": 17 } }))
             .await

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { api, errorText, type ProfileSummary } from "../lib/api";
+import { api, errorText, type ProfileSummary, type ToolStatus, type ToolUpdate } from "../lib/api";
+import { restartServersOf, useLspStore } from "../lib/lsp";
 import {
   bindingFromEvent,
   bindingProblem,
@@ -16,13 +17,37 @@ import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 const inputClass =
   "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
 
-/** Opens the tool's installer in a terminal window (or its download page), or downloads it. */
+/** "downloading 40%", "unpacking", "installing" while Agentic IDE installs a tool itself. */
+function progressText(tool: string): string | null {
+  const progress = useLspStore.getState().installing[tool];
+  if (!progress || progress.phase === "done" || progress.phase === "failed") {
+    return null;
+  }
+  if (progress.phase === "downloading") {
+    return progress.percent != null ? `Downloading ${progress.percent}%` : "Downloading…";
+  }
+  return progress.phase === "unpacking" ? "Unpacking…" : "Installing…";
+}
+
+/** Documents waiting for a missing language server try again once it is installed. */
+function retryLanguagesOf(tool: string) {
+  const { missing, retry } = useLspStore.getState();
+  for (const [language, entry] of Object.entries(missing)) {
+    if (entry.tool === tool) {
+      retry(language);
+    }
+  }
+}
+
+/** Opens the tool's installer in a terminal window (or its download page), or installs it itself. */
 function InstallButton({ tool }: { tool: string }) {
   const [state, setState] = useState<"idle" | "busy" | "opened" | "installed">("idle");
   const setAlert = useStore((state) => state.setAlert);
   const loadToolchain = useStore((state) => state.loadToolchain);
+  // Redraws with each progress event.
+  useLspStore((state) => state.installing[tool]);
   if (state === "busy") {
-    return <span className="shrink-0 text-[12px] text-muted">Installing…</span>;
+    return <span className="shrink-0 text-[12px] text-muted">{progressText(tool) ?? "Installing…"}</span>;
   }
   if (state === "installed") {
     return <span className="shrink-0 text-[12px] text-muted">Installed</span>;
@@ -33,7 +58,7 @@ function InstallButton({ tool }: { tool: string }) {
   return (
     <button
       className="label shrink-0 !text-[11px] !text-signal hover:underline"
-      title="Runs the install command in a terminal window, where you answer its questions; some tools Agentic IDE downloads itself"
+      title="Language servers: Agentic IDE installs them in its own folder. Other tools: the install command runs in a terminal window, where you answer its questions"
       onClick={() => {
         setState("busy");
         void api
@@ -42,6 +67,7 @@ function InstallButton({ tool }: { tool: string }) {
             setState(outcome === "installed" ? "installed" : "opened");
             if (outcome === "installed") {
               void loadToolchain();
+              retryLanguagesOf(tool);
             }
           })
           .catch((error: unknown) => {
@@ -55,6 +81,54 @@ function InstallButton({ tool }: { tool: string }) {
   );
 }
 
+/** Update and Remove for a language server Agentic IDE installed. */
+function ManagedActions({ tool, update, onChanged }: { tool: ToolStatus; update: ToolUpdate | undefined; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const setAlert = useStore((state) => state.setAlert);
+  const setNotice = useStore((state) => state.setNotice);
+  useLspStore((state) => state.installing[tool.tool]);
+  const name = tool.tool.replace(/-langserver$/, "");
+  if (busy) {
+    return <span className="shrink-0 text-[12px] text-muted">{progressText(tool.tool) ?? "Working…"}</span>;
+  }
+  const run = async (action: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try {
+      await action();
+      await restartServersOf(tool.tool);
+      setNotice(done);
+    } catch (error) {
+      setAlert(errorText(error));
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+  return (
+    <>
+      {update && (
+        <button
+          className="label shrink-0 !text-[11px] !text-signal hover:underline"
+          title={`Installs ${name} ${update.latest} in place of ${update.installed}; the running server restarts`}
+          onClick={() => void run(() => api.installTool(tool.tool, update.latest), `${name} ${update.latest} is installed.`)}
+        >
+          Update to {update.latest}
+        </button>
+      )}
+      <button
+        className="label shrink-0 !text-[11px] hover:!text-ink"
+        title="Deletes the copy Agentic IDE installed"
+        onClick={() =>
+          window.confirm(`Remove ${name} ${tool.managedVersion} that Agentic IDE installed? Its editor features stop until you install it again.`) &&
+          void run(() => api.removeTool(tool.tool), `${name} was removed.`)
+        }
+      >
+        Remove
+      </button>
+    </>
+  );
+}
+
 /** What the detected languages need on this machine, with install hints for what is missing. */
 function ToolchainSection() {
   const projectRoot = useStore((state) => state.projectRoot);
@@ -63,11 +137,30 @@ function ToolchainSection() {
   const loadToolchain = useStore((state) => state.loadToolchain);
   const detection = useStore((state) => state.detection);
 
+  const [updates, setUpdates] = useState<ToolUpdate[]>([]);
+  const [checking, setChecking] = useState(false);
+
   useEffect(() => {
     if (projectRoot && toolchain === null && !loading) {
       void loadToolchain();
     }
   }, [projectRoot, toolchain, loading, loadToolchain]);
+
+  const managedCount = toolchain?.filter((tool) => tool.managedVersion).length ?? 0;
+  const checkUpdates = (force: boolean) => {
+    setChecking(true);
+    void api
+      .toolUpdates(force)
+      .then(setUpdates)
+      .catch(() => setUpdates([]))
+      .finally(() => setChecking(false));
+  };
+  // At most once a day the backend asks the sources; otherwise it answers from its cache.
+  useEffect(() => {
+    if (managedCount > 0) {
+      checkUpdates(false);
+    }
+  }, [managedCount]);
 
   const missing = toolchain?.filter((tool) => !tool.found && !tool.optional).length ?? 0;
   return (
@@ -95,12 +188,34 @@ function ToolchainSection() {
             {missing > 0 ? `${missing} required tool${missing === 1 ? " is" : "s are"} missing: verification cannot run those steps.` : "Verification runs with the tools below."}
           </p>
           <div className="flex flex-col">
+            {managedCount > 0 && (
+              <p className="pb-2 text-[13px] leading-[1.7] text-muted">
+                Language servers installed by Agentic IDE are checked for updates once a day, never installed without you.{" "}
+                <button className="text-action text-[13px]" disabled={checking} onClick={() => checkUpdates(true)}>
+                  {checking ? "Checking…" : "Check now"}
+                </button>
+              </p>
+            )}
             {(toolchain ?? []).map((tool) => (
               <div key={tool.tool} className="flex items-baseline gap-3 border-t border-rule py-2" title={`Used by ${tool.neededBy.join(", ")}${tool.path ? `\n${tool.path}` : ""}`}>
                 <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${tool.found ? "bg-ink" : tool.optional ? "bg-rule-strong" : "bg-signal-line"}`} />
-                <span className="w-28 shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] text-ink">{tool.tool}</span>
+                <span className="w-44 shrink-0 truncate font-[family-name:var(--font-mono)] text-[13.5px] text-ink" title={tool.tool}>
+                  {tool.tool}
+                </span>
                 {tool.found ? (
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{tool.version ?? "installed"}</span>
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{tool.version ?? "installed"}</span>
+                    {tool.managedVersion && (
+                      <ManagedActions
+                        tool={tool}
+                        update={updates.find((update) => update.tool === tool.tool)}
+                        onChanged={() => {
+                          void loadToolchain();
+                          checkUpdates(false);
+                        }}
+                      />
+                    )}
+                  </>
                 ) : (
                   <>
                     <span className={`min-w-0 flex-1 text-[13px] leading-relaxed select-text ${tool.optional ? "text-muted" : "text-signal"}`}>

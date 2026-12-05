@@ -256,7 +256,7 @@ TEST_F(ProfileTest, LanguageServersComeWithTheLanguages)
     EXPECT_NE(std::ranges::find(lsp["command"], "--compile-commands-dir={compile_commands_dir}"), lsp["command"].end());
 
     // Any profile's server for an editor language, for files outside the detected languages.
-    EXPECT_EQ(detection.lspByLanguage["python"]["command"][0], "pyright-langserver");
+    EXPECT_EQ(detection.lspByLanguage["python"]["command"][0], "basedpyright-langserver");
     EXPECT_EQ(detection.lspByLanguage["python"]["profile"], "python");
     EXPECT_EQ(detection.lspByLanguage["c"]["profile"], "cpp");
     EXPECT_FALSE(detection.lspByLanguage.contains("typescript")); // Monaco serves TypeScript itself

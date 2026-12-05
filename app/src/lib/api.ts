@@ -216,6 +216,15 @@ export interface ToolStatus {
   neededBy: string[];
   optional: boolean;
   installable: boolean;
+  /** The version Agentic IDE installed, when the copy in use is its own: Update and Remove apply. */
+  managedVersion: string | null;
+}
+
+/** A newer version of a language server Agentic IDE installed. */
+export interface ToolUpdate {
+  tool: string;
+  installed: string;
+  latest: string;
 }
 
 export interface MissingTool {
@@ -367,7 +376,11 @@ export const api = {
   runCloseInput: () => invoke<boolean>("run_close_input"),
   runStop: () => invoke<boolean>("run_stop"),
   /** "terminal": the install command runs in a new window; "page": the download page opened; "installed": downloaded by the IDE. */
-  installTool: (tool: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool }),
+  /** `version` updates a language server Agentic IDE installed. */
+  installTool: (tool: string, version?: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool, version: version ?? null }),
+  removeTool: (tool: string) => invoke<void>("remove_tool", { tool }),
+  /** Looked up at most once a day unless `force`. */
+  toolUpdates: (force: boolean) => invoke<ToolUpdate[]>("tool_updates", { force }),
   runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   /** The project's git branch; null outside a git repository. */

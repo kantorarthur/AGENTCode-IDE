@@ -33,9 +33,9 @@ export interface ServerView {
   message: string;
 }
 
-/** A download the IDE does itself (the Java language server). */
+/** An install the IDE does itself (a language server into its tools folder). */
 export interface ToolInstall {
-  phase: "downloading" | "unpacking" | "done" | "failed";
+  phase: "downloading" | "unpacking" | "installing" | "done" | "failed";
   percent: number | null;
   message: string;
 }
@@ -63,18 +63,18 @@ export const useLspStore = create<LspViewState>(() => ({
     }
     try {
       const outcome = await api.installTool(missing.tool);
-      if (outcome === "installed") {
-        // Downloaded by the IDE: start the server right away.
-        useLspStore.getState().retry(language);
-      }
-    } catch (error) {
-      useStore.getState().setAlert(errorText(error));
-    } finally {
       useLspStore.setState((state) => {
         const installing = { ...state.installing };
         delete installing[missing.tool];
         return { installing };
       });
+      if (outcome === "installed") {
+        // Installed by the IDE: start the server right away.
+        useLspStore.getState().retry(language);
+      }
+    } catch (error) {
+      // The chip keeps the failure (with Install again); the message also goes to the bell.
+      useStore.getState().setAlert(errorText(error));
     }
   },
   retry: (language) => {
@@ -386,6 +386,17 @@ async function restartServer(server: string) {
   updateServer(server, { status: "starting", progress: "", message: "" });
   await api.lspStop(server).catch(() => undefined);
   await syncOpenFiles();
+}
+
+/** After a language server program was updated or removed: its servers start again (from the
+ * new copy) or report it missing. */
+export async function restartServersOf(program: string) {
+  const keys = Object.values(useLspStore.getState().servers)
+    .filter((server) => server.name === program)
+    .map((server) => server.server);
+  for (const key of keys) {
+    await restartServer(key);
+  }
 }
 
 function resetForProject(root: string | null) {

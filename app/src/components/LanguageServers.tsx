@@ -35,22 +35,25 @@ function MissingChip({ missing }: { missing: LspMissing }) {
   const retry = useLspStore((state) => state.retry);
   const download = useLspStore((state) => state.installing[missing.tool]);
   const [opened, setOpened] = useState(false);
+  const name = missing.tool.replace(/-langserver$/, "");
   if (download && download.phase !== "done" && download.phase !== "failed") {
-    const text = download.phase === "unpacking" ? "unpacking" : `downloading${download.percent != null ? ` ${download.percent}%` : ""}`;
+    const text = download.phase === "unpacking" ? "unpacking" : download.phase === "installing" ? "installing" : `downloading${download.percent != null ? ` ${download.percent}%` : ""}`;
     return (
       <span className={`${chip} border-rule text-soft`} title={`Agentic IDE is installing ${missing.tool}`}>
         <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted" />
-        <span className="font-medium text-ink">{missing.tool}</span>
+        <span className="font-medium text-ink">{name}</span>
         <span className="text-muted">{text}</span>
       </span>
     );
   }
+  // A failed install the IDE did itself can be tried again; a terminal install needs a Retry.
+  const failed = download?.phase === "failed";
   return (
-    <span className={`${chip} border-rule text-soft`} title={`Without ${missing.tool} the editor only highlights ${missing.language} files.\nInstall: ${missing.hint}`}>
-      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-faint" />
-      <span className="font-medium text-ink">{missing.tool === "java" ? "Java 21+" : missing.tool}</span>
-      <span className="text-muted">{missing.tool === "java" ? "needed for jdtls" : "not installed"}</span>
-      {missing.installable && !opened && (
+    <span className={`${chip} border-rule text-soft`} title={`Without ${missing.tool} the editor only highlights ${missing.language} files.\nInstall: ${missing.hint}${failed ? `\nLast try: ${download.message}` : ""}`}>
+      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${failed ? "bg-signal" : "bg-faint"}`} />
+      <span className="font-medium text-ink">{missing.tool === "java" ? "Java 21+" : name}</span>
+      <span className={failed ? "text-signal" : "text-muted"}>{missing.tool === "java" ? "needed for jdtls" : failed ? "install failed" : "not installed"}</span>
+      {missing.installable && (!opened || failed) && (
         <button
           onClick={() => {
             void install(missing.language);
@@ -61,7 +64,7 @@ function MissingChip({ missing }: { missing: LspMissing }) {
           Install…
         </button>
       )}
-      {(opened || !missing.installable) && (
+      {((opened && !failed) || !missing.installable) && (
         <button onClick={() => retry(missing.language)} className="ml-1 font-medium text-ink underline decoration-rule-strong underline-offset-2 hover:text-signal" title="Check again after installing">
           Retry
         </button>

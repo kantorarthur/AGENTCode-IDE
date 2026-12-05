@@ -89,9 +89,9 @@
     }
   ],
   "lsp": {
-    "command": ["pyright-langserver", "--stdio"],
+    "command": ["basedpyright-langserver", "--stdio"],
     "languages": ["python"],
-    "settings": { "python.analysis": { "typeCheckingMode": "standard", "autoSearchPaths": true, "useLibraryCodeForTypes": true } }
+    "settings": { "basedpyright.analysis": { "typeCheckingMode": "standard", "autoSearchPaths": true, "useLibraryCodeForTypes": true } }
   },
   "run": {
     "file": [

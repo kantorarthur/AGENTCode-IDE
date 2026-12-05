@@ -30,6 +30,8 @@ uuid = { version = "1", features = ["v4"] }
 url = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 portable-pty = "0.9"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
 
 [profile.release]
 codegen-units = 1

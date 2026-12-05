@@ -279,20 +279,42 @@ fn read_external_file(path: String) -> Result<String, String> {
     lsp::read_external(&path)
 }
 
-/// Installs a missing tool: its install command in a terminal window, its download page, or a
-/// download into Agentic IDE's tools folder (progress as "tool-install" events).
+/// Installs a missing tool: its install command in a terminal window, its download page, or an
+/// install into Agentic IDE's tools folder (progress as "tool-install" events). `version` updates a
+/// language server Agentic IDE installed; the running one is stopped so the new one starts.
 /// Returns "terminal", "page" or "installed".
 #[tauri::command]
-async fn install_tool(app: AppHandle, tool: String) -> Result<String, String> {
-    match toolchain::install(&tool, Arc::new(app.clone())).await? {
+async fn install_tool(app: AppHandle, state: State<'_, AppState>, tool: String, version: Option<String>) -> Result<String, String> {
+    match toolchain::install(&tool, version.as_deref(), Arc::new(app.clone())).await? {
         toolchain::InstallOutcome::Terminal => Ok("terminal".into()),
-        toolchain::InstallOutcome::Installed => Ok("installed".into()),
+        toolchain::InstallOutcome::Installed => {
+            if let Ok(context) = lsp_context(&app, &state) {
+                state.lsp.stop_named(&context, &tool).await;
+            }
+            Ok("installed".into())
+        }
         toolchain::InstallOutcome::Page(page) => {
             use tauri_plugin_opener::OpenerExt;
             app.opener().open_url(page, None::<&str>).map_err(|error| format!("Cannot open the browser: {error}"))?;
             Ok("page".into())
         }
     }
+}
+
+/// Deletes a language server Agentic IDE installed, after stopping it.
+#[tauri::command]
+async fn remove_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<(), String> {
+    if let Ok(context) = lsp_context(&app, &state) {
+        state.lsp.stop_named(&context, &tool).await;
+    }
+    managed::remove(&tool)
+}
+
+/// Newer versions of the language servers Agentic IDE installed (looked up at most once a day
+/// unless `force`).
+#[tauri::command]
+async fn tool_updates(force: bool) -> Vec<managed::Update> {
+    managed::updates(force).await
 }
 
 #[tauri::command]
@@ -497,6 +519,8 @@ pub fn run() {
             run_stop,
             run_targets,
             install_tool,
+            remove_tool,
+            tool_updates,
             lsp_open,
             lsp_request,
             lsp_notify,

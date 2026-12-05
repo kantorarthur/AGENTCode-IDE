@@ -276,11 +276,27 @@ its chip in the top bar turns red with a Restart button, which also reopens your
 
 TypeScript, JavaScript, JSON, CSS and HTML need no `lsp`: the editor has those built in.
 
-The built-in profiles use clangd (C and C++), pyright (Python), rust-analyzer (Rust), gopls (Go)
-and jdtls (Java). jdtls has no package on most systems, so Install downloads it for Agentic IDE
-(about 50 MB, into `%LOCALAPPDATA%\agentic-ide\tools` on Windows, `~/.local/share/agentic-ide/tools`
-on Linux) and starts it with Java 21 or newer, found through `JAVA_HOME`, `PATH` or the usual JDK
-folders (IntelliJ's `~/.jdks` included). A `jdtls` on `PATH` is used instead when there is one.
+The built-in profiles use clangd (C and C++), basedpyright (Python), rust-analyzer (Rust), gopls (Go)
+and jdtls (Java). When one is missing, Install puts a copy in Agentic IDE's own tools folder
+(`%LOCALAPPDATA%\agentic-ide\tools` on Windows, `~/Library/Application Support/agentic-ide/tools` on
+macOS, `~/.local/share/agentic-ide/tools` on Linux), never in the project or the system:
+
+| Server | Where it comes from | How the download is checked |
+| --- | --- | --- |
+| clangd, rust-analyzer | the project's GitHub release | SHA-256: built into the IDE for the tested version, from GitHub for newer ones |
+| basedpyright | PyPI, into its own Python environment (needs Python 3.10+, not Node) | pip checks every file against PyPI's SHA-256 |
+| gopls | built by your Go with `go install` | Go's checksum database |
+| jdtls | Eclipse's snapshot (needs Java 21+, found through `JAVA_HOME`, `PATH` or the usual JDK folders, IntelliJ's `~/.jdks` included) | HTTPS only |
+
+A server you installed yourself (on `PATH`, or where the LLVM installer puts clangd) is always used
+first. Each install goes to a new folder and replaces the old one only once it is complete, so a
+failed or interrupted download leaves the previous copy working. Settings > Toolchain shows which
+copy is in use, offers Update when a newer version exists (looked up at most once a day, never
+installed without you) and Remove.
+
+basedpyright is a fork of pyright that is published on PyPI. The profile sets
+`"typeCheckingMode": "standard"` under `basedpyright.analysis`, pyright's usual strictness, instead of
+basedpyright's stricter default.
 
 ### C and C++: where clangd finds your headers
 

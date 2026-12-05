@@ -24,6 +24,9 @@ pub struct ToolStatus {
     pub optional: bool,
     /// An Install button can open the installer or the download page.
     pub installable: bool,
+    /// The version Agentic IDE installed, when the one in use is its own copy: it can be updated
+    /// or removed from Settings.
+    pub managed_version: Option<String>,
 }
 
 /// The C/C++ compiler is not one program: MSVC (found by CMake through the Visual Studio
@@ -37,7 +40,7 @@ enum Install {
     Command(&'static str),
     /// No good one-line install: the official download page.
     Page(&'static str),
-    /// Agentic IDE downloads it into its own tools folder (see managed.rs).
+    /// Agentic IDE installs it into its own tools folder (see managed.rs).
     Download,
 }
 
@@ -85,9 +88,14 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "go" | "gofmt" => spec(Command("winget install --id GoLang.Go -e"), Command("brew install go"), Page("https://go.dev/dl")),
         "mvn" => spec(Command("winget install --id Apache.Maven -e"), Command("brew install maven"), Command("sudo apt install maven")),
         "gradle" => spec(Page("https://gradle.org/install"), Command("brew install gradle"), Page("https://gradle.org/install")),
-        // Language servers (autocomplete, live errors, go to definition).
+        // Language servers (autocomplete, live errors, go to definition). Agentic IDE installs
+        // clangd, rust-analyzer, basedpyright, gopls and jdtls itself where it can (see
+        // install_for_this_platform); these commands are for the rest.
         "clangd" => spec(Command("winget install --id LLVM.LLVM -e"), Command("brew install llvm"), Command("sudo apt install clangd")),
         "pyright-langserver" | "pyright" => spec(Command("npm install -g pyright"), Command("npm install -g pyright"), Command("npm install -g pyright")),
+        "basedpyright-langserver" | "basedpyright" => {
+            spec(Command("python -m pip install basedpyright"), Command("python3 -m pip install basedpyright"), Command("python3 -m pip install basedpyright"))
+        }
         "rust-analyzer" => spec(Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer"), Command("rustup component add rust-analyzer")),
         "gopls" => spec(Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest"), Command("go install golang.org/x/tools/gopls@latest")),
         "jdtls" => spec(Download, Download, Download),
@@ -97,6 +105,9 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
 }
 
 fn install_for_this_platform(tool: &str) -> Option<Install> {
+    if crate::managed::can_install(tool) {
+        return Some(Install::Download);
+    }
     let spec = install_spec(tool)?;
     Some(if cfg!(windows) {
         spec.windows
@@ -115,7 +126,7 @@ pub fn install_hint(tool: &str) -> String {
         }
         Some(Install::Command(command)) => command.to_string(),
         Some(Install::Page(url)) => format!("Download it from {url}"),
-        Some(Install::Download) => format!("Install downloads it for Agentic IDE (about 50 MB). It runs on {}", crate::managed::JAVA_HINT),
+        Some(Install::Download) => crate::managed::install_hint(tool).unwrap_or_else(|| format!("Install downloads {tool} for Agentic IDE")),
         None => format!("Install {tool} and make sure it is on PATH"),
     }
 }
@@ -124,15 +135,17 @@ pub fn can_install(tool: &str) -> bool {
     install_for_this_platform(tool).is_some()
 }
 
-/// Shows the install command in a new terminal window, where the user sees what it does and
-/// answers its questions (licence, administrator rights, sudo password); nothing is accepted for them.
-/// Returns the page to open instead when a tool has no install command.
-pub async fn install(tool: &str, events: std::sync::Arc<dyn crate::lsp::LspEvents>) -> Result<InstallOutcome, String> {
+/// Language servers Agentic IDE installs itself (managed.rs); for other tools, shows the install
+/// command in a new terminal window, where the user sees what it does and answers its questions
+/// (licence, administrator rights, sudo password); nothing is accepted for them. Returns the page to
+/// open instead when a tool has no install command. `version` picks another version of a server
+/// Agentic IDE installs (an update).
+pub async fn install(tool: &str, version: Option<&str>, events: std::sync::Arc<dyn crate::lsp::LspEvents>) -> Result<InstallOutcome, String> {
     let install = install_for_this_platform(tool).ok_or_else(|| format!("No installer is known for {tool}"))?;
     let command = match install {
         Install::Page(url) => return Ok(InstallOutcome::Page(url.to_string())),
         Install::Download => {
-            crate::managed::install(tool, events).await?;
+            crate::managed::install(tool, version, events).await?;
             return Ok(InstallOutcome::Installed);
         }
         Install::Command(command) => command,
@@ -200,12 +213,29 @@ async fn tool_version(path: &Path, tool: &str) -> Option<String> {
     if tool == CXX_COMPILER && path.is_dir() {
         return Some(format!("MSVC · {}", path.file_name()?.to_string_lossy()));
     }
-    if crate::managed::is_managed(tool) && path.is_dir() {
-        return crate::managed::jdtls_version(path);
+    if crate::managed::is_managed_path(path) {
+        return crate::managed::version_label(tool);
     }
-    let mut command = crate::process::command(&path.to_string_lossy(), &std::env::temp_dir());
-    command.args(version_arguments(tool));
+    // pyright-langserver and basedpyright-langserver have no --version (they fail asking for
+    // --stdio); the command-line tool installed beside them has one.
+    let program = match tool.strip_suffix("-langserver") {
+        Some(cli) => {
+            let name = path.file_name()?.to_string_lossy().replacen(tool, cli, 1);
+            let sibling = path.with_file_name(name);
+            if !sibling.is_file() {
+                return None;
+            }
+            sibling
+        }
+        None => path.to_path_buf(),
+    };
+    let mut command = crate::process::command(&program.to_string_lossy(), &std::env::temp_dir());
+    command.args(version_arguments(tool)).stdin(std::process::Stdio::null());
     let output = tokio::time::timeout(VERSION_TIMEOUT, command.output()).await.ok()?.ok()?;
+    // A program that fails prints an error, not a version: the list then just says "installed".
+    if !output.status.success() {
+        return None;
+    }
     let text = if output.stdout.is_empty() { output.stderr } else { output.stdout };
     let text = String::from_utf8_lossy(&text);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
@@ -227,13 +257,13 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
     if tool == CXX_COMPILER {
         return find_cxx_compiler();
     }
+    // The user's own copy first, then where installers put it, then Agentic IDE's copy.
     if let Ok(path) = which::which(tool) {
-        return (!is_store_stub(&path)).then_some(path);
+        if !is_store_stub(&path) {
+            return Some(path);
+        }
     }
-    if crate::managed::is_managed(tool) {
-        return crate::managed::jdtls_home();
-    }
-    find_in(&install_locations(tool), tool)
+    find_in(&install_locations(tool), tool).or_else(|| crate::managed::installed(tool).map(|installed| installed.binary))
 }
 
 /// The executable `tool` in the first of `directories` that has it.
@@ -433,7 +463,9 @@ pub async fn status(core: &CoreBridge, root: &Path, profiles_directory: &Path) -
             Some(path) => tool_version(path, &tool).await,
             None => None,
         };
+        let managed_version = path.as_deref().filter(|path| crate::managed::is_managed_path(path)).and_then(|_| crate::managed::installed(&tool)).map(|installed| installed.version);
         ToolStatus {
+            managed_version,
             hint: install_hint(&tool),
             installable: can_install(&tool),
             found: path.is_some(),
@@ -486,11 +518,17 @@ mod tests {
         if cfg!(all(unix, not(target_os = "macos"))) {
             // No install command on Linux: the download page is opened instead of a terminal.
             let events: std::sync::Arc<dyn crate::lsp::LspEvents> = std::sync::Arc::new(NoEvents);
-            assert!(matches!(install("gradle", events).await.unwrap(), InstallOutcome::Page(page) if page == "https://gradle.org/install"));
+            assert!(matches!(install("gradle", None, events).await.unwrap(), InstallOutcome::Page(page) if page == "https://gradle.org/install"));
             assert_eq!(install_hint(CXX_COMPILER), "sudo apt install build-essential");
         }
-        assert!(install("zig", std::sync::Arc::new(NoEvents)).await.is_err());
+        assert!(install("zig", None, std::sync::Arc::new(NoEvents)).await.is_err());
         assert!(can_install("jdtls") && install_hint("jdtls").contains("Java 21"));
+        // Language servers Agentic IDE installs itself say so, with the version.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(install_hint("clangd"), "Install downloads clangd 23.1.0 for Agentic IDE (about 30 MB)");
+        }
+        assert!(install_hint("basedpyright-langserver").contains("Python 3.10 or newer"));
+        assert!(install_hint("gopls").contains("needs Go"));
     }
 
     struct NoEvents;
@@ -517,6 +555,28 @@ mod tests {
         let listed: Vec<String> = status(&core, &root, &root.join("no-profiles")).await.unwrap().into_iter().map(|tool| tool.tool).collect();
         assert!(listed.contains(&"mvn".to_string()), "{listed:?}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// pyright-langserver fails on --version; the version comes from pyright beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn language_servers_without_version_ask_their_command_line_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("agentic_versions_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let server = script("pyright-langserver", "echo 'Error: Connection input stream is not set.' >&2; exit 1");
+        assert_eq!(tool_version(&server, "pyright-langserver").await, None, "no sibling: no version, and no error text");
+        script("pyright", "echo 'pyright 1.1.414'");
+        assert_eq!(tool_version(&server, "pyright-langserver").await.as_deref(), Some("pyright 1.1.414"));
+        let failing = script("ruff", "echo 'error: unexpected argument' >&2; exit 2");
+        assert_eq!(tool_version(&failing, "ruff").await, None);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
