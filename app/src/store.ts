@@ -206,6 +206,11 @@ interface State {
   openProfile: (id: string) => Promise<void>;
   resetProfile: (id: string) => Promise<void>;
   closeFile: (path: string) => void;
+  /** Switches the project to another branch (or a new one); throws git's reason. Open files
+   *  follow: reloaded from the new branch, closed when it does not have them. */
+  switchBranch: (name: string, create: boolean) => Promise<string>;
+  /** Grows when the project's branch changes, so the title bar reads it again. */
+  branchVersion: number;
   editFile: (path: string, content: string) => void;
   saveFile: (path: string, force?: boolean) => Promise<void>;
   reloadFile: (path: string) => Promise<void>;
@@ -902,6 +907,39 @@ export const useStore = create<State>((set, get) => {
       } catch (error) {
         set({ alert: errorText(error) });
       }
+    },
+
+    branchVersion: 0,
+
+    switchBranch: async (name, create) => {
+      const { projectRoot } = get();
+      if (!projectRoot) {
+        throw new Error("Open a project first");
+      }
+      // Unsaved text would be left describing the other branch's file: save it, or close it, first.
+      const unsaved = get()
+        .openFiles.filter((file) => !file.external && !file.profile && file.content !== file.savedContent)
+        .map((file) => file.path);
+      if (unsaved.length > 0) {
+        throw new Error(`Save or close ${unsaved.join(", ")} first: the editor has changes that are not saved.`);
+      }
+      const branch = await api.gitSwitchBranch(projectRoot, name, create);
+      set({ branchVersion: get().branchVersion + 1 });
+      void get().openProject(projectRoot);
+      for (const file of get().openFiles.filter((candidate) => !candidate.external && !candidate.profile)) {
+        try {
+          const opened = await api.readFile(projectRoot, file.path);
+          set((state) => ({
+            openFiles: state.openFiles.map((candidate) =>
+              candidate.path === file.path ? { ...candidate, content: opened.content, savedContent: opened.content, modifiedMs: opened.modifiedMs, conflict: false, readOnly: opened.readOnly, note: opened.note } : candidate,
+            ),
+          }));
+        } catch {
+          // Not on this branch.
+          get().closeFile(file.path);
+        }
+      }
+      return branch;
     },
 
     closeFile: (path) => {

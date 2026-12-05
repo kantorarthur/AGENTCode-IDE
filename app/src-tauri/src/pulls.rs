@@ -139,26 +139,6 @@ async fn undo_commit(worktree: &Path, committed: bool) {
     }
 }
 
-/// The files git names under "would be overwritten by merge:" or as conflicts.
-fn listed_files(stderr: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut listing = false;
-    for line in stderr.lines() {
-        if line.contains("would be overwritten by merge") || line.contains("would be overwritten by checkout") {
-            listing = true;
-            continue;
-        }
-        if listing {
-            if let Some(file) = line.strip_prefix('\t').or_else(|| line.strip_prefix("    ")) {
-                files.push(file.trim().to_string());
-            } else {
-                listing = false;
-            }
-        }
-    }
-    files
-}
-
 fn short_title(title: &str) -> String {
     let line = title.lines().next().unwrap_or("").trim();
     let line = if line.is_empty() { "Changes made by an agent" } else { line };
@@ -193,7 +173,7 @@ pub async fn merge(root: &Path, tab_id: &str, agent: &str, title: &str, push: bo
             let files: Vec<&str> = conflicts.lines().collect();
             format!("The merge was stopped: these files were also changed on {target} and git cannot combine them: {}. Nothing was changed.", files.join(", "))
         } else {
-            let files = listed_files(&text);
+            let files = git::files_in_the_way(&text);
             if files.is_empty() {
                 format!("git could not merge, nothing was changed: {}", merged.stderr.trim())
             } else {
@@ -424,6 +404,6 @@ mod tests {
     #[test]
     fn files_git_would_overwrite_are_read() {
         let stderr = "error: Your local changes to the following files would be overwritten by merge:\n\tsrc/book.cpp\n\tREADME.md\nPlease commit your changes or stash them before you merge.\nAborting\n";
-        assert_eq!(listed_files(stderr), vec!["src/book.cpp".to_string(), "README.md".to_string()]);
+        assert_eq!(git::files_in_the_way(stderr), vec!["src/book.cpp".to_string(), "README.md".to_string()]);
     }
 }

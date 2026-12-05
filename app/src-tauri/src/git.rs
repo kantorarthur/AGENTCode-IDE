@@ -69,6 +69,105 @@ pub async fn current_branch(root: &Path) -> Option<String> {
     hash.success.then(|| hash.stdout.trim().to_string()).filter(|text| !text.is_empty())
 }
 
+/// A branch of the project, for the branch menu of the title bar.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Branch {
+    /// "main", or "origin/feature" for a branch only on a remote.
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+    /// The last commit: its subject and when, as git says it ("3 days ago").
+    pub subject: String,
+    pub when: String,
+    /// Commits not pushed and not pulled yet, for a local branch that follows a remote one.
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+/// The project's branches: local ones first (most recent first), then those only on a remote.
+/// Agents' branches (agentic/...) are left out: they belong to the agents.
+pub async fn branches(root: &Path) -> Result<Vec<Branch>, String> {
+    let format = "%(refname)%00%(HEAD)%00%(contents:subject)%00%(committerdate:relative)%00%(upstream:track,nobracket)";
+    let output = run_checked("git", &["for-each-ref", "--sort=-committerdate", &format!("--format={format}"), "refs/heads", "refs/remotes"], root).await?;
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for line in output.lines() {
+        let fields: Vec<&str> = line.split('\0').collect();
+        let [reference, head, subject, when, track] = fields[..] else { continue };
+        let number = |word: &str| track.split(',').find_map(|part| part.trim().strip_prefix(word)).and_then(|count| count.trim().parse().ok()).unwrap_or(0);
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            if name.starts_with("agentic/") {
+                continue;
+            }
+            local.push(Branch { name: name.to_string(), remote: false, current: head == "*", subject: subject.to_string(), when: when.to_string(), ahead: number("ahead "), behind: number("behind ") });
+        } else if let Some(name) = reference.strip_prefix("refs/remotes/") {
+            if name.ends_with("/HEAD") || name.split_once('/').is_some_and(|(_, branch)| branch.starts_with("agentic/")) {
+                continue;
+            }
+            remote.push(Branch { name: name.to_string(), remote: true, current: false, subject: subject.to_string(), when: when.to_string(), ahead: 0, behind: 0 });
+        }
+    }
+    // A remote branch that has a local branch of the same name is that one.
+    remote.retain(|branch| {
+        let short = branch.name.split_once('/').map(|(_, name)| name).unwrap_or(&branch.name);
+        !local.iter().any(|candidate| candidate.name == short)
+    });
+    local.extend(remote);
+    Ok(local)
+}
+
+/// The files git names after "would be overwritten by checkout:" (or by merge), and untracked
+/// files it would overwrite.
+pub(crate) fn files_in_the_way(stderr: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut listing = false;
+    for line in stderr.lines() {
+        if line.contains("would be overwritten by") || line.contains("untracked working tree files would be") {
+            listing = true;
+            continue;
+        }
+        if listing {
+            match line.strip_prefix('\t') {
+                Some(file) => files.push(file.trim().to_string()),
+                None => listing = false,
+            }
+        }
+    }
+    files
+}
+
+/// Switches the project to another branch: a local one, one only on a remote (a local branch that
+/// follows it is made), or a new one from the current commit. Uncommitted changes that the switch
+/// would overwrite stop it, and nothing changes.
+pub async fn switch_branch(root: &Path, name: &str, create: bool) -> Result<String, String> {
+    let name = name.trim();
+    let valid = run("git", &["check-ref-format", "--branch", name], root).await?;
+    if name.is_empty() || name.starts_with('-') || !valid.success {
+        return Err(format!("\"{name}\" is not a valid branch name"));
+    }
+    let local = run("git", &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")], root).await?.success;
+    let remote = !create && !local && run("git", &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{name}")], root).await?.success;
+    let output = if create {
+        run("git", &["switch", "-c", name], root).await?
+    } else if remote {
+        run("git", &["switch", "--track", name], root).await?
+    } else {
+        run("git", &["switch", name], root).await?
+    };
+    if output.success {
+        return Ok(current_branch(root).await.unwrap_or_else(|| name.to_string()));
+    }
+    let files = files_in_the_way(&output.stderr);
+    if !files.is_empty() {
+        return Err(format!("You have changes of your own to {} that are not committed, and switching would overwrite them. Commit or stash them first; nothing was changed.", files.join(", ")));
+    }
+    if output.stderr.contains("already exists") {
+        return Err(format!("A branch named {name} already exists"));
+    }
+    Err(format!("git could not switch to {name}: {}", output.stderr.trim()))
+}
+
 pub async fn create_worktree(root: &Path, tab_id: &str) -> Result<PathBuf, String> {
     validate_tab_id(tab_id)?;
     ensure_data_directory(root).await?;
@@ -272,6 +371,61 @@ mod tests {
             run_checked("git", &args, &root).await.unwrap();
         }
         root
+    }
+
+    #[tokio::test]
+    async fn branches_are_listed_and_switched() {
+        let root = temporary_repository("switch").await;
+        let commit = |message: &'static str| vec!["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-am", message];
+        run_checked("git", &["branch", "-M", "main"], &root).await.unwrap();
+        run_checked("git", &["switch", "-q", "-c", "feature/stats"], &root).await.unwrap();
+        tokio::fs::write(root.join("README.md"), "stats\n").await.unwrap();
+        run_checked("git", &commit("Add stats"), &root).await.unwrap();
+        run_checked("git", &["switch", "-q", "main"], &root).await.unwrap();
+        create_worktree(&root, "agent-1").await.unwrap();
+
+        let list = branches(&root).await.unwrap();
+        let names: Vec<&str> = list.iter().map(|branch| branch.name.as_str()).collect();
+        assert_eq!(names.len(), 2, "agents' branches are left out: {names:?}");
+        assert!(names.contains(&"main") && names.contains(&"feature/stats"));
+        assert!(list.iter().find(|branch| branch.name == "main").unwrap().current);
+        assert_eq!(list.iter().find(|branch| branch.name == "feature/stats").unwrap().subject, "Add stats");
+
+        assert_eq!(switch_branch(&root, "feature/stats", false).await.unwrap(), "feature/stats");
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "stats\n");
+        assert_eq!(switch_branch(&root, "fix/depth", true).await.unwrap(), "fix/depth");
+        assert!(switch_branch(&root, "fix/depth", true).await.unwrap_err().contains("already exists"));
+        assert!(switch_branch(&root, "bad name..", true).await.unwrap_err().contains("not a valid"));
+
+        // Uncommitted changes that would be overwritten stop the switch; nothing changes.
+        switch_branch(&root, "main", false).await.unwrap();
+        tokio::fs::write(root.join("README.md"), "my work\n").await.unwrap();
+        let error = switch_branch(&root, "feature/stats", false).await.unwrap_err();
+        assert!(error.contains("README.md") && error.contains("Commit or stash"), "{error}");
+        assert_eq!(current_branch(&root).await.as_deref(), Some("main"));
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "my work\n");
+        let _ = remove_worktree(&root, "agent-1").await;
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn a_branch_only_on_the_remote_is_listed_and_tracked() {
+        let origin = temporary_repository("origin").await;
+        run_checked("git", &["branch", "-M", "main"], &origin).await.unwrap();
+        run_checked("git", &["branch", "release"], &origin).await.unwrap();
+        let clone = std::env::temp_dir().join(format!("agentic_ide_git_clone_{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&clone).await;
+        run_checked("git", &["clone", "-q", &origin.to_string_lossy(), &clone.to_string_lossy()], &origin).await.unwrap();
+
+        let list = branches(&clone).await.unwrap();
+        let names: Vec<&str> = list.iter().map(|branch| branch.name.as_str()).collect();
+        assert_eq!(names, vec!["main", "origin/release"], "origin/main is main, origin/HEAD is left out");
+        assert!(list[1].remote);
+        assert_eq!(switch_branch(&clone, "origin/release", false).await.unwrap(), "release");
+        let upstream = run_checked("git", &["rev-parse", "--abbrev-ref", "release@{upstream}"], &clone).await.unwrap();
+        assert_eq!(upstream.trim(), "origin/release");
+        let _ = tokio::fs::remove_dir_all(&origin).await;
+        let _ = tokio::fs::remove_dir_all(&clone).await;
     }
 
     #[tokio::test]

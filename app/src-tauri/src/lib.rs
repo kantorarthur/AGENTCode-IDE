@@ -398,6 +398,19 @@ async fn git_branch(project_root: String) -> Option<String> {
     git::current_branch(&PathBuf::from(project_root)).await
 }
 
+/// The project's branches, for the branch menu.
+#[tauri::command]
+async fn git_branches(project_root: String) -> Result<Vec<git::Branch>, String> {
+    git::branches(&PathBuf::from(project_root)).await
+}
+
+/// Switches the project to a branch (`create`: a new one from the current commit); returns the
+/// branch it is on now.
+#[tauri::command]
+async fn git_switch_branch(project_root: String, name: String, create: bool) -> Result<String, String> {
+    git::switch_branch(&PathBuf::from(project_root), &name, create).await
+}
+
 #[tauri::command]
 async fn changed_files(project_root: String, tab_id: String) -> Result<Vec<git::ChangedFile>, String> {
     git::validate_tab_id(&tab_id)?;
@@ -623,6 +636,8 @@ pub fn run() {
             read_external_file,
             changed_files,
             git_branch,
+            git_branches,
+            git_switch_branch,
             terminal_open,
             terminal_write,
             terminal_resize,

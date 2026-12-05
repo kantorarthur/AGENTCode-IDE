@@ -10,6 +10,7 @@ import { useShortcutLabel } from "../lib/shortcuts";
 import { LanguageServers } from "./LanguageServers";
 import { folderName, ProjectMenuItems } from "./ProjectMenu";
 import { RunToolbar } from "./RunToolbar";
+import { BranchMenu } from "./BranchMenu";
 import { useWaitingPulls } from "./PullRequests";
 import { Dropdown, ProjectBadge } from "./ui";
 import { ownTitleBar, WindowControls } from "./WindowControls";
@@ -29,6 +30,8 @@ const chip = "flex h-8 shrink-0 items-center gap-2 rounded-[6px] px-2.5 text-[14
 /** The project's git branch; read again when the window gets focus, since it changes outside the app. */
 function useBranch(projectRoot: string | null): string | null {
   const [branch, setBranch] = useState<string | null>(null);
+  // Read again after a switch from the branch menu.
+  const version = useStore((state) => state.branchVersion);
   useEffect(() => {
     if (!projectRoot) {
       setBranch(null);
@@ -46,7 +49,7 @@ function useBranch(projectRoot: string | null): string | null {
       current = false;
       window.removeEventListener("focus", read);
     };
-  }, [projectRoot]);
+  }, [projectRoot, version]);
   return branch;
 }
 
@@ -122,12 +125,7 @@ export function TopBar() {
           Open project…
         </button>
       )}
-      {branch && (
-        <span className={`${chip} hover:!bg-transparent`} title={`git branch: ${branch}`}>
-          <Icon name="branch" size={16} />
-          <span className="max-w-48 truncate">{branch}</span>
-        </span>
-      )}
+      {branch && projectRoot && <BranchMenu projectRoot={projectRoot} branch={branch} />}
 
       {projectRoot && <PullsButton />}
 

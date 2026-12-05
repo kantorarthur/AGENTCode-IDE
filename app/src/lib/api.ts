@@ -282,6 +282,19 @@ export interface ChangedFile {
   too_large: boolean;
 }
 
+/** A branch of the project (agents' branches are not listed). */
+export interface GitBranch {
+  /** "main", or "origin/feature" for a branch only on a remote. */
+  name: string;
+  remote: boolean;
+  current: boolean;
+  subject: string;
+  /** When its last commit was made, as git says it ("3 days ago"). */
+  when: string;
+  ahead: number;
+  behind: number;
+}
+
 /** What merging an agent's pull request would do (see pulls.rs). */
 export interface PullPlan {
   /** The branch the project is on; null when HEAD is detached. */
@@ -465,6 +478,9 @@ export const api = {
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   /** The project's git branch; null outside a git repository. */
   gitBranch: (projectRoot: string) => invoke<string | null>("git_branch", { projectRoot }),
+  gitBranches: (projectRoot: string) => invoke<GitBranch[]>("git_branches", { projectRoot }),
+  /** Returns the branch the project is on afterwards. */
+  gitSwitchBranch: (projectRoot: string, name: string, create: boolean) => invoke<string>("git_switch_branch", { projectRoot, name, create }),
   /** The user's shell in a pseudo-terminal in `cwd`; output arrives as "terminal-output" events. */
   terminalOpen: (cwd: string, cols: number, rows: number) => invoke<number>("terminal_open", { cwd, cols, rows }),
   terminalWrite: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
