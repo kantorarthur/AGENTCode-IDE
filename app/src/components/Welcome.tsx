@@ -47,7 +47,7 @@ export function Welcome() {
     <div className="flex min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[980px] flex-col gap-10 px-12 py-14">
         <div className="flex flex-col gap-4">
-          <SectionLabel>Agentic IDE · start</SectionLabel>
+          <SectionLabel>AGENTCode · start</SectionLabel>
           <h1 className="display text-[clamp(56px,6vw,104px)] leading-[0.94] font-medium tracking-[0.01em]">Welcome.</h1>
           <p className="max-w-[560px] text-[14px] leading-[1.9] text-soft">
             Open a project to edit, build and run it, and deploy agents that work on it in their own copy. Their changes are built and tested before you

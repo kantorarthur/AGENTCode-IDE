@@ -316,8 +316,8 @@ fn read_external_file(path: String) -> Result<String, String> {
 }
 
 /// Installs a missing tool: its install command in a terminal window, its download page, or an
-/// install into Agentic IDE's tools folder (progress as "tool-install" events). `version` updates a
-/// language server Agentic IDE installed; the running one is stopped so the new one starts.
+/// install into AGENTCode's tools folder (progress as "tool-install" events). `version` updates a
+/// language server AGENTCode installed; the running one is stopped so the new one starts.
 /// Returns "terminal", "page" or "installed".
 #[tauri::command]
 async fn install_tool(app: AppHandle, state: State<'_, AppState>, tool: String, version: Option<String>) -> Result<String, String> {
@@ -354,7 +354,7 @@ fn inline_cancel(state: State<'_, AppState>, request_id: String) {
     state.inline.cancel(&request_id);
 }
 
-/// Deletes a language server Agentic IDE installed, after stopping it.
+/// Deletes a language server AGENTCode installed, after stopping it.
 #[tauri::command]
 async fn remove_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<(), String> {
     if let Ok(context) = lsp_context(&app, &state) {
@@ -363,7 +363,7 @@ async fn remove_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -
     managed::remove(&tool)
 }
 
-/// Newer versions of the language servers Agentic IDE installed (looked up at most once a day
+/// Newer versions of the language servers AGENTCode installed (looked up at most once a day
 /// unless `force`).
 #[tauri::command]
 async fn tool_updates(force: bool) -> Vec<managed::Update> {
@@ -752,7 +752,7 @@ pub fn run() {
             write_project_file
         ])
         .build(tauri::generate_context!())
-        .expect("error while running Agentic IDE")
+        .expect("error while running AGENTCode")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();

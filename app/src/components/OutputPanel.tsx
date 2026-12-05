@@ -49,7 +49,7 @@ function MissingToolBanner({ missing }: { missing: MissingTool }) {
   const install = async () => {
     try {
       setState("installing");
-      // debugpy and delve are downloaded by Agentic IDE; the others open their installer.
+      // debugpy and delve are downloaded by AGENTCode; the others open their installer.
       const outcome = await api.installTool(missing.tool);
       setState(outcome === "installed" ? "installed" : "opened");
     } catch (problem) {

@@ -124,7 +124,7 @@ impl Connection {
         };
         let response = match method {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({ "id": id, "result": { "decision": "decline" } }),
-            _ => json!({ "id": id, "error": { "code": -32601, "message": "Not supported by Agentic IDE" } }),
+            _ => json!({ "id": id, "error": { "code": -32601, "message": "Not supported by AGENTCode" } }),
         };
         self.send(response).await
     }

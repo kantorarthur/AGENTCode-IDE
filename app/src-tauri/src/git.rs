@@ -332,7 +332,7 @@ pub async fn apply_to_root(root: &Path, worktree: &Path, force: bool) -> Result<
     Ok(result)
 }
 
-const COMMITTER: [&str; 4] = ["-c", "user.name=Agentic IDE", "-c", "user.email=agentic-ide@localhost"];
+const COMMITTER: [&str; 4] = ["-c", "user.name=AGENTCode", "-c", "user.email=agentic-ide@localhost"];
 
 /// Accepted changes become the agent's new starting point: they are committed on its branch, so
 /// its next diff shows only what it changes after this.
@@ -342,7 +342,7 @@ pub async fn commit_worktree(worktree: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut args: Vec<&str> = COMMITTER.to_vec();
-    args.extend(["commit", "-q", "--no-verify", "-m", "Changes accepted in Agentic IDE"]);
+    args.extend(["commit", "-q", "--no-verify", "-m", "Changes accepted in AGENTCode"]);
     run_checked("git", &args, worktree).await.map(|_| ())
 }
 

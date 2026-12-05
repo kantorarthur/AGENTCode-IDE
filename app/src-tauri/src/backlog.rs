@@ -1,7 +1,7 @@
 //! Tasks from Backlog.md (github.com/MrLesk/Backlog.md): Markdown files in the project's backlog/
 //! folder, read and changed only through Backlog.md's own command, `backlog`, so the files stay in
 //! its format and its board and command see the same tasks. The user's `backlog` is used when it is
-//! installed; Agentic IDE can install its own copy (managed.rs).
+//! installed; AGENTCode can install its own copy (managed.rs).
 
 use crate::process::command;
 use serde::Serialize;
@@ -74,7 +74,7 @@ pub async fn tasks(root: &Path) -> Result<Value, String> {
     let output = backlog(root, &["task", "list", "--json"]).await?;
     let value: Value = serde_json::from_str(&output).map_err(|_| "Backlog.md's task list could not be read".to_string())?;
     if value["schemaVersion"].as_u64() != Some(1) {
-        return Err(format!("This version of Backlog.md answers in a format Agentic IDE does not know (schema {})", value["schemaVersion"]));
+        return Err(format!("This version of Backlog.md answers in a format AGENTCode does not know (schema {})", value["schemaVersion"]));
     }
     Ok(value["tasks"].clone())
 }
@@ -188,7 +188,7 @@ mod tests {
         let criteria: Vec<&str> = one["acceptanceCriteria"].as_array().unwrap().iter().map(|criterion| criterion["text"].as_str().unwrap()).collect();
         assert_eq!(criteria, vec!["Tests pass", "Insert stays O(log n)"]);
 
-        update(&root, &id, "In Progress", Some("Optimizer"), Some("Given to Optimizer in Agentic IDE."), None).await.unwrap();
+        update(&root, &id, "In Progress", Some("Optimizer"), Some("Given to Optimizer in AGENTCode."), None).await.unwrap();
         let one = task(&root, &id).await.unwrap();
         assert_eq!(one["status"], "In Progress");
         assert_eq!(one["assignees"][0], "@Optimizer");

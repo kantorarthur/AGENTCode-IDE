@@ -1,4 +1,4 @@
-//! Language servers Agentic IDE installs itself, into the user's data folder
+//! Language servers AGENTCode installs itself, into the user's data folder
 //! (%LOCALAPPDATA%\agentic-ide\tools on Windows), never into the project or the system:
 //! - clangd and rust-analyzer: release files from GitHub, checked against their SHA-256;
 //! - basedpyright (Python): from PyPI into a private virtual environment, pip checking every file
@@ -49,7 +49,7 @@ enum Source {
     Npm { package: &'static str },
 }
 
-/// A language server Agentic IDE can install, at the version tested with this release.
+/// A language server AGENTCode can install, at the version tested with this release.
 pub struct ManagedTool {
     pub name: &'static str,
     pub version: &'static str,
@@ -124,7 +124,7 @@ pub fn tool(name: &str) -> Option<&'static ManagedTool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// Agentic IDE can install `name` on this computer.
+/// AGENTCode can install `name` on this computer.
 pub fn can_install(name: &str) -> bool {
     match tool(name).map(|tool| tool.source) {
         Some(Source::GitHub { .. }) => github_asset(name, "0").is_some(),
@@ -138,14 +138,14 @@ pub fn can_install(name: &str) -> bool {
 pub fn install_hint(name: &str) -> Option<String> {
     let tool = tool(name)?;
     Some(match tool.source {
-        Source::GitHub { .. } => format!("Install downloads {name} {} for Agentic IDE ({})", tool.version, tool.size),
+        Source::GitHub { .. } => format!("Install downloads {name} {} for AGENTCode ({})", tool.version, tool.size),
         Source::PyPi { package, .. } => format!(
-            "Install puts {package} {} in Agentic IDE's own Python environment ({}). It needs Python {}.{} or newer",
+            "Install puts {package} {} in AGENTCode's own Python environment ({}). It needs Python {}.{} or newer",
             tool.version, tool.size, PYTHON_MINIMUM.0, PYTHON_MINIMUM.1
         ),
         Source::Go { .. } => format!("Install builds {name} v{} with your Go. It needs Go: winget install --id GoLang.Go -e", tool.version),
-        Source::Eclipse => format!("Install downloads it for Agentic IDE ({}). It runs on {JAVA_HINT}", tool.size),
-        Source::Npm { package } => format!("Install downloads {package} {} for Agentic IDE ({})", tool.version, tool.size),
+        Source::Eclipse => format!("Install downloads it for AGENTCode ({}). It runs on {JAVA_HINT}", tool.size),
+        Source::Npm { package } => format!("Install downloads {package} {} for AGENTCode ({})", tool.version, tool.size),
     })
 }
 
@@ -190,7 +190,7 @@ fn read_record(tools: &Path, name: &str) -> Option<Record> {
     serde_json::from_str(&text).ok()
 }
 
-/// A server Agentic IDE installed: its version and program.
+/// A server AGENTCode installed: its version and program.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
     pub version: String,
@@ -207,7 +207,7 @@ fn installed_in(tools: &Path, name: &str) -> Option<Installed> {
     binary.is_file().then_some(Installed { version: record.version, binary })
 }
 
-/// The copy of `name` Agentic IDE installed, if any. For jdtls, `binary` is its folder.
+/// The copy of `name` AGENTCode installed, if any. For jdtls, `binary` is its folder.
 pub fn installed(name: &str) -> Option<Installed> {
     installed_in(&tools_directory(), name)
 }
@@ -217,7 +217,7 @@ pub fn is_managed_path(path: &Path) -> bool {
     path.starts_with(tools_directory())
 }
 
-/// "23.1.0 · installed by Agentic IDE", for the toolchain list.
+/// "23.1.0 · installed by AGENTCode", for the toolchain list.
 pub fn version_label(name: &str) -> Option<String> {
     let installed = installed(name)?;
     let shown = match name {
@@ -225,7 +225,7 @@ pub fn version_label(name: &str) -> Option<String> {
         "gopls" | "dlv" => format!("{name} v{}", installed.version),
         _ => format!("{} {}", name.trim_end_matches("-langserver"), installed.version),
     };
-    Some(format!("{shown} · installed by Agentic IDE"))
+    Some(format!("{shown} · installed by AGENTCode"))
 }
 
 fn stamp() -> u128 {
@@ -248,14 +248,14 @@ fn commit(tools: &Path, name: &str, record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes everything Agentic IDE installed for `name`.
+/// Deletes everything AGENTCode installed for `name`.
 pub fn remove(name: &str) -> Result<(), String> {
     remove_in(&tools_directory(), name)
 }
 
 fn remove_in(tools: &Path, name: &str) -> Result<(), String> {
     if tool(name).is_none() {
-        return Err(format!("Agentic IDE did not install {name}"));
+        return Err(format!("AGENTCode did not install {name}"));
     }
     let folder = tools.join(name);
     if !folder.exists() {
@@ -370,7 +370,7 @@ pub async fn install(name: &str, version: Option<&str>, events: Arc<dyn LspEvent
 }
 
 async fn install_with(tools: &Path, endpoints: &Endpoints, name: &str, version: Option<&str>, events: Arc<dyn LspEvents>) -> Result<(), String> {
-    let spec = tool(name).ok_or_else(|| format!("Agentic IDE does not install {name}"))?;
+    let spec = tool(name).ok_or_else(|| format!("AGENTCode does not install {name}"))?;
     let version = version.unwrap_or(spec.version);
     std::fs::create_dir_all(tools.join(name)).map_err(|error| error.to_string())?;
     let result = match spec.source {
@@ -668,7 +668,7 @@ async fn install_go(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, mod
 // ---------------------------------------------------------------------------------------------
 // Updates
 
-/// A newer version of a server Agentic IDE installed.
+/// A newer version of a server AGENTCode installed.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Update {
@@ -695,7 +695,7 @@ async fn latest_version(endpoints: &Endpoints, spec: &ManagedTool) -> Result<Opt
     })
 }
 
-/// Newer versions of the servers Agentic IDE installed. The sources are asked at most once a day
+/// Newer versions of the servers AGENTCode installed. The sources are asked at most once a day
 /// unless `force`; nothing is ever updated without the user.
 pub async fn updates(force: bool) -> Vec<Update> {
     updates_with(&tools_directory(), &Endpoints::default(), force).await

@@ -24,7 +24,7 @@ pub struct ToolStatus {
     pub optional: bool,
     /// An Install button can open the installer or the download page.
     pub installable: bool,
-    /// The version Agentic IDE installed, when the one in use is its own copy: it can be updated
+    /// The version AGENTCode installed, when the one in use is its own copy: it can be updated
     /// or removed from Settings.
     pub managed_version: Option<String>,
 }
@@ -40,7 +40,7 @@ enum Install {
     Command(&'static str),
     /// No good one-line install: the official download page.
     Page(&'static str),
-    /// Agentic IDE installs it into its own tools folder (see managed.rs).
+    /// AGENTCode installs it into its own tools folder (see managed.rs).
     Download,
 }
 
@@ -88,7 +88,7 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "go" | "gofmt" => spec(Command("winget install --id GoLang.Go -e"), Command("brew install go"), Page("https://go.dev/dl")),
         "mvn" => spec(Command("winget install --id Apache.Maven -e"), Command("brew install maven"), Command("sudo apt install maven")),
         "gradle" => spec(Page("https://gradle.org/install"), Command("brew install gradle"), Page("https://gradle.org/install")),
-        // Language servers (autocomplete, live errors, go to definition). Agentic IDE installs
+        // Language servers (autocomplete, live errors, go to definition). AGENTCode installs
         // clangd, rust-analyzer, basedpyright, gopls and jdtls itself where it can (see
         // install_for_this_platform); these commands are for the rest.
         "clangd" => spec(Command("winget install --id LLVM.LLVM -e"), Command("brew install llvm"), Command("sudo apt install clangd")),
@@ -101,7 +101,7 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "jdtls" => spec(Download, Download, Download),
         // Backlog.md, for the tasks of Tasks and pull requests.
         "backlog" => spec(Download, Download, Download),
-        // Debuggers. debugpy and delve are installed by Agentic IDE (managed.rs) where it can.
+        // Debuggers. debugpy and delve are installed by AGENTCode (managed.rs) where it can.
         "lldb-dap" => spec(Command("winget install --id LLVM.LLVM -e"), Command("xcode-select --install"), Command("sudo apt install lldb")),
         "gdb" => spec(Page("https://www.msys2.org"), Command("brew install gdb"), Command("sudo apt install gdb")),
         "debugpy" => spec(Command("python -m pip install debugpy"), Command("python3 -m pip install debugpy"), Command("python3 -m pip install debugpy")),
@@ -136,7 +136,7 @@ pub fn install_hint(tool: &str) -> String {
         }
         Some(Install::Command(command)) => command.to_string(),
         Some(Install::Page(url)) => format!("Download it from {url}"),
-        Some(Install::Download) => crate::managed::install_hint(tool).unwrap_or_else(|| format!("Install downloads {tool} for Agentic IDE")),
+        Some(Install::Download) => crate::managed::install_hint(tool).unwrap_or_else(|| format!("Install downloads {tool} for AGENTCode")),
         None => format!("Install {tool} and make sure it is on PATH"),
     }
 }
@@ -145,11 +145,11 @@ pub fn can_install(tool: &str) -> bool {
     install_for_this_platform(tool).is_some()
 }
 
-/// Language servers Agentic IDE installs itself (managed.rs); for other tools, shows the install
+/// Language servers AGENTCode installs itself (managed.rs); for other tools, shows the install
 /// command in a new terminal window, where the user sees what it does and answers its questions
 /// (licence, administrator rights, sudo password); nothing is accepted for them. Returns the page to
 /// open instead when a tool has no install command. `version` picks another version of a server
-/// Agentic IDE installs (an update).
+/// AGENTCode installs (an update).
 pub async fn install(tool: &str, version: Option<&str>, events: std::sync::Arc<dyn crate::lsp::LspEvents>) -> Result<InstallOutcome, String> {
     let install = install_for_this_platform(tool).ok_or_else(|| format!("No installer is known for {tool}"))?;
     let command = match install {
@@ -273,7 +273,7 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
     if tool == "debugpy" {
         return find_debugpy();
     }
-    // The user's own copy first, then where installers put it, then Agentic IDE's copy.
+    // The user's own copy first, then where installers put it, then AGENTCode's copy.
     if let Ok(path) = which::which(tool) {
         if !is_store_stub(&path) {
             return Some(path);
@@ -283,7 +283,7 @@ fn find_tool_once(tool: &str) -> Option<PathBuf> {
 }
 
 /// debugpy is a Python module, not a program: the user's Python when it has debugpy, else the
-/// Python of Agentic IDE's own copy.
+/// Python of AGENTCode's own copy.
 fn find_debugpy() -> Option<PathBuf> {
     for name in ["python3", "python", "py"] {
         let Some(python) = find_tool_once(name) else { continue };
@@ -588,9 +588,9 @@ mod tests {
         }
         assert!(install("zig", None, std::sync::Arc::new(NoEvents)).await.is_err());
         assert!(can_install("jdtls") && install_hint("jdtls").contains("Java 21"));
-        // Language servers Agentic IDE installs itself say so, with the version.
+        // Language servers AGENTCode installs itself say so, with the version.
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(install_hint("clangd"), "Install downloads clangd 23.1.0 for Agentic IDE (about 30 MB)");
+            assert_eq!(install_hint("clangd"), "Install downloads clangd 23.1.0 for AGENTCode (about 30 MB)");
         }
         assert!(install_hint("basedpyright-langserver").contains("Python 3.10 or newer"));
         assert!(install_hint("gopls").contains("needs Go"));

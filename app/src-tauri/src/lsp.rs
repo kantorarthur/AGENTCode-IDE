@@ -454,7 +454,7 @@ async fn start(context: &LspContext, project_root: &Path, choice: &Choice) -> Re
                 .replace("{data_dir}", &data.to_string_lossy())
         })
         .collect();
-    // A server Agentic IDE downloaded (jdtls) starts through java.
+    // A server AGENTCode downloaded (jdtls) starts through java.
     let command = match managed::launch_command(&command) {
         Ok(Some(launch)) => launch,
         Ok(None) => command,
@@ -580,7 +580,7 @@ async fn start(context: &LspContext, project_root: &Path, choice: &Choice) -> Re
 
     let initialize = json!({
         "processId": std::process::id(),
-        "clientInfo": { "name": "Agentic IDE" },
+        "clientInfo": { "name": "AGENTCode" },
         "rootUri": file_uri(&choice.root),
         "rootPath": choice.root.to_string_lossy(),
         "workspaceFolders": [{ "uri": file_uri(&choice.root), "name": choice.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() }],

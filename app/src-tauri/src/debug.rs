@@ -190,7 +190,7 @@ async fn plan_adapter(target: &DebugTarget, session_id: u64) -> Result<Result<Ad
                 }));
             }
             "debugpy" => {
-                // The user's Python when it has debugpy, otherwise Agentic IDE's own copy, which
+                // The user's Python when it has debugpy, otherwise AGENTCode's own copy, which
                 // still runs the program with the user's Python.
                 let Some(adapter_python) = crate::toolchain::find_tool("debugpy") else { continue };
                 let python = user_python().await.unwrap_or_else(|| adapter_python.clone());
@@ -712,7 +712,7 @@ async fn configure(session: &Arc<Session>, plan: &AdapterPlan, target: &DebugTar
             "initialize",
             json!({
                 "clientID": "agentic-ide",
-                "clientName": "Agentic IDE",
+                "clientName": "AGENTCode",
                 "adapterID": plan.name,
                 "locale": "en",
                 "linesStartAt1": true,

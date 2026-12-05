@@ -20,7 +20,7 @@ import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 const inputClass =
   "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
 
-/** "downloading 40%", "unpacking", "installing" while Agentic IDE installs a tool itself. */
+/** "downloading 40%", "unpacking", "installing" while AGENTCode installs a tool itself. */
 function progressText(tool: string): string | null {
   const progress = useLspStore.getState().installing[tool];
   if (!progress || progress.phase === "done" || progress.phase === "failed") {
@@ -61,7 +61,7 @@ function InstallButton({ tool }: { tool: string }) {
   return (
     <button
       className="label shrink-0 !text-[11px] !text-signal hover:underline"
-      title="Language servers: Agentic IDE installs them in its own folder. Other tools: the install command runs in a terminal window, where you answer its questions"
+      title="Language servers: AGENTCode installs them in its own folder. Other tools: the install command runs in a terminal window, where you answer its questions"
       onClick={() => {
         setState("busy");
         void api
@@ -84,7 +84,7 @@ function InstallButton({ tool }: { tool: string }) {
   );
 }
 
-/** Update and Remove for a language server Agentic IDE installed. */
+/** Update and Remove for a language server AGENTCode installed. */
 function ManagedActions({ tool, update, onChanged }: { tool: ToolStatus; update: ToolUpdate | undefined; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const setAlert = useStore((state) => state.setAlert);
@@ -120,9 +120,9 @@ function ManagedActions({ tool, update, onChanged }: { tool: ToolStatus; update:
       )}
       <button
         className="label shrink-0 !text-[11px] hover:!text-ink"
-        title="Deletes the copy Agentic IDE installed"
+        title="Deletes the copy AGENTCode installed"
         onClick={() =>
-          window.confirm(`Remove ${name} ${tool.managedVersion} that Agentic IDE installed? Its editor features stop until you install it again.`) &&
+          window.confirm(`Remove ${name} ${tool.managedVersion} that AGENTCode installed? Its editor features stop until you install it again.`) &&
           void run(() => api.removeTool(tool.tool), `${name} was removed.`)
         }
       >
@@ -193,7 +193,7 @@ function ToolchainSection() {
           <div className="flex flex-col">
             {managedCount > 0 && (
               <p className="pb-2 text-[13px] leading-[1.7] text-muted">
-                Language servers installed by Agentic IDE are checked for updates once a day, never installed without you.{" "}
+                Language servers installed by AGENTCode are checked for updates once a day, never installed without you.{" "}
                 <button className="text-action text-[13px]" disabled={checking} onClick={() => checkUpdates(true)}>
                   {checking ? "Checking…" : "Check now"}
                 </button>

@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 pub const PROVIDER: &str = "openai-chatgpt";
-pub const APP_NAME: &str = "Agentic IDE";
+pub const APP_NAME: &str = "AGENTCode";
 
 const ISSUER: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
@@ -277,9 +277,9 @@ fn query_value(query: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
-const CALLBACK_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Return to Agentic IDE</title>\
+const CALLBACK_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Return to AGENTCode</title>\
 <style>body{font:17px system-ui;max-width:32rem;margin:18vh auto;padding:24px;color:#202123}h1{font-size:26px}</style>\
-<h1>Return to Agentic IDE</h1><p>The app is finishing your ChatGPT connection. You can close this tab.</p></html>";
+<h1>Return to AGENTCode</h1><p>The app is finishing your ChatGPT connection. You can close this tab.</p></html>";
 
 /// Serves requests until one carries the expected state on the callback path.
 async fn wait_for_callback(listener: TcpListener, port: u16, state: &str) -> Result<Callback, String> {

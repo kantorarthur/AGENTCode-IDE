@@ -34,7 +34,7 @@ export function App() {
       <div className="flex h-full items-center justify-center p-8">
         <div className="flex max-w-lg flex-col gap-4">
           <span className="label !text-signal">● Wrong window</span>
-          <h1 className="display text-4xl font-medium">Open Agentic IDE from its own window</h1>
+          <h1 className="display text-4xl font-medium">Open AGENTCode from its own window</h1>
           <p className="text-sm leading-relaxed text-soft">
             This page is the app's interface served for development. It cannot reach the backend from a browser tab. Use the window that `npm run
             tauri dev` opened.

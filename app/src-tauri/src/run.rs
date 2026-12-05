@@ -242,7 +242,7 @@ fn scaffold_cmake(sources: &[PathBuf], name: &str, include_directories: &[PathBu
     let sources: Vec<String> = sources.iter().map(|source| format!("\"{}\"", cmake_path(source))).collect();
     let includes: Vec<String> = include_directories.iter().map(|folder| format!("\"{}\"", cmake_path(folder))).collect();
     format!(
-        "# Written by Agentic IDE to build the open file. Changes are overwritten.\n\
+        "# Written by AGENTCode to build the open file. Changes are overwritten.\n\
          cmake_minimum_required(VERSION 3.20)\n\
          project({name} LANGUAGES C CXX)\n\
          set(CMAKE_CXX_STANDARD 23)\n\

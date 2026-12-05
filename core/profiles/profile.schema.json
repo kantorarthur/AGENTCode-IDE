@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/agentic-ide/agentic-ide/core/profiles/profile.schema.json",
-  "title": "Agentic IDE language profile",
-  "description": "Describes one language for Agentic IDE: how to recognise a project, which files belong to it, and how to build, test, lint and benchmark it. See docs/profiles.md.",
+  "title": "AGENTCode language profile",
+  "description": "Describes one language for AGENTCode: how to recognise a project, which files belong to it, and how to build, test, lint and benchmark it. See docs/profiles.md.",
   "type": "object",
   "additionalProperties": false,
   "required": [

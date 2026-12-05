@@ -120,7 +120,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         return;
       }
       useStore.getState().setAgentTask(tabId, task.id);
-      await api.backlogUpdate(root, task.id, statuses(get()).working, { assignee: agent.name, notes: `Given to the agent ${agent.name} (${agent.model}) in Agentic IDE.` });
+      await api.backlogUpdate(root, task.id, statuses(get()).working, { assignee: agent.name, notes: `Given to the agent ${agent.name} (${agent.model}) in AGENTCode.` });
       await useStore.getState().sendMessage(tabId, taskPrompt(task));
       await get().load();
     } catch (error) {
@@ -136,7 +136,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     main.setAgentTask(tabId, null);
     const done = record.outcome === "merged";
-    const summary = done ? `Merged into ${record.target} (${record.commit})${record.pushed ? " and pushed" : ""} from Agentic IDE.` : undefined;
+    const summary = done ? `Merged into ${record.target} (${record.commit})${record.pushed ? " and pushed" : ""} from AGENTCode.` : undefined;
     const notes = done ? undefined : `Pull request opened on GitHub${record.url ? `: ${record.url}` : ""}.`;
     try {
       await api.backlogUpdate(main.projectRoot, taskId, done ? statuses(get()).done : statuses(get()).working, { summary, notes });
@@ -154,7 +154,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     main.setAgentTask(tabId, null);
     try {
-      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).todo, { notes: "The agent's changes were thrown away in Agentic IDE." });
+      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).todo, { notes: "The agent's changes were thrown away in AGENTCode." });
     } catch (error) {
       set({ error: errorText(error) });
     }

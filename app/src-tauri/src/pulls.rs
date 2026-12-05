@@ -126,7 +126,7 @@ async fn commit_agent_changes(worktree: &Path, title: &str, agent: &str) -> Resu
     if run_checked("git", &["status", "--porcelain"], worktree).await?.trim().is_empty() {
         return Ok((false, files));
     }
-    let body = format!("Made by the agent {agent} in Agentic IDE.");
+    let body = format!("Made by the agent {agent} in AGENTCode.");
     run_checked("git", &["commit", "-q", "--no-verify", "-m", title, "-m", &body], worktree).await?;
     Ok((true, files))
 }
@@ -233,7 +233,7 @@ pub async fn open_on_github(root: &Path, tab_id: &str, agent: &str, title: &str,
     }
     let url = match crate::toolchain::find_tool("gh") {
         Some(gh) => {
-            let body = if body.trim().is_empty() { format!("Made by the agent {agent} in Agentic IDE.") } else { body.to_string() };
+            let body = if body.trim().is_empty() { format!("Made by the agent {agent} in AGENTCode.") } else { body.to_string() };
             let gh = gh.to_string_lossy().into_owned();
             let created = run(&gh, &["pr", "create", "--base", &target, "--head", &branch, "--title", &title, "--body", &body], root).await?;
             if !created.success {

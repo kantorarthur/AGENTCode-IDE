@@ -1,6 +1,6 @@
 # Language profiles
 
-Agentic IDE knows nothing about any language in its code. Everything language-specific lives in
+AGENTCode knows nothing about any language in its code. Everything language-specific lives in
 **profiles**: small JSON files that say how to recognise a project, which files belong to it, and
 how to build, test, lint and benchmark it. Adding a language means writing a profile, not code.
 
@@ -299,7 +299,7 @@ its chip in the top bar turns red with a Restart button, which also reopens your
 TypeScript, JavaScript, JSON, CSS and HTML need no `lsp`: the editor has those built in.
 
 The built-in profiles use clangd (C and C++), basedpyright (Python), rust-analyzer (Rust), gopls (Go)
-and jdtls (Java). When one is missing, Install puts a copy in Agentic IDE's own tools folder
+and jdtls (Java). When one is missing, Install puts a copy in AGENTCode's own tools folder
 (`%LOCALAPPDATA%\agentic-ide\tools` on Windows, `~/Library/Application Support/agentic-ide/tools` on
 macOS, `~/.local/share/agentic-ide/tools` on Linux), never in the project or the system:
 

@@ -39,7 +39,7 @@ function MissingChip({ missing }: { missing: LspMissing }) {
   if (download && download.phase !== "done" && download.phase !== "failed") {
     const text = download.phase === "unpacking" ? "unpacking" : download.phase === "installing" ? "installing" : `downloading${download.percent != null ? ` ${download.percent}%` : ""}`;
     return (
-      <span className={`${chip} border-rule text-soft`} title={`Agentic IDE is installing ${missing.tool}`}>
+      <span className={`${chip} border-rule text-soft`} title={`AGENTCode is installing ${missing.tool}`}>
         <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted" />
         <span className="font-medium text-ink">{name}</span>
         <span className="text-muted">{text}</span>

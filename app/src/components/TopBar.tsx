@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "../lib/api";
 import { formatUsd } from "../lib/models";
 import { chooseProject } from "../lib/project";
@@ -15,12 +15,40 @@ import { useWaitingPulls } from "./PullRequests";
 import { Dropdown, ProjectBadge } from "./ui";
 import { ownTitleBar, WindowControls } from "./WindowControls";
 
-/** The mark: an A of two struts and a cable, with the red node. */
+/** The mark: a terminal prompt folded from two red bands, with a cursor. The full-size app icon
+ *  is src-tauri/icons/icon.svg. */
 export function Logo({ size = 24 }: { size?: number }) {
+  // useId has characters that do not work inside url(#…).
+  const id = `logo${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3 4 21M12 3l8 18M7.5 13.5h9" />
-      <circle cx="16.5" cy="13.5" r="1.3" fill="var(--color-signal-line)" stroke="none" />
+    <svg aria-hidden="true" width={size} height={size} viewBox="123 110 784 784">
+      <defs>
+        <linearGradient id={`${id}u`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#8e1a0f" />
+          <stop offset="1" stopColor="#d0301c" />
+        </linearGradient>
+        <linearGradient id={`${id}d`} x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stopColor="#ff6a45" />
+          <stop offset="1" stopColor="#e5321d" />
+        </linearGradient>
+        <linearGradient id={`${id}c`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#ffa064" />
+          <stop offset="1" stopColor="#ff7a3d" />
+        </linearGradient>
+        <filter id={`${id}s`} x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="22" />
+        </filter>
+        <clipPath id={`${id}k`}>
+          <polygon points="170,110 690,470 552.8,565 170,300" />
+        </clipPath>
+      </defs>
+      <polygon points="170,110 690,470 552.8,565 170,300" fill={`url(#${id}u)`} />
+      {/* The lower band folds over the upper one: its shadow falls on it. */}
+      <g clipPath={`url(#${id}k)`}>
+        <polygon points="164,810 684,450 546.8,355 164,620" fill="#2a0603" opacity={0.75} filter={`url(#${id}s)`} />
+      </g>
+      <polygon points="170,830 690,470 552.8,375 170,640" fill={`url(#${id}d)`} />
+      <rect x="560" y="770" width="300" height="124" rx="16" fill={`url(#${id}c)`} />
     </svg>
   );
 }
@@ -106,7 +134,7 @@ export function TopBar() {
       <div data-tauri-drag-region className="mr-2.5 flex shrink-0 items-center gap-2.5 text-ink [&>svg]:pointer-events-none">
         <Logo />
         <span data-tauri-drag-region className="display text-[15px] leading-none font-semibold tracking-[0.22em] whitespace-nowrap">
-          Agentic IDE
+          AGENT<span className="text-signal normal-case">Code</span>
         </span>
       </div>
 

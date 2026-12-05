@@ -232,7 +232,7 @@ export interface ToolStatus {
   neededBy: string[];
   optional: boolean;
   installable: boolean;
-  /** The version Agentic IDE installed, when the copy in use is its own: Update and Remove apply. */
+  /** The version AGENTCode installed, when the copy in use is its own: Update and Remove apply. */
   managedVersion: string | null;
 }
 
@@ -261,7 +261,7 @@ export interface InlineSuggestion {
   milliseconds: number;
 }
 
-/** A newer version of a language server Agentic IDE installed. */
+/** A newer version of a language server AGENTCode installed. */
 export interface ToolUpdate {
   tool: string;
   installed: string;
@@ -530,7 +530,7 @@ export const api = {
   runCloseInput: () => invoke<boolean>("run_close_input"),
   runStop: () => invoke<boolean>("run_stop"),
   /** "terminal": the install command runs in a new window; "page": the download page opened; "installed": downloaded by the IDE. */
-  /** `version` updates a language server Agentic IDE installed. */
+  /** `version` updates a language server AGENTCode installed. */
   installTool: (tool: string, version?: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool, version: version ?? null }),
   removeTool: (tool: string) => invoke<void>("remove_tool", { tool }),
   /** Ghost text at the cursor; null when the file must not be sent, nothing fits, or it was cancelled. */
