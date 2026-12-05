@@ -5,6 +5,7 @@ import { chooseProject } from "../lib/project";
 import { useStore } from "../store";
 import { useUiStore } from "../uiStore";
 import { Icon } from "./icons";
+import { useInlineStore } from "../lib/inline";
 import { useShortcutLabel } from "../lib/shortcuts";
 import { LanguageServers } from "./LanguageServers";
 import { folderName, ProjectMenuItems } from "./ProjectMenu";
@@ -64,6 +65,7 @@ export function TopBar() {
   const projectName = projectRoot ? folderName(projectRoot) : "";
 
   const spend = tabs.reduce((total, tab) => total + (tab.costUsd ?? 0), 0);
+  const inlineUsd = useInlineStore((state) => state.sessionUsd);
 
   return (
     // The top bar is the window's title bar: drag it to move the window, double-click to maximize.
@@ -128,7 +130,10 @@ export function TopBar() {
       )}
       <span className="vertical-rule" />
       <span className="label shrink-0 !text-[11px] !text-soft">Session</span>
-      <span className="readout shrink-0 text-[14px] font-medium">{formatUsd(spend)}</span>
+      <span className="readout shrink-0 text-[14px] font-medium" title={inlineUsd > 0 ? `Agents ${formatUsd(spend)} · inline suggestions ${formatUsd(inlineUsd)}` : undefined}>
+        {formatUsd(spend + inlineUsd)}
+      </span>
+      {inlineUsd > 0 && <span className="hidden shrink-0 text-[12.5px] text-faint min-[1500px]:inline">· inline {formatUsd(inlineUsd)}</span>}
       <span className="vertical-rule" />
       <button
         aria-label="Deploy agent"

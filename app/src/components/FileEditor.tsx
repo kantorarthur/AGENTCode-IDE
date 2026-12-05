@@ -160,6 +160,8 @@ export function FileEditor({ file }: { file: OpenFile }) {
             fontSize: 13.5,
             lineHeight: 22,
             minimap: { enabled: false },
+            // While a grey inline suggestion is shown, typing does not open the autocomplete list over it.
+            inlineSuggest: { suppressSuggestions: true, showToolbar: "never" },
             scrollBeyondLastLine: false,
             renderLineHighlight: "line",
             tabSize: 4,

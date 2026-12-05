@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, errorText, type ProfileSummary, type ToolStatus, type ToolUpdate } from "../lib/api";
 import { restartServersOf, useLspStore } from "../lib/lsp";
+import { useInlineStore } from "../lib/inline";
+import { formatUsd } from "../lib/models";
 import {
   bindingFromEvent,
   bindingProblem,
@@ -8,6 +10,7 @@ import {
   displayBinding,
   SHORTCUT_GROUPS,
   SHORTCUTS,
+  useBinding,
   useShortcuts,
   type ShortcutCommand,
 } from "../lib/shortcuts";
@@ -410,6 +413,82 @@ function AgentsSection() {
   );
 }
 
+/** Ghost text from Claude Haiku while typing: on or off, and how much it may spend a day. */
+function InlineSection() {
+  const apiKeySet = useStore((state) => state.apiKeySet);
+  const enabled = useInlineStore((state) => state.enabled);
+  const setEnabled = useInlineStore((state) => state.setEnabled);
+  const dailyLimitUsd = useInlineStore((state) => state.dailyLimitUsd);
+  const setDailyLimit = useInlineStore((state) => state.setDailyLimit);
+  const todayUsd = useInlineStore((state) => state.todayUsd);
+  const sessionUsd = useInlineStore((state) => state.sessionUsd);
+  const suggestions = useInlineStore((state) => state.suggestions);
+  const lastMs = useInlineStore((state) => state.lastMs);
+  const error = useInlineStore((state) => state.error);
+  const [limitText, setLimitText] = useState(dailyLimitUsd.toFixed(2));
+  const acceptKey = useBinding("editor.action.inlineSuggest.commit");
+  const askKey = useBinding("editor.action.inlineSuggest.trigger");
+
+  return (
+    <section className="flex flex-col gap-3 border-t border-rule px-6 py-5">
+      <SectionLabel right={<span className={`label !text-[11px] ${enabled ? "!text-ink" : "!text-muted"}`}>{enabled ? "On" : "Off"}</span>}>Inline suggestions</SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        After a short pause in typing, Claude Haiku proposes the code that follows the cursor, in grey{acceptKey ? `; ${acceptKey} accepts it` : ""}
+        {askKey ? `, ${askKey} asks for one anywhere` : ""}. It uses your Anthropic API key and costs about $0.0003 a suggestion. Files ignored by git
+        and secrets such as .env or keys are never sent.
+      </p>
+      <div role="radiogroup" aria-label="Inline suggestions" className="grid grid-cols-2 overflow-hidden rounded-[4px] border border-rule">
+        {[false, true].map((option) => (
+          <button
+            key={String(option)}
+            role="radio"
+            aria-checked={enabled === option}
+            disabled={option && !apiKeySet}
+            title={option && !apiKeySet ? "Add your Anthropic API key above first" : undefined}
+            onClick={() => setEnabled(option)}
+            className={`label h-10 !text-[11.5px] transition disabled:cursor-not-allowed disabled:opacity-40 ${option ? "border-l border-rule" : ""} ${enabled === option ? "bg-ink !text-paper" : "hover:bg-paper/60"}`}
+          >
+            {option ? "On" : "Off"}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-3">
+        <label htmlFor="inline-limit" className="text-[13.5px] text-soft">
+          Daily limit
+        </label>
+        <span className="flex h-10 items-center rounded-[4px] border border-rule bg-paper/60 pl-3 text-[14px] text-muted focus-within:border-ink">
+          $
+          <input
+            id="inline-limit"
+            inputMode="decimal"
+            value={limitText}
+            onChange={(event) => setLimitText(event.target.value)}
+            onBlur={() => {
+              const usd = Number.parseFloat(limitText.replace(",", "."));
+              setDailyLimit(Number.isFinite(usd) ? usd : dailyLimitUsd);
+              setLimitText((Number.isFinite(usd) && usd >= 0 ? usd : dailyLimitUsd).toFixed(2));
+            }}
+            onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+            className="h-full w-20 bg-transparent px-1.5 text-ink outline-none"
+          />
+        </span>
+        <span className="text-[13px] text-muted">
+          Today {formatUsd(todayUsd)} of {formatUsd(dailyLimitUsd)}
+          {todayUsd >= dailyLimitUsd ? " · stopped until tomorrow" : ""}
+        </span>
+      </div>
+      {suggestions > 0 && (
+        <p className="text-[13px] text-muted">
+          This session: {suggestions} suggestion{suggestions === 1 ? "" : "s"}, {formatUsd(sessionUsd)}
+          {lastMs != null ? ` · the last one took ${(lastMs / 1000).toFixed(1)} s` : ""}
+        </p>
+      )}
+      {!apiKeySet && <p className="text-[13px] text-muted">Needs the Anthropic API key above; a ChatGPT plan cannot be used for this.</p>}
+      {error && <p className="text-[13px] text-signal">{error}</p>}
+    </section>
+  );
+}
+
 /** A binding drawn as keys: Ctrl + Shift + B. */
 function Keys({ binding }: { binding: string }) {
   const parts = displayBinding(binding).split("+");
@@ -602,7 +681,12 @@ const TABS: { id: SettingsTab; label: string }[] = [
 ];
 
 const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = {
-  agents: () => <AgentsSection />,
+  agents: () => (
+    <>
+      <AgentsSection />
+      <InlineSection />
+    </>
+  ),
   appearance: () => <AppearanceSection />,
   shortcuts: () => <ShortcutsSection />,
   toolchain: () => <ToolchainSection />,

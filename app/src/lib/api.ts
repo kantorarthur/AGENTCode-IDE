@@ -220,6 +220,31 @@ export interface ToolStatus {
   managedVersion: string | null;
 }
 
+/** The code around the cursor, for an inline suggestion. */
+export interface InlineRequest {
+  requestId: string;
+  projectRoot: string;
+  path: string;
+  language: string;
+  /** Whole lines before the cursor's line. */
+  before: string;
+  /** The cursor's line up to the cursor. */
+  lineBefore: string;
+  /** The rest of the line and the lines after it. */
+  after: string;
+  symbols: string;
+}
+
+export interface InlineSuggestion {
+  text: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  milliseconds: number;
+}
+
 /** A newer version of a language server Agentic IDE installed. */
 export interface ToolUpdate {
   tool: string;
@@ -379,6 +404,9 @@ export const api = {
   /** `version` updates a language server Agentic IDE installed. */
   installTool: (tool: string, version?: string) => invoke<"terminal" | "page" | "installed">("install_tool", { tool, version: version ?? null }),
   removeTool: (tool: string) => invoke<void>("remove_tool", { tool }),
+  /** Ghost text at the cursor; null when the file must not be sent, nothing fits, or it was cancelled. */
+  inlineComplete: (request: InlineRequest) => invoke<InlineSuggestion | null>("inline_complete", { request }),
+  inlineCancel: (requestId: string) => invoke<void>("inline_cancel", { requestId }),
   /** Looked up at most once a day unless `force`. */
   toolUpdates: (force: boolean) => invoke<ToolUpdate[]>("tool_updates", { force }),
   runTargets: (projectRoot: string, profile: string, directory: string) => invoke<RunTarget[]>("run_targets", { projectRoot, profile, directory }),

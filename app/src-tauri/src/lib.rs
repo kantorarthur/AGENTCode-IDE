@@ -6,6 +6,7 @@ mod codex_agent;
 mod core_bridge;
 mod files;
 mod git;
+mod inline;
 mod lsp;
 mod managed;
 mod profile_files;
@@ -34,6 +35,7 @@ struct AppState {
     runs: run::RunManager,
     lsp: lsp::LspManager,
     terminals: terminal::TerminalManager,
+    inline: inline::InlineState,
     /// User language profiles (*.json) that add to or replace the built-in ones.
     profiles_directory: PathBuf,
     /// One cancel switch per running verification, by tab.
@@ -301,6 +303,23 @@ async fn install_tool(app: AppHandle, state: State<'_, AppState>, tool: String, 
     }
 }
 
+/// An inline suggestion (ghost text) at the cursor, from Claude Haiku with the Anthropic key. None
+/// when the file must not be sent, nothing fits, or the call was cancelled.
+#[tauri::command]
+async fn inline_complete(state: State<'_, AppState>, request: inline::InlineRequest) -> Result<Option<inline::InlineSuggestion>, String> {
+    let key = secrets::get_api_key(ANTHROPIC_PROVIDER)?.ok_or("Add your Anthropic API key in Settings to get inline suggestions")?;
+    let prices = state.core()?.call("pricing.list", json!({})).await?;
+    let model = prices["models"].as_array().into_iter().flatten().find(|model| model["id"] == inline::MODEL).ok_or("No price is known for the inline model")?;
+    let prices = inline::Prices { input: model["input_per_million"].as_f64().unwrap_or(0.0), output: model["output_per_million"].as_f64().unwrap_or(0.0) };
+    inline::complete(&state.inline, &key, prices, request).await
+}
+
+/// A newer keystroke: the inline suggestion in flight is dropped.
+#[tauri::command]
+fn inline_cancel(state: State<'_, AppState>, request_id: String) {
+    state.inline.cancel(&request_id);
+}
+
 /// Deletes a language server Agentic IDE installed, after stopping it.
 #[tauri::command]
 async fn remove_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<(), String> {
@@ -494,6 +513,7 @@ pub fn run() {
                 runs: run::RunManager::default(),
                 lsp: lsp::LspManager::default(),
                 terminals: terminal::TerminalManager::default(),
+                inline: inline::InlineState::default(),
                 profiles_directory,
                 verifications: tokio::sync::Mutex::new(HashMap::new()),
             });
@@ -520,6 +540,8 @@ pub fn run() {
             run_targets,
             install_tool,
             remove_tool,
+            inline_complete,
+            inline_cancel,
             tool_updates,
             lsp_open,
             lsp_request,

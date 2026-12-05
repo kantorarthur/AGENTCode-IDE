@@ -10,7 +10,7 @@
 
 import { create } from "zustand";
 
-export type ShortcutGroup = "Code navigation" | "Editing" | "Run and build" | "Files and project" | "Agents";
+export type ShortcutGroup = "Code navigation" | "Editing" | "AI suggestions" | "Run and build" | "Files and project" | "Agents";
 
 export interface ShortcutCommand {
   id: string;
@@ -50,6 +50,18 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: "editor.action.copyLinesDownAction", label: "Duplicate line", group: "Editing", scope: "editor", defaultBinding: "Shift+Alt+Down", when: "editorTextFocus" },
   { id: "editor.action.deleteLines", label: "Delete line", group: "Editing", scope: "editor", defaultBinding: "Ctrl+Shift+K", when: "editorTextFocus" },
 
+  {
+    id: "editor.action.inlineSuggest.commit",
+    label: "Accept the suggestion",
+    group: "AI suggestions",
+    scope: "editor",
+    defaultBinding: "Tab",
+    when: "inlineSuggestionVisible && !editorTabMovesFocus && inlineSuggestionHasIndentationLessThanTabSize && !suggestWidgetVisible && !editorHoverFocused",
+  },
+  { id: "editor.action.inlineSuggest.acceptNextWord", label: "Accept the next word of the suggestion", group: "AI suggestions", scope: "editor", defaultBinding: "Ctrl+Right", when: "!editorReadonly && inlineSuggestionVisible" },
+  { id: "editor.action.inlineSuggest.hide", label: "Hide the suggestion", group: "AI suggestions", scope: "editor", defaultBinding: "Escape", when: "inlineSuggestionVisible" },
+  { id: "editor.action.inlineSuggest.trigger", label: "Ask for a suggestion now", group: "AI suggestions", scope: "editor", defaultBinding: "Alt+\\", when: "editorTextFocus && !editorReadonly" },
+
   { id: "run.start", label: "Build and run", group: "Run and build", scope: "app", defaultBinding: "F5" },
   { id: "run.stop", label: "Stop the program", group: "Run and build", scope: "app", defaultBinding: "Shift+F5" },
   { id: "run.build", label: "Build only", group: "Run and build", scope: "app", defaultBinding: "Ctrl+Shift+B" },
@@ -61,7 +73,7 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: "chat.send", label: "Send the message to the agent", group: "Agents", scope: "chat", defaultBinding: "Ctrl+Enter" },
 ];
 
-export const SHORTCUT_GROUPS: ShortcutGroup[] = ["Code navigation", "Editing", "Run and build", "Files and project", "Agents"];
+export const SHORTCUT_GROUPS: ShortcutGroup[] = ["Code navigation", "Editing", "AI suggestions", "Run and build", "Files and project", "Agents"];
 
 const STORAGE_KEY = "agentic-ide.shortcuts";
 /** Before the store below: loading the saved keys already uses it. */

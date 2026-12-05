@@ -654,6 +654,51 @@ function documentFor(model: monaco.editor.ITextModel): LspDocument | null {
   return document && document.model === model ? document : null;
 }
 
+/** LSP SymbolKind numbers -> words, for the symbol list sent with inline suggestions. */
+const SYMBOL_KINDS: Record<number, string> = { 2: "module", 3: "namespace", 5: "class", 6: "method", 8: "field", 9: "constructor", 10: "enum", 11: "interface", 12: "function", 13: "variable", 14: "constant", 22: "enum member", 23: "struct", 26: "type parameter" };
+const symbolCache = new Map<string, { text: string; at: number }>();
+
+/** The file's symbols as short lines ("class OrderBook", "method OrderBook::insert"), for inline
+ * suggestions. A list from the last few seconds is reused; empty without a language server or when
+ * it takes longer than `timeoutMs`. */
+export async function symbolSummary(model: monaco.editor.ITextModel, timeoutMs: number): Promise<string> {
+  const document = documentFor(model);
+  if (!document || !capability(document, "documentSymbolProvider")) {
+    return "";
+  }
+  const key = model.uri.toString();
+  const cached = symbolCache.get(key);
+  if (cached && Date.now() - cached.at < 5000) {
+    return cached.text;
+  }
+  const lines: string[] = [];
+  const visit = (symbol: any, container: string) => {
+    if (lines.length >= 80) {
+      return;
+    }
+    const name = container ? `${container}::${symbol.name}` : symbol.name;
+    lines.push(`${SYMBOL_KINDS[symbol.kind] ?? "symbol"} ${name}${symbol.detail ? ` ${symbol.detail}` : ""}`);
+    for (const child of symbol.children ?? []) {
+      visit(child, name);
+    }
+  };
+  try {
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+    const result = await Promise.race([request<any[]>(document.server, "textDocument/documentSymbol", { textDocument: { uri: document.uri } }), timeout]);
+    if (!result) {
+      return cached?.text ?? "";
+    }
+    for (const symbol of result) {
+      visit(symbol, symbol.containerName ?? "");
+    }
+  } catch {
+    return cached?.text ?? "";
+  }
+  const text = lines.join("\n");
+  symbolCache.set(key, { text, at: Date.now() });
+  return text;
+}
+
 function capability(document: LspDocument, name: string): any {
   return servers.get(document.server)?.capabilities[name];
 }

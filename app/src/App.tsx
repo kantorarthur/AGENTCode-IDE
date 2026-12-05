@@ -5,6 +5,7 @@ import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api
 import { useStore } from "./store";
 import { useRunStore } from "./runStore";
 import { startLanguageClient } from "./lib/lsp";
+import { startInlineSuggestions } from "./lib/inline";
 import { chooseProject } from "./lib/project";
 import { defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
 import { matches, useShortcuts } from "./lib/shortcuts";
@@ -55,6 +56,7 @@ function AppShell() {
   useEffect(() => {
     void useStore.getState().initialize();
     startLanguageClient();
+    startInlineSuggestions();
     const listeners = [
       listen<AgentEvent>("agent-event", (event) => useStore.getState().handleAgentEvent(event.payload)),
       listen<VerifyPlanEvent>("verify-plan", (event) => useStore.getState().handleVerifyPlan(event.payload)),
