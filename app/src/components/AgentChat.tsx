@@ -3,7 +3,7 @@ import { DiffEditor } from "@monaco-editor/react";
 import type { ChangedFile } from "../lib/api";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
-import { CHATGPT_PROVIDER, formatTokens, formatUsd } from "../lib/models";
+import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, providerLabel } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { matches, useBinding, useShortcutLabel } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
@@ -257,6 +257,7 @@ function Steps({ activity }: { activity: string[] }) {
 
 function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string, LineDiff>; working: boolean }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
+  const localModels = useStore((state) => state.localModels);
   const catalog = useStore((state) => state.skillCatalog);
   const busy = isBusy(tab);
   const now = useNow(busy);
@@ -272,6 +273,8 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
       element.scrollTop = element.scrollHeight;
     }
   }, [tab.messages.length, tab.activity.length, tab.changes, tab.verification.length, tab.status]);
+
+  const lastReply = tab.messages.map((message) => message.role).lastIndexOf("agent");
 
   return (
     <div
@@ -299,13 +302,14 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
                   <MessageText text={message.text} />
                 </div>
                 {message.costUsd != null && <span className="font-[family-name:var(--font-mono)] text-[12px] text-faint">{formatUsd(message.costUsd)}</span>}
+                {index === lastReply && message.failed && tab.provider === LOCAL_PROVIDER && !busy && contextTooShort(message.text) && <ShortContext tab={tab} />}
               </div>
             );
           }
           const reply = tab.messages.slice(index + 1).find((candidate) => candidate.role !== "note");
           const latest = index === lastUser;
           const duration = reply?.role === "agent" ? `Worked for ${formatDuration(reply.at - message.at)}` : latest && busy ? `Working for ${formatDuration(now - message.at)}` : "";
-          const meta = [duration, latest ? modelLabel({ chatgptModels }, tab.model) : "", latest ? skillNames.join(", ") : ""].filter(Boolean).join(" · ");
+          const meta = [duration, latest ? modelLabel({ chatgptModels, localModels }, tab.model) : "", latest ? skillNames.join(", ") : ""].filter(Boolean).join(" · ");
           return (
             <Fragment key={index}>
               <div className="max-w-[70%] self-end rounded-[8px] border border-rule bg-sunk px-4 py-[9px] text-[15.5px] leading-[1.55] break-words whitespace-pre-wrap">
@@ -532,7 +536,9 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
     ? null
     : tab.provider === CHATGPT_PROVIDER
       ? { text: "Plan", title: "Runs on your ChatGPT plan" }
-      : forecast
+      : tab.provider === LOCAL_PROVIDER
+        ? { text: "Free", title: "Runs on your open-source model server: nothing is billed" }
+        : forecast
         ? {
             text: `≈ ${formatUsd((forecast.cost_low + forecast.cost_high) / 2)}`,
             title: `Estimated ${formatUsd(forecast.cost_low)} – ${formatUsd(forecast.cost_high)}${tokenCount ? ` · ${tokenCount.tokens.toLocaleString()} prompt tokens` : ""}`,
@@ -616,6 +622,7 @@ function BarItem({ children, title, onClick, disabled = false, boxed = false }: 
 /** Under the message box: the model, verification on finish, prediction, and the prompt size. */
 function ComposerBar({ tab }: { tab: AgentTab }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
+  const localModels = useStore((state) => state.localModels);
   const verifyOnFinish = useStore((state) => state.settings.verifyOnFinish);
   const setVerifyOnFinish = useStore((state) => state.setVerifyOnFinish);
   const tokenCount = useStore((state) => state.tokenCount);
@@ -626,8 +633,8 @@ function ComposerBar({ tab }: { tab: AgentTab }) {
     <div className="flex shrink-0 items-center gap-4 px-[22px] pt-[9px] pb-3 text-[14px] text-muted">
       <BarItem title="The agent's model; deploy another agent to use a different one">
         <Icon name="mark" size={15} className="text-signal" />
-        <span className="font-medium text-ink">{modelLabel({ chatgptModels }, tab.model)}</span>
-        {tab.provider === CHATGPT_PROVIDER ? "ChatGPT plan" : "Anthropic API"}
+        <span className="font-medium text-ink">{modelLabel({ chatgptModels, localModels }, tab.model)}</span>
+        {providerLabel(tab.provider)}
       </BarItem>
       <BarItem title={verifyOnFinish ? "Builds and tests the changes when the agent answers. Click to turn off." : "Changes are not built and tested on their own. Click to turn on."} onClick={() => setVerifyOnFinish(!verifyOnFinish)}>
         <Icon name={verifyOnFinish ? "check" : "circle"} size={15} className={verifyOnFinish ? "text-ok" : "text-faint"} />
@@ -636,6 +643,47 @@ function ComposerBar({ tab }: { tab: AgentTab }) {
       {pending && <span className="truncate text-[13px] text-signal">Skill changes apply with the next message</span>}
       <span className="flex-1" />
       {selected && tokenCount && <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13px]">{formatTokens(tokenCount.tokens)} tok in prompt</span>}
+    </div>
+  );
+}
+
+/** An open-source agent's model server ran its model with too short a context: says so in plain
+ *  words and offers to fix it in one click (Ollama), then sends the message again. */
+function ShortContext({ tab }: { tab: AgentTab }) {
+  const lengthen = useStore((state) => state.lengthenAgentContext);
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const fix = async () => {
+    setWorking(true);
+    setProblem(null);
+    try {
+      await lengthen(tab.id);
+    } catch (error) {
+      setProblem(typeof error === "string" ? error : error instanceof Error ? error.message : String(error));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div aria-label="Context too short" className="mt-2 flex flex-col gap-2.5 rounded-[8px] border border-rule bg-sunk px-4 py-3.5">
+      <div className="text-[15px] font-semibold text-ink">The model has too little room for an agent</div>
+      <p className="text-[14px] leading-[1.65] text-soft">
+        Your model server runs {tab.model} with a short context: Ollama starts every model with 4,096 tokens. An agent needs more, because its
+        instructions and tools alone take about 7,000 tokens before it reads any of your files.
+      </p>
+      <p className="text-[14px] leading-[1.65] text-soft">
+        AGENTCode can add a copy of the model to Ollama that runs with a 32k context, move this agent to it and send your message again. The
+        copy shares the model's files, so nothing is downloaded; it uses more memory while it runs.
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="pane-button primary" disabled={working} onClick={() => void fix()}>
+          {working ? "Setting up…" : "Use a 32k context and retry"}
+        </button>
+        <span className="text-[13px] text-faint">In LM Studio: set Context Length to 32768 in the model's load settings, load it again, then retry.</span>
+      </div>
+      {problem && <p className="text-[13.5px] text-signal">{problem}</p>}
     </div>
   );
 }

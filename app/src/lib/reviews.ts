@@ -133,6 +133,7 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
         instructions: agent ? skillInstructions(agent.skills, main.skillCatalog) : "",
         cliPath: main.settings.cliPath || null,
         codexPath: main.settings.codexPath || null,
+        localServer: main.settings.localServer || null,
       });
     } catch (error) {
       set((state) => {

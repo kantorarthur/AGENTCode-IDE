@@ -34,11 +34,13 @@ export function Welcome() {
   const openBinding = useBinding("project.open");
   const apiKeySet = useStore((state) => state.apiKeySet);
   const chatgpt = useStore((state) => state.chatgpt);
+  const localModels = useStore((state) => state.localModels);
   const setSettingsOpen = useStore((state) => state.setSettingsOpen);
   const openProject = useStore((state) => state.openProject);
   const [recent, setRecent] = useState(recentProjects);
 
   const providers = [
+    { name: "Open source", mode: "Own server", ready: localModels.length > 0 },
     { name: "Anthropic", mode: "API key", ready: apiKeySet },
     { name: "ChatGPT", mode: "Plan", ready: chatgpt.planUsage },
   ];
@@ -59,7 +61,7 @@ export function Welcome() {
           <section className="flex flex-col gap-3">
             <SectionLabel tone="ink">Start</SectionLabel>
             <Action primary label="Open project…" detail="A folder on this computer, any language" shortcut={openBinding} onClick={() => void chooseProject()} />
-            <Action label="Connect agents" detail="Anthropic API key or your ChatGPT plan" onClick={() => setSettingsOpen(true, "agents")} />
+            <Action label="Connect agents" detail="Open-source models, an Anthropic API key or your ChatGPT plan" onClick={() => setSettingsOpen(true, "agents")} />
             <Action label="Toolchain and language profiles" detail="Compilers, Build and Run commands, language servers" onClick={() => setSettingsOpen(true, "toolchain")} />
 
             <div className="flex flex-col gap-2 pt-4">

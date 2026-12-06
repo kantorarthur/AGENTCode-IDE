@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent
 import { api, errorText, type ProfileSummary, type ToolStatus, type ToolUpdate } from "../lib/api";
 import { restartServersOf, useLspStore } from "../lib/lsp";
 import { useInlineStore } from "../lib/inline";
-import { formatUsd } from "../lib/models";
+import { formatUsd, LOCAL_SERVERS } from "../lib/models";
 import {
   bindingFromEvent,
   bindingProblem,
@@ -348,6 +348,8 @@ function AgentsSection() {
 
   return (
     <>
+      <OpenSourceSection />
+
       <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
         <SectionLabel right={<span className={`label !text-[11px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
           <label htmlFor="api-key">Anthropic · API key</label>
@@ -410,6 +412,68 @@ function AgentsSection() {
         <input aria-label="Codex CLI path" value={settings.codexPath} onChange={(event) => setCodexPath(event.target.value)} placeholder="codex CLI path (empty: use PATH)" className={inputClass} />
       </section>
     </>
+  );
+}
+
+/** Open-source models on a server the user runs: Ollama, LM Studio or any server with OpenAI's Responses API. */
+function OpenSourceSection() {
+  const server = useStore((state) => state.settings.localServer);
+  const models = useStore((state) => state.localModels);
+  const busy = useStore((state) => state.localBusy);
+  const error = useStore((state) => state.localError);
+  const connect = useStore((state) => state.connectLocalServer);
+  const [address, setAddress] = useState(server || LOCAL_SERVERS[0]!.url);
+  const connected = server !== "" && models.length > 0;
+
+  return (
+    <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+      <SectionLabel right={<span className={`label !text-[11px] ${connected ? "!text-ink" : "!text-muted"}`}>{connected ? `${models.length} model${models.length === 1 ? "" : "s"}` : server ? "Not reachable" : "Not set"}</span>}>
+        <label htmlFor="local-server">Open-source models · your own server</label>
+      </SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        Run agents on open-source models such as Qwen, DeepSeek, gpt-oss or Llama, on your computer or a server you run: free, no account and no key, and
+        your code stays with you. Start Ollama or LM Studio's server, download a model (for example: ollama pull qwen3-coder), then connect. The agents
+        run through the Codex CLI (npm install -g @openai/codex), in the same sandbox as ChatGPT agents.
+      </p>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        Agents need a context of at least 32k tokens. Ollama starts models with 4k: raise Context length in Ollama's settings, or let AGENTCode
+        fix it for a model the first time an agent runs out of room. In LM Studio, set Context Length when you load the model.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {LOCAL_SERVERS.map((preset) => (
+          <OutlineButton key={preset.name} className={address === preset.url ? "!border-ink" : ""} onClick={() => setAddress(preset.url)}>
+            {preset.name}
+          </OutlineButton>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <input
+          id="local-server"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+          onKeyDown={(event) => event.key === "Enter" && void connect(address)}
+          placeholder="http://localhost:11434/v1"
+          spellCheck={false}
+          className={`${inputClass} flex-1`}
+        />
+        <OutlineButton disabled={busy || !address.trim()} onClick={() => void connect(address)}>
+          {busy ? "Connecting…" : server && server === address.trim().replace(/\/+$/, "") ? "Refresh" : "Connect"}
+        </OutlineButton>
+      </div>
+      {connected && <p className="text-[13px] leading-[1.7] text-soft">{models.map((model) => model.label).join(" · ")}</p>}
+      {server && (
+        <button
+          className="label self-start !text-[11px] !text-signal hover:underline"
+          onClick={() => {
+            setAddress(LOCAL_SERVERS[0]!.url);
+            void connect("");
+          }}
+        >
+          Forget this server
+        </button>
+      )}
+      {error && <p className="text-[13px] text-signal">{error}</p>}
+    </section>
   );
 }
 

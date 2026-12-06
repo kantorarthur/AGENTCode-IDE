@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
-import { CHATGPT_PROVIDER } from "../lib/models";
+import { providerLabel } from "../lib/models";
 import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
@@ -12,11 +12,12 @@ const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-
 export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () => void }) {
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
+  const localModels = useStore((state) => state.localModels);
   const catalog = useStore((state) => state.skillCatalog);
   const detection = useStore((state) => state.detection);
   const deployAgent = useStore((state) => state.deployAgent);
   const setAgentSkills = useStore((state) => state.setAgentSkills);
-  const models = allModels({ chatgptModels });
+  const models = allModels({ chatgptModels, localModels });
 
   const [name, setName] = useState(agent?.name ?? `Agent ${tabs.length + 1}`);
   const [model, setModel] = useState(agent?.model ?? models[1]?.id ?? models[0]?.id ?? "");
@@ -95,7 +96,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
                   {models.map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.label}
-                      {option.provider === CHATGPT_PROVIDER ? " · ChatGPT plan" : " · Anthropic API"}
+                      {` · ${providerLabel(option.provider)}`}
                     </option>
                   ))}
                 </select>

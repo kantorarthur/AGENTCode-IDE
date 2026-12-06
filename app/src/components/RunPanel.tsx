@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { SkillInfo } from "../lib/api";
-import { CHATGPT_PROVIDER, formatUsd } from "../lib/models";
+import { CHATGPT_PROVIDER, formatUsd, LOCAL_PROVIDER } from "../lib/models";
 import { modelLabel, skillFitsProject, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
 import { agentState, AgentStatusIcon, isBusy, lastActivityAt, lastTask, timeAgo } from "./agentStatus";
@@ -13,10 +13,11 @@ const needsAttention = (tab: AgentTab) => isBusy(tab) || agentState(tab).pill !=
 
 function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolean; onSelect: () => void }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
+  const localModels = useStore((state) => state.localModels);
   const catalog = useStore((state) => state.skillCatalog);
   const state = agentState(tab);
   const task = lastTask(tab);
-  const cost = tab.provider === CHATGPT_PROVIDER ? "Plan" : tab.costUsd !== null ? formatUsd(tab.costUsd) : "";
+  const cost = tab.provider === CHATGPT_PROVIDER ? "Plan" : tab.provider === LOCAL_PROVIDER ? "Free" : tab.costUsd !== null ? formatUsd(tab.costUsd) : "";
   const skills = tab.skills.map((id) => catalog.find((skill) => skill.id === id)?.name ?? id);
   return (
     <li>
@@ -24,7 +25,7 @@ function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolea
         role="option"
         aria-selected={selected}
         onClick={onSelect}
-        title={[`${tab.name} · ${modelLabel({ chatgptModels }, tab.model)}`, skills.length > 0 ? `Skills: ${skills.join(", ")}` : "No skills"].join("\n")}
+        title={[`${tab.name} · ${modelLabel({ chatgptModels, localModels }, tab.model)}`, skills.length > 0 ? `Skills: ${skills.join(", ")}` : "No skills"].join("\n")}
         className={`mx-2 my-px flex w-[calc(100%-16px)] items-start gap-2.5 rounded-[6px] px-2.5 py-[9px] text-left transition ${selected ? "bg-sunk" : "hover:bg-sunk/60"}`}
       >
         <span className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center">
@@ -32,7 +33,7 @@ function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolea
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-px">
           <span className="truncate text-[14.8px] font-semibold text-ink">{tab.name}</span>
-          <span className="truncate text-[14px] text-muted">{task || `${modelLabel({ chatgptModels }, tab.model)} · no messages yet`}</span>
+          <span className="truncate text-[14px] text-muted">{task || `${modelLabel({ chatgptModels, localModels }, tab.model)} · no messages yet`}</span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-[5px]">
           {state.pill ? (

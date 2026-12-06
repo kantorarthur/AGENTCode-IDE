@@ -333,6 +333,8 @@ export interface ReviewRequest {
   instructions: string;
   cliPath: string | null;
   codexPath: string | null;
+  /** Open-source reviewers: the model server's address. */
+  localServer?: string | null;
 }
 
 /** Whether the project's Backlog.md tasks can be shown (see backlog.rs). */
@@ -470,6 +472,8 @@ export interface StartAgentArgs {
   threadId?: string | null;
   /** The agent's skills, added to its system prompt. */
   instructions?: string;
+  /** Open-source models: the model server's address, such as http://localhost:11434/v1. */
+  localServer?: string | null;
 }
 
 /** A language profile to edit: the user's copy, or the built-in text to start one from. */
@@ -593,6 +597,10 @@ export const api = {
   chatgptSignIn: () => invoke<ChatGPTStatus>("chatgpt_sign_in"),
   chatgptSignOut: () => invoke<void>("chatgpt_sign_out"),
   chatgptModels: () => invoke<ChatGPTModel[]>("chatgpt_models"),
+  /** The chat models an open-source model server (Ollama, LM Studio...) offers. */
+  localModels: (server: string) => invoke<string[]>("local_models", { server }),
+  /** Ollama: a copy of the model with a context long enough for an agent; returns its name. */
+  localLongerContext: (server: string, model: string) => invoke<{ model: string; context: number }>("local_longer_context", { server, model }),
 };
 
 export function errorText(error: unknown): string {

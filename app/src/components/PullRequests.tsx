@@ -3,7 +3,7 @@ import { api, errorText, type BacklogTask, type PullPlan, type PullRecord, type 
 import { openTasks, useTaskStore, type Assignee } from "../lib/tasks";
 import { allModels, useStore, type AgentTab } from "../store";
 import { reviewStage, taskOf, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
-import { formatUsd } from "../lib/models";
+import { formatUsd, providerLabel } from "../lib/models";
 import { Dropdown, MenuRule } from "./ui";
 import { useUiStore } from "../uiStore";
 import { diffLines, type LineDiff } from "../lib/lineDiff";
@@ -239,7 +239,8 @@ function MergedCard({ record }: { record: PullRecord }) {
 function GiveToAgent({ task }: { task: BacklogTask }) {
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
-  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const localModels = useStore((state) => state.localModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
   const give = useTaskStore((state) => state.give);
   const idle = tabs.filter((tab) => !BUSY.has(tab.status) && !tab.taskId);
   const pick = (to: Assignee, close: () => void) => {
@@ -269,7 +270,7 @@ function GiveToAgent({ task }: { task: BacklogTask }) {
           {models.map((model) => (
             <button key={`${model.provider}:${model.id}`} role="menuitem" onClick={() => pick({ kind: "new", model: model.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
               <span>{model.label}</span>
-              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : "ChatGPT plan"}</span>
+              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : providerLabel(model.provider)}</span>
             </button>
           ))}
           <p className="px-4 pt-1.5 pb-1 text-[12px] leading-relaxed text-faint">The task becomes the agent's message, and moves to In Progress in the backlog.</p>
@@ -580,7 +581,8 @@ function showLine(note: ReviewNote) {
 function AskForReview({ tab, label = "Ask for a review" }: { tab: AgentTab; label?: string }) {
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
-  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const localModels = useStore((state) => state.localModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
   const request = useReviewStore((state) => state.request);
   const others = tabs.filter((candidate) => candidate.id !== tab.id);
   const pick = (reviewer: Reviewer, close: () => void) => {
@@ -610,7 +612,7 @@ function AskForReview({ tab, label = "Ask for a review" }: { tab: AgentTab; labe
           {models.map((model) => (
             <button key={`${model.provider}:${model.id}`} role="menuitem" onClick={() => pick({ kind: "new", provider: model.provider, model: model.id }, close)} className="mx-1.5 flex items-center justify-between gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-ink hover:bg-sunk">
               <span>{model.label}</span>
-              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : "ChatGPT plan"}</span>
+              <span className="shrink-0 text-[12px] text-faint">{model.provider === "anthropic" ? "API key" : providerLabel(model.provider)}</span>
             </button>
           ))}
           <p className="px-4 pt-1.5 pb-1 text-[12px] leading-relaxed text-faint">It reads {tab.name}'s branch only and changes nothing.</p>
@@ -689,7 +691,8 @@ function ReviewPanel({ tab }: { tab: AgentTab }) {
   const stage = useReviewStore((state) => reviewStage(tab.id, state));
   const stop = useReviewStore((state) => state.stop);
   const chatgptModels = useStore((state) => state.chatgptModels);
-  const models = useMemo(() => allModels({ chatgptModels }), [chatgptModels]);
+  const localModels = useStore((state) => state.localModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
   const canAsk = !BUSY.has(tab.status) && tab.changes.length > 0;
 
   if (running) {

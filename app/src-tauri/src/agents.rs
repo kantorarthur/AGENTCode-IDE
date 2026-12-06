@@ -4,12 +4,13 @@
 //! Anthropic API key. The agent's skills are added to its system prompt only, so they reach that
 //! agent and no other, and nothing is written into the project for them.
 //!
-//! The "openai-chatgpt" provider runs Codex app-server on the user's ChatGPT plan
-//! (see codex_agent.rs). Both emit the same "agent-event" stream to the UI.
+//! The "openai-chatgpt" provider runs Codex app-server on the user's ChatGPT plan, and the "local"
+//! provider runs it on an open-source model from a server the user runs (see codex_agent.rs and
+//! local_models.rs). All of them emit the same "agent-event" stream to the UI.
 
 use crate::codex_agent;
 use crate::core_bridge::CoreBridge;
-use crate::{chatgpt, git, secrets};
+use crate::{chatgpt, git, local_models, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -79,6 +80,9 @@ pub struct StartAgentArgs {
     /// The agent's skills, appended to its system prompt.
     #[serde(default)]
     pub instructions: String,
+    /// Open-source models: the server's address (Settings), such as http://localhost:11434/v1.
+    #[serde(default)]
+    pub local_server: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -198,7 +202,15 @@ impl AgentManager {
         }
         match args.provider.as_str() {
             ANTHROPIC_PROVIDER => {}
-            chatgpt::PROVIDER => return self.start_codex(app, core, chatgpt_store, args).await,
+            chatgpt::PROVIDER => {
+                let access_token = chatgpt::access_token(&chatgpt_store).await?;
+                return self.start_codex(app, core, codex_agent::Provider::ChatGpt { access_token }, args).await;
+            }
+            local_models::PROVIDER => {
+                let server = args.local_server.as_deref().filter(|server| !server.trim().is_empty()).ok_or("Set the server for open-source models in Settings first")?;
+                let base_url = local_models::server_url(server)?;
+                return self.start_codex(app, core, codex_agent::Provider::Local { base_url }, args).await;
+            }
             other => return Err(format!("Provider '{other}' is not available yet")),
         }
 
@@ -298,10 +310,9 @@ impl AgentManager {
         self: Arc<Self>,
         app: AppHandle,
         core: Arc<CoreBridge>,
-        chatgpt_store: Arc<chatgpt::Store>,
+        provider: codex_agent::Provider,
         args: StartAgentArgs,
     ) -> Result<StartedAgent, String> {
-        let access_token = chatgpt::access_token(&chatgpt_store).await?;
         let cli = codex_agent::resolve_cli(args.codex_path.as_deref())?;
         let root = PathBuf::from(&args.project_root);
         let (directory, worktree) = if args.plan_only {
@@ -318,7 +329,7 @@ impl AgentManager {
         tauri::async_runtime::spawn(async move {
             let job = codex_agent::Run {
                 cli,
-                access_token,
+                provider,
                 model: args.model.clone(),
                 prompt: args.prompt.clone(),
                 directory,
@@ -349,7 +360,7 @@ impl AgentManager {
                 (Err(error), _) if error == "stopped" => emit(&app, &args.tab_id, "stopped", Value::Null),
                 (_, Some(result)) => {
                     if !args.plan_only {
-                        // Usage is included in the ChatGPT plan, so the recorded cost is zero.
+                        // Included in the ChatGPT plan, or free on the user's own model server: no cost.
                         let run = json!({
                             "model": args.model,
                             "prompt": args.prompt,
@@ -408,6 +419,7 @@ mod tests {
             resume,
             thread_id: None,
             instructions: "Use -O3.".to_string(),
+            local_server: None,
         }
     }
 
@@ -454,6 +466,7 @@ mod tests {
             resume: false,
             thread_id: None,
             instructions: String::new(),
+            local_server: None,
         };
         let result = json!({
             "type": "result", "subtype": "success", "is_error": false, "num_turns": 4, "total_cost_usd": 0.61,

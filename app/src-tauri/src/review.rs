@@ -8,7 +8,7 @@
 //! of the diff it saw, so a review of changes that changed since is shown as outdated.
 
 use crate::process::run_checked;
-use crate::{agents, chatgpt, codex_agent, git, secrets};
+use crate::{agents, chatgpt, codex_agent, git, local_models, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -39,6 +39,9 @@ pub struct ReviewRequest {
     pub instructions: String,
     pub cli_path: Option<String>,
     pub codex_path: Option<String>,
+    /// Open-source reviewers: the model server's address (Settings).
+    #[serde(default)]
+    pub local_server: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -312,11 +315,16 @@ async fn run_claude_cli(cli: &Path, api_key: &str, request: &ReviewRequest, dire
 }
 
 async fn run_codex(request: &ReviewRequest, directory: &Path, system: &str, text: &str, stop: oneshot::Receiver<()>, store: &chatgpt::Store, report: &(dyn Fn(String) + Send + Sync)) -> Result<(String, Option<f64>), String> {
-    let access_token = chatgpt::access_token(store).await?;
+    let provider = if request.provider == local_models::PROVIDER {
+        let server = request.local_server.as_deref().filter(|server| !server.trim().is_empty()).ok_or("Set the server for open-source models in Settings first")?;
+        codex_agent::Provider::Local { base_url: local_models::server_url(server)? }
+    } else {
+        codex_agent::Provider::ChatGpt { access_token: chatgpt::access_token(store).await? }
+    };
     let cli = codex_agent::resolve_cli(request.codex_path.as_deref())?;
     let job = codex_agent::Run {
         cli,
-        access_token,
+        provider,
         model: request.model.clone(),
         prompt: text.to_string(),
         directory: directory.to_path_buf(),
@@ -332,7 +340,7 @@ async fn run_codex(request: &ReviewRequest, directory: &Path, system: &str, text
         codex_agent::Event::Thread(_) => {}
     })
     .await?;
-    // Included in the ChatGPT plan.
+    // Included in the ChatGPT plan, or free on the user's own model server.
     answer.map(|text| (text, None)).ok_or_else(|| "The reviewer ended without an answer".to_string())
 }
 
@@ -364,7 +372,7 @@ impl ReviewManager {
             let text = prompt(&request.task, &diff);
             let report_events = events.clone();
             let report = move |line: String| report_events("activity", Value::String(line));
-            let answer = if request.provider == chatgpt::PROVIDER {
+            let answer = if request.provider == chatgpt::PROVIDER || request.provider == local_models::PROVIDER {
                 run_codex(&request, &worktree, &system, &text, stop_receiver, &store, &report).await
             } else {
                 run_claude(&request, &worktree, &system, &text, stop_receiver, &report).await
@@ -500,7 +508,7 @@ mod tests {
         )
         .unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&script).status().unwrap();
-        let request = ReviewRequest { project_root: root.to_string_lossy().into(), tab_id: "optimizer-3".into(), author: "Optimizer".into(), task: "t".into(), reviewer: "Reviewer".into(), provider: "anthropic".into(), model: "claude-haiku-5-5".into(), instructions: String::new(), cli_path: None, codex_path: None };
+        let request = ReviewRequest { project_root: root.to_string_lossy().into(), tab_id: "optimizer-3".into(), author: "Optimizer".into(), task: "t".into(), reviewer: "Reviewer".into(), provider: "anthropic".into(), model: "claude-haiku-5-5".into(), instructions: String::new(), cli_path: None, codex_path: None, local_server: None };
         let seen = std::sync::Mutex::new(Vec::new());
         let (_stop, receiver) = oneshot::channel();
         let report = |line: String| seen.lock().unwrap().push(line);
@@ -534,7 +542,7 @@ mod tests {
         let events: ReviewEvents = Arc::new(move |kind, payload| {
             let _ = sender.send((kind.to_string(), payload));
         });
-        let request = ReviewRequest { project_root: root.to_string_lossy().into(), tab_id: "optimizer-2".into(), author: "Optimizer".into(), task: "Return the depth".into(), reviewer: "Reviewer".into(), provider: "anthropic".into(), model: "claude-haiku-5-5".into(), instructions: String::new(), cli_path: None, codex_path: None };
+        let request = ReviewRequest { project_root: root.to_string_lossy().into(), tab_id: "optimizer-2".into(), author: "Optimizer".into(), task: "Return the depth".into(), reviewer: "Reviewer".into(), provider: "anthropic".into(), model: "claude-haiku-5-5".into(), instructions: String::new(), cli_path: None, codex_path: None, local_server: None };
         manager.start(request, Arc::new(chatgpt::Store::new(&std::env::temp_dir())), events).await.unwrap();
         let (kind, payload) = loop {
             let (kind, payload) = receiver.recv_timeout(std::time::Duration::from_secs(300)).unwrap();

@@ -1,9 +1,14 @@
-//! Runs an agent on the user's ChatGPT plan through Codex app-server, as documented in
-//! https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server
+//! Runs an agent through Codex app-server, on one of two kinds of model:
 //!
-//! The app-server speaks newline-delimited JSON-RPC on stdin/stdout. The access token from
-//! "Sign in with ChatGPT" goes in the ACCESS_TOKEN environment variable, so Codex needs no
-//! sign-in of its own.
+//! - the user's ChatGPT plan, as documented in
+//!   https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server
+//!   The access token from "Sign in with ChatGPT" goes in the ACCESS_TOKEN environment variable,
+//!   so Codex needs no sign-in of its own;
+//! - an open-source model on a server the user runs (Ollama, LM Studio, ...), see local_models.rs.
+//!
+//! Both are custom model providers given on the command line, so the user's own Codex settings
+//! (~/.codex/config.toml) are not changed. The app-server speaks newline-delimited JSON-RPC on
+//! stdin/stdout.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -15,9 +20,16 @@ use tokio::sync::oneshot;
 const PLAN_ONLY_INSTRUCTIONS: &str = "Do not modify any files. Read the project and answer with a short plan: \
 which files you would change, and what you would change in each. End with the list of files.";
 
+/// Where Codex sends the model's requests.
+pub enum Provider {
+    ChatGpt { access_token: String },
+    /// A server that answers OpenAI's Responses API, checked by local_models::server_url.
+    Local { base_url: String },
+}
+
 pub struct Run {
     pub cli: PathBuf,
-    pub access_token: String,
+    pub provider: Provider,
     pub model: String,
     pub prompt: String,
     pub directory: PathBuf,
@@ -45,22 +57,49 @@ pub fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
     which::which("codex").map_err(|_| "The Codex CLI was not found. Install it with `npm install -g @openai/codex` or set its path in Settings.".to_string())
 }
 
-fn command(cli: &Path, directory: &Path, access_token: &str) -> Command {
+/// A TOML string for a `-c key=value` override.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The `-c` overrides that point Codex at the provider. "openai", "ollama" and "lmstudio" are
+/// Codex's own ids and cannot be redefined, so these have their own.
+fn provider_settings(provider: &Provider) -> Vec<String> {
+    match provider {
+        Provider::ChatGpt { .. } => [
+            "model_provider=\"openai_chatgpt_plan\"",
+            "model_providers.openai_chatgpt_plan.name=\"ChatGPT plan\"",
+            "model_providers.openai_chatgpt_plan.base_url=\"https://api.openai.com/v1\"",
+            "model_providers.openai_chatgpt_plan.env_key=\"ACCESS_TOKEN\"",
+            "model_providers.openai_chatgpt_plan.wire_api=\"responses\"",
+            "model_providers.openai_chatgpt_plan.requires_openai_auth=false",
+            "model_providers.openai_chatgpt_plan.supports_websockets=false",
+        ]
+        .iter()
+        .map(|setting| setting.to_string())
+        .collect(),
+        // No key: local servers do not ask for one.
+        Provider::Local { base_url } => vec![
+            "model_provider=\"agentcode_local\"".to_string(),
+            "model_providers.agentcode_local.name=\"Open-source model\"".to_string(),
+            format!("model_providers.agentcode_local.base_url={}", toml_string(base_url)),
+            "model_providers.agentcode_local.wire_api=\"responses\"".to_string(),
+            "model_providers.agentcode_local.requires_openai_auth=false".to_string(),
+            "model_providers.agentcode_local.supports_websockets=false".to_string(),
+        ],
+    }
+}
+
+fn command(cli: &Path, directory: &Path, provider: &Provider) -> Command {
     let mut command = Command::new(cli);
     command.current_dir(directory).args(["app-server", "--listen", "stdio://"]);
-    for setting in [
-        "model_provider=\"openai_chatgpt_plan\"",
-        "model_providers.openai_chatgpt_plan.name=\"ChatGPT plan\"",
-        "model_providers.openai_chatgpt_plan.base_url=\"https://api.openai.com/v1\"",
-        "model_providers.openai_chatgpt_plan.env_key=\"ACCESS_TOKEN\"",
-        "model_providers.openai_chatgpt_plan.wire_api=\"responses\"",
-        "model_providers.openai_chatgpt_plan.requires_openai_auth=false",
-        "model_providers.openai_chatgpt_plan.supports_websockets=false",
-    ] {
+    for setting in provider_settings(provider) {
         command.arg("-c").arg(setting);
     }
+    if let Provider::ChatGpt { access_token } = provider {
+        command.env("ACCESS_TOKEN", access_token);
+    }
     command
-        .env("ACCESS_TOKEN", access_token)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -144,7 +183,7 @@ fn describe_item(item: &Value) -> Option<String> {
 }
 
 pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnMut(Event)) -> Result<(), String> {
-    let mut child: Child = command(&job.cli, &job.directory, &job.access_token)
+    let mut child: Child = command(&job.cli, &job.directory, &job.provider)
         .spawn()
         .map_err(|error| format!("Cannot start Codex: {error}"))?;
     let stdin = child.stdin.take().ok_or("Codex has no stdin")?;
@@ -263,11 +302,53 @@ mod tests {
         );
         assert_eq!(describe_item(&json!({ "type": "reasoning" })), None);
     }
+
+    #[test]
+    fn a_local_server_is_a_provider_without_a_key() {
+        let settings = provider_settings(&Provider::Local { base_url: "http://localhost:11434/v1".into() });
+        assert!(settings.contains(&"model_provider=\"agentcode_local\"".to_string()));
+        assert!(settings.contains(&"model_providers.agentcode_local.base_url=\"http://localhost:11434/v1\"".to_string()));
+        assert!(settings.contains(&"model_providers.agentcode_local.wire_api=\"responses\"".to_string()));
+        assert!(!settings.iter().any(|setting| setting.contains("env_key")), "no key is sent to a local server");
+        assert_eq!(toml_string(r#"a"b\c"#), r#""a\"b\\c""#);
+
+        let chatgpt = provider_settings(&Provider::ChatGpt { access_token: "token".into() });
+        assert!(chatgpt.contains(&"model_providers.openai_chatgpt_plan.env_key=\"ACCESS_TOKEN\"".to_string()));
+        assert!(!chatgpt.iter().any(|setting| setting.contains("token")), "the token goes in the environment, not the arguments");
+    }
 }
 
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    /// Needs the Codex CLI on PATH and a server that answers OpenAI's Responses API at
+    /// AGENTCODE_LOCAL_SERVER (Ollama, LM Studio, or a stand-in): one turn on an open-source model.
+    #[tokio::test]
+    #[ignore]
+    async fn a_turn_on_a_local_model_with_real_codex() {
+        let (Ok(cli), Ok(server)) = (resolve_cli(None), std::env::var("AGENTCODE_LOCAL_SERVER")) else { return };
+        let model = std::env::var("AGENTCODE_LOCAL_MODEL").unwrap_or_else(|_| "qwen3-coder:30b".into());
+        let directory = std::env::temp_dir().join(format!("agentcode_local_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (_stop_sender, stop_receiver) = oneshot::channel();
+        let job = Run { cli, provider: Provider::Local { base_url: crate::local_models::server_url(&server).unwrap() }, model, prompt: "say hi".into(), directory: directory.clone(), plan_only: true, thread_id: None, instructions: String::new(), override_instructions: None };
+        let mut result = None;
+        let mut thread = None;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), run(job, stop_receiver, |event| match event {
+            Event::Result { success, text, input_tokens, output_tokens } => result = Some((success, text, input_tokens, output_tokens)),
+            Event::Thread(id) => thread = Some(id),
+            Event::Activity(line) => println!("activity: {line}"),
+        }))
+        .await
+        .expect("the turn did not finish in time");
+        let _ = std::fs::remove_dir_all(&directory);
+        outcome.unwrap();
+        println!("thread {thread:?}, result {result:?}");
+        let (success, text, _, _) = result.expect("no result");
+        assert!(success, "{text}");
+        assert!(!text.is_empty());
+    }
 
     /// Needs the Codex CLI on PATH. Uses a fake token, so the turn cannot succeed:
     /// this checks the handshake, the thread/turn requests and that stopping works.
@@ -277,7 +358,7 @@ mod live_tests {
         let Ok(cli) = resolve_cli(None) else { return };
         let directory = std::env::temp_dir();
         let (stop_sender, stop_receiver) = oneshot::channel();
-        let job = Run { cli, access_token: "invalid".into(), model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true, thread_id: None, instructions: String::new(), override_instructions: None };
+        let job = Run { cli, provider: Provider::ChatGpt { access_token: "invalid".into() }, model: "gpt-5.5".into(), prompt: "say hi".into(), directory, plan_only: true, thread_id: None, instructions: String::new(), override_instructions: None };
         let stopper = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(8)).await;
             let _ = stop_sender.send(());

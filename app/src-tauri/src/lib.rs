@@ -9,6 +9,7 @@ mod debug;
 mod files;
 mod git;
 mod inline;
+mod local_models;
 mod lsp;
 mod managed;
 mod profile_files;
@@ -145,6 +146,18 @@ async fn chatgpt_sign_out(state: State<'_, AppState>) -> Result<(), String> {
 async fn chatgpt_models(state: State<'_, AppState>) -> Result<Vec<chatgpt::Model>, String> {
     let token = chatgpt::access_token(&state.chatgpt).await?;
     chatgpt::list_models(&token).await
+}
+
+/// The open-source models a local server (Ollama, LM Studio...) offers, by name.
+#[tauri::command]
+async fn local_models(server: String) -> Result<Vec<String>, String> {
+    local_models::models(&server).await
+}
+
+/// Ollama: a copy of the model with a context long enough for an agent.
+#[tauri::command]
+async fn local_longer_context(server: String, model: String) -> Result<local_models::LongerContext, String> {
+    local_models::longer_context(&server, &model).await
 }
 
 #[tauri::command]
@@ -748,6 +761,8 @@ pub fn run() {
             chatgpt_sign_in,
             chatgpt_sign_out,
             chatgpt_models,
+            local_models,
+            local_longer_context,
             read_project_file,
             write_project_file
         ])

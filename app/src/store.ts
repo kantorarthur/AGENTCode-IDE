@@ -28,7 +28,7 @@ import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
 import * as groups from "./lib/editorGroups";
 import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
-import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, type ModelOption } from "./lib/models";
+import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, type ModelOption } from "./lib/models";
 
 /** The tabs of the Settings dialog. */
 export type SettingsTab = "agents" | "appearance" | "shortcuts" | "toolchain" | "languages";
@@ -131,6 +131,8 @@ export interface DryRun {
 interface Settings {
   cliPath: string;
   codexPath: string;
+  /** The open-source model server (Ollama, LM Studio...), empty when none is set. */
+  localServer: string;
   theme: ThemePreference;
   /** Build and test an agent's changes as soon as it answers. */
   verifyOnFinish: boolean;
@@ -149,6 +151,11 @@ interface State {
   chatgpt: ChatGPTStatus;
   chatgptModels: ModelOption[];
   chatgptBusy: boolean;
+  /** The open-source models the server in Settings offers. */
+  localModels: ModelOption[];
+  localBusy: boolean;
+  /** Why the open-source model server could not be reached, if it could not. */
+  localError: string | null;
   settingsOpen: boolean;
   /** The tab Settings shows; kept while the dialog is closed, so it opens where you left it. */
   settingsTab: SettingsTab;
@@ -245,6 +252,11 @@ interface State {
   removeApiKey: () => Promise<void>;
   signInChatGPT: () => Promise<void>;
   signOutChatGPT: () => Promise<void>;
+  /** Saves the open-source model server and lists its models; an empty address forgets it. */
+  connectLocalServer: (server: string) => Promise<void>;
+  /** An open-source agent whose model's context is too short: moves it to a copy of the model
+   *  with a longer one (Ollama) and sends its last message again. */
+  lengthenAgentContext: (tabId: string) => Promise<void>;
   setCliPath: (path: string) => void;
   setCodexPath: (path: string) => void;
   setVerifyOnFinish: (on: boolean) => void;
@@ -260,9 +272,9 @@ function loadSettings(): Settings {
   try {
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
     const theme = stored.theme === "light" || stored.theme === "dark" ? stored.theme : "system";
-    return { cliPath: stored.cliPath ?? "", codexPath: stored.codexPath ?? "", theme, verifyOnFinish: stored.verifyOnFinish !== false };
+    return { cliPath: stored.cliPath ?? "", codexPath: stored.codexPath ?? "", localServer: stored.localServer ?? "", theme, verifyOnFinish: stored.verifyOnFinish !== false };
   } catch {
-    return { cliPath: "", codexPath: "", theme: "system", verifyOnFinish: true };
+    return { cliPath: "", codexPath: "", localServer: "", theme: "system", verifyOnFinish: true };
   }
 }
 
@@ -351,12 +363,14 @@ export function skillInstructions(skillIds: string[], catalog: SkillInfo[]): str
   return texts.length === 0 ? "" : `# Skills for this agent\n\nFollow these rules in this project.\n\n${texts.join("\n\n---\n\n")}\n`;
 }
 
-/** Every model the user can run right now, across providers. */
-export function allModels(state: { chatgptModels: ModelOption[] }): ModelOption[] {
-  return [...ANTHROPIC_MODELS, ...state.chatgptModels];
+type ModelLists = { chatgptModels: ModelOption[]; localModels: ModelOption[] };
+
+/** Every model the user can run right now, across providers; open-source models first. */
+export function allModels(state: ModelLists): ModelOption[] {
+  return [...state.localModels, ...ANTHROPIC_MODELS, ...state.chatgptModels];
 }
 
-export function modelLabel(state: { chatgptModels: ModelOption[] }, id: string): string {
+export function modelLabel(state: ModelLists, id: string): string {
   return allModels(state).find((model) => model.id === id)?.label ?? id;
 }
 
@@ -514,6 +528,21 @@ export const useStore = create<State>((set, get) => {
       set({ alert: errorText(error) });
     }
   };
+  /** Lists the server's models; quiet when `quiet` (at start-up the server may simply be off). */
+  const loadLocalModels = async (server: string, quiet: boolean) => {
+    set({ localBusy: true });
+    try {
+      const names = await api.localModels(server);
+      set({ localModels: names.map((name) => ({ id: name, label: name, provider: LOCAL_PROVIDER })), localError: null });
+      if (names.length === 0 && !quiet) {
+        set({ localError: "The server has no chat models yet. Download one first, for example: ollama pull qwen3-coder" });
+      }
+    } catch (error) {
+      set({ localModels: [], localError: errorText(error) });
+    } finally {
+      set({ localBusy: false });
+    }
+  };
   // The C++ skills (the only skills for now) use the C++ standard of the project.
   const languageVersions = () => get().detection?.languages.map((language) => language.version).filter((version) => version !== "") ?? [];
   const sourceExtensions = () => get().scan?.extensions ?? [];
@@ -531,6 +560,9 @@ export const useStore = create<State>((set, get) => {
     chatgpt: { connected: false, email: null, planUsage: false },
     chatgptModels: [],
     chatgptBusy: false,
+    localModels: [],
+    localBusy: false,
+    localError: null,
     settingsOpen: false,
     settingsTab: "agents",
     settings: initialSettings,
@@ -568,6 +600,9 @@ export const useStore = create<State>((set, get) => {
         set({ backend: info.scan_backend, builtinSkills: catalog.skills, userSkills, skillCatalog: mergeSkills(catalog.skills, userSkills), apiKeySet: keySet, chatgpt, profilesDir });
         if (chatgpt.connected && chatgpt.planUsage) {
           await loadChatGPTModels();
+        }
+        if (get().settings.localServer) {
+          await loadLocalModels(get().settings.localServer, true);
         }
       } catch (error) {
         set({ alert: errorText(error) });
@@ -667,6 +702,10 @@ export const useStore = create<State>((set, get) => {
         set({ settingsOpen: true, settingsTab: "agents", alert: "Sign in with ChatGPT in Settings to deploy ChatGPT agents." });
         return null;
       }
+      if (option.provider === LOCAL_PROVIDER && !get().settings.localServer) {
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Connect an open-source model server in Settings to deploy open-source agents." });
+        return null;
+      }
       const tab = newTab({
         id: agentId(name),
         name: name.trim(),
@@ -732,6 +771,7 @@ export const useStore = create<State>((set, get) => {
           resume: tab.started,
           threadId: tab.threadId,
           instructions: skillInstructions(tab.skills, skillCatalog),
+          localServer: settings.localServer || null,
         });
         updateTab(tabId, () => ({ status: "running", started: true }));
         saveAgents();
@@ -771,18 +811,21 @@ export const useStore = create<State>((set, get) => {
     },
 
     runDryRun: async () => {
-      const { projectRoot, prompt, settings, apiKeySet, chatgpt, chatgptModels } = get();
+      const { projectRoot, prompt, settings, apiKeySet, chatgpt, chatgptModels, localModels } = get();
       if (!projectRoot || !prompt.trim()) {
         return;
       }
-      // The cheapest Claude model when a key is set, otherwise a model from the ChatGPT plan.
+      // The cheapest Claude model when a key is set, otherwise a model from the ChatGPT plan,
+      // otherwise an open-source model.
       const dryRunModel = apiKeySet
         ? { id: ANTHROPIC_DRY_RUN_MODEL, provider: ANTHROPIC_PROVIDER }
         : chatgpt.planUsage && chatgptModels[0]
           ? { id: chatgptModels[0].id, provider: CHATGPT_PROVIDER }
-          : null;
+          : localModels[0]
+            ? { id: localModels[0].id, provider: LOCAL_PROVIDER }
+            : null;
       if (!dryRunModel) {
-        set({ settingsOpen: true, settingsTab: "agents", alert: "Connect Anthropic or ChatGPT in Settings to predict an outcome." });
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Connect Anthropic, ChatGPT or an open-source model server in Settings to predict an outcome." });
         return;
       }
       const tabId = `dryrun-${Date.now().toString(36)}`;
@@ -798,6 +841,7 @@ export const useStore = create<State>((set, get) => {
           promptTokens: 0,
           cliPath: settings.cliPath || null,
           codexPath: settings.codexPath || null,
+          localServer: settings.localServer || null,
         });
       } catch (error) {
         set({ dryRun: { tabId, status: "failed", text: errorText(error) } });
@@ -1355,6 +1399,35 @@ export const useStore = create<State>((set, get) => {
         set({ alert: errorText(error) });
       }
       set({ chatgpt: { connected: false, email: null, planUsage: false }, chatgptModels: [] });
+    },
+
+    lengthenAgentContext: async (tabId) => {
+      const { settings } = get();
+      const tab = get().tabs.find((candidate) => candidate.id === tabId);
+      const last = tab ? [...tab.messages].reverse().find((message) => message.role === "user" && !message.fromReview) : undefined;
+      if (!tab || !settings.localServer) {
+        return;
+      }
+      const made = await api.localLongerContext(settings.localServer, tab.model);
+      await loadLocalModels(settings.localServer, true);
+      updateTab(tabId, (current) => ({
+        model: made.model,
+        messages: [...current.messages, { role: "note", text: `Now on ${made.model}, with room for ${Math.round(made.context / 1024)}k tokens`, at: Date.now() }],
+      }));
+      if (last) {
+        await get().sendMessage(tabId, last.text);
+      }
+    },
+
+    connectLocalServer: async (server) => {
+      const settings = { ...get().settings, localServer: server.trim().replace(/\/+$/, "") };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      set({ settings });
+      if (!settings.localServer) {
+        set({ localModels: [], localError: null });
+        return;
+      }
+      await loadLocalModels(settings.localServer, false);
     },
 
     setThemePreference: (preference) => {

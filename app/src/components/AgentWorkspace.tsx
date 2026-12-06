@@ -155,6 +155,7 @@ function TabStrip({ group, focused, onDrop }: { group: EditorGroup; focused: boo
   const tabs = useStore((state) => state.tabs);
   const openFiles = useStore((state) => state.openFiles);
   const chatgptModels = useStore((state) => state.chatgptModels);
+  const localModels = useStore((state) => state.localModels);
   const theme = useStore((state) => state.theme);
   const profileLanguages = useStore((state) => state.detection?.monaco ?? EMPTY_MAP);
   const showPane = useStore((state) => state.showPane);
@@ -256,7 +257,7 @@ function TabStrip({ group, focused, onDrop }: { group: EditorGroup; focused: boo
                 aria-selected={selected}
                 onClick={() => showPane(key, group.id)}
                 className="flex h-full max-w-[340px] items-center gap-2 pr-1.5 pl-3"
-                title={`${tab.name} · ${modelLabel({ chatgptModels }, tab.model)}${task ? `\n${task}` : ""}\nDrag to the side of the editor to split`}
+                title={`${tab.name} · ${modelLabel({ chatgptModels, localModels }, tab.model)}${task ? `\n${task}` : ""}\nDrag to the side of the editor to split`}
               >
                 <AgentStatusIcon tab={tab} size={14} />
                 <span className="truncate">
