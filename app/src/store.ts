@@ -382,11 +382,23 @@ interface StreamMessage {
   total_cost_usd?: number;
   num_turns?: number;
   usage?: Record<string, number>;
-  message?: { content?: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown> }> };
+  message?: { content?: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown>; is_error?: boolean; content?: unknown }> };
 }
 
 // One short line per assistant step, shown while the agent works.
 function describeMessage(message: StreamMessage): string | null {
+  // A tool that failed comes back in a "user" message: a line starting with "failed", so the
+  // chat can tell when the agent keeps failing.
+  if (message.type === "user") {
+    const failed = (message.message?.content ?? []).find((block) => block.type === "tool_result" && block.is_error);
+    if (!failed) {
+      return null;
+    }
+    const content = failed.content;
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (part as { text?: string }).text ?? "").join("\n") : "";
+    const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+    return first ? `failed: ${first.slice(0, 140)}` : "failed";
+  }
   if (message.type !== "assistant") {
     return null;
   }

@@ -182,6 +182,26 @@ fn describe_item(item: &Value) -> Option<String> {
     }
 }
 
+/// A step line for a command or edit that failed, starting with "failed" so the chat can count
+/// them: an agent whose commands keep failing is likely stuck.
+fn describe_failure(item: &Value) -> Option<String> {
+    match item["type"].as_str()? {
+        "commandExecution" => {
+            let code = item["exitCode"].as_i64();
+            if item["status"] != "failed" && code.is_none_or(|code| code == 0) {
+                return None;
+            }
+            let output = item["aggregatedOutput"].as_str().unwrap_or("");
+            let first = output.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+            let first: String = first.chars().take(140).collect();
+            let exit = code.map(|code| format!(" (exit {code})")).unwrap_or_default();
+            Some(if first.is_empty() { format!("failed{exit}") } else { format!("failed{exit}: {first}") })
+        }
+        "fileChange" if item["status"] == "failed" => Some(format!("failed: {}", describe_item(item)?)),
+        _ => None,
+    }
+}
+
 pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnMut(Event)) -> Result<(), String> {
     let mut child: Child = command(&job.cli, &job.directory, &job.provider)
         .spawn()
@@ -248,6 +268,9 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                     }
                 }
                 "item/completed" => {
+                    if let Some(line) = describe_failure(&params["item"]) {
+                        report(Event::Activity(line));
+                    }
                     if params["item"]["type"] == "agentMessage" {
                         final_text = params["item"]["text"].as_str().unwrap_or("").to_string();
                         if let Some(line) = describe_item(&params["item"]) {
@@ -301,6 +324,17 @@ mod tests {
             Some("edit src/a.cpp, src/b.hpp")
         );
         assert_eq!(describe_item(&json!({ "type": "reasoning" })), None);
+    }
+
+    #[test]
+    fn failed_commands_and_edits_get_a_line() {
+        let failed = json!({ "type": "commandExecution", "command": "python heapsort.py", "status": "failed", "exitCode": 1, "aggregatedOutput": "\n  File \"heapsort.py\", line 3\nSyntaxError" });
+        assert_eq!(describe_failure(&failed).as_deref(), Some("failed (exit 1): File \"heapsort.py\", line 3"));
+        assert_eq!(describe_failure(&json!({ "type": "commandExecution", "status": "completed", "exitCode": 2 })).as_deref(), Some("failed (exit 2)"));
+        assert_eq!(describe_failure(&json!({ "type": "commandExecution", "status": "declined" })), None, "declined, not failed");
+        assert_eq!(describe_failure(&json!({ "type": "commandExecution", "status": "completed", "exitCode": 0, "aggregatedOutput": "ok" })), None);
+        assert_eq!(describe_failure(&json!({ "type": "fileChange", "status": "failed", "changes": [{ "path": "heapsort.py" }] })).as_deref(), Some("failed: edit heapsort.py"));
+        assert_eq!(describe_failure(&json!({ "type": "fileChange", "status": "completed", "changes": [] })), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { DiffEditor } from "@monaco-editor/react";
 import type { ChangedFile } from "../lib/api";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
-import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, providerLabel } from "../lib/models";
+import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, providerLabel, smallModel, stuckReason } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { matches, useBinding, useShortcutLabel } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
@@ -205,10 +205,18 @@ function summarizeSteps(activity: string[]): string {
   const edited = new Set<string>();
   let commands = 0;
   let searches = 0;
+  let failed = 0;
   for (const line of activity) {
     const [tool, ...rest] = line.split(" ");
     const target = rest.join(" ");
-    if (tool === "Read") {
+    if (line.startsWith("failed")) {
+      ++failed;
+    } else if (tool === "$") {
+      // Codex: "$ command" and "edit a, b".
+      ++commands;
+    } else if (tool === "edit") {
+      target.split(", ").forEach((path) => edited.add(path));
+    } else if (tool === "Read") {
       read.add(target);
     } else if (tool === "Edit" || tool === "Write" || tool === "MultiEdit" || tool === "NotebookEdit") {
       edited.add(target);
@@ -224,6 +232,7 @@ function summarizeSteps(activity: string[]): string {
     searches > 0 ? `searched ${plural(searches, "time", "times")}` : "",
     edited.size > 0 ? `edited ${plural(edited.size, "file", "files")}` : "",
     commands > 0 ? `ran ${plural(commands, "command", "commands")}` : "",
+    failed > 0 ? `${failed} failed` : "",
   ].filter(Boolean);
   if (parts.length === 0) {
     return plural(activity.length, "step", "steps");
@@ -317,6 +326,7 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
               </div>
               {meta && <div className="border-b border-rule pb-2 text-[14px] text-faint">{meta}</div>}
               {latest && tab.activity.length > 0 && <Steps activity={tab.activity} />}
+              {latest && busy && <Stuck tab={tab} />}
             </Fragment>
           );
         })}
@@ -684,6 +694,30 @@ function ShortContext({ tab }: { tab: AgentTab }) {
         <span className="text-[13px] text-faint">In LM Studio: set Context Length to 32768 in the model's load settings, load it again, then retry.</span>
       </div>
       {problem && <p className="text-[13.5px] text-signal">{problem}</p>}
+    </div>
+  );
+}
+
+/** While an agent works: its commands keep failing, so it is probably stuck. Says so, suggests a
+ *  larger model when a small open-source one is the likely cause, and offers to stop it. */
+function Stuck({ tab }: { tab: AgentTab }) {
+  const stop = useStore((state) => state.stopAgent);
+  const reason = stuckReason(tab.activity);
+  if (!reason) {
+    return null;
+  }
+  const small = smallModel({ id: tab.model, provider: tab.provider });
+  return (
+    <div aria-label="Agent may be stuck" className="flex flex-col gap-2 rounded-[8px] border border-signal/40 bg-sunk px-4 py-3">
+      <div className="text-[14.5px] font-semibold text-ink">The agent seems stuck: {reason}</div>
+      <p className="text-[13.5px] leading-[1.65] text-soft">
+        {small
+          ? `${tab.model} is a small model: it writes code well enough, but often gets stuck using an agent's tools and tries again and again. A larger model, such as gpt-oss:20b or qwen3-coder:30b, does this work much better.`
+          : "It keeps trying commands that fail. Open the steps to see why, then stop it and tell it what to do differently, or let it keep going."}
+      </p>
+      <button className="pane-button self-start" onClick={() => void stop(tab.id)}>
+        Stop the agent
+      </button>
     </div>
   );
 }

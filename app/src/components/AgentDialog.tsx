@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
-import { providerLabel } from "../lib/models";
+import { modelBillions, providerLabel, smallModel } from "../lib/models";
 import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
@@ -97,9 +97,19 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
                     <option key={option.id} value={option.id}>
                       {option.label}
                       {` · ${providerLabel(option.provider)}`}
+                      {smallModel(option) ? " · small" : ""}
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  const chosen = models.find((option) => option.id === model);
+                  return chosen && smallModel(chosen) ? (
+                    <span className="text-[12.5px] leading-[1.6] text-signal">
+                      A small model ({modelBillions(chosen.id)}B): it answers questions well, but as an agent it often gets stuck using its tools. For agent
+                      work choose about 20B or more, such as gpt-oss:20b or qwen3-coder:30b.
+                    </span>
+                  ) : null;
+                })()}
               </label>
             </>
           )}

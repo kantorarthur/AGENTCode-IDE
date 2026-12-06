@@ -14,6 +14,41 @@ export function contextTooShort(text: string): boolean {
   return /exceeds the available context size|context length of only|greater than the context length/i.test(text);
 }
 
+/** The model's size in billions of parameters, read from its name ("qwen3.5:4b", "gpt-oss-20b"),
+ *  or null when the name does not say. */
+export function modelBillions(name: string): number | null {
+  const found = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/i.exec(name);
+  return found ? Number(found[1]) : null;
+}
+
+/** Open-source models this small write code well enough but often get stuck using an agent's tools. */
+export function smallModel(option: { id: string; provider: string }): boolean {
+  const billions = option.provider === LOCAL_PROVIDER ? modelBillions(option.id) : null;
+  return billions !== null && billions < 8;
+}
+
+/** Why an agent seems stuck in its current task, from its steps: several commands that failed,
+ *  or the last three in a row. Null while it is doing fine. */
+export function stuckReason(activity: string[]): string | null {
+  const failed = activity.filter((line) => line.startsWith("failed")).length;
+  const outcomes: boolean[] = [];
+  for (const line of activity) {
+    if (line.startsWith("failed") && outcomes.length > 0) {
+      outcomes[outcomes.length - 1] = false;
+    } else if (line.startsWith("$ ") || line.startsWith("Bash ")) {
+      outcomes.push(true);
+    }
+  }
+  const lastThreeFailed = outcomes.length >= 3 && outcomes.slice(-3).every((ok) => !ok);
+  if (failed >= 5) {
+    return `${failed} of its commands failed in this task`;
+  }
+  if (lastThreeFailed) {
+    return "its last three commands failed";
+  }
+  return null;
+}
+
 /** Model servers with a known address; any other server that answers OpenAI's Responses API works too. */
 export const LOCAL_SERVERS = [
   { name: "Ollama", url: "http://localhost:11434/v1" },
