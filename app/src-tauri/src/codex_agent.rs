@@ -43,11 +43,14 @@ pub struct Run {
 }
 
 /// What the runner reports back to the agent manager.
+/// What a Codex or OpenCode turn reports.
+#[derive(Debug)]
 pub enum Event {
     Activity(String),
     /// The conversation's id, to continue it with the next message.
     Thread(String),
-    Result { success: bool, text: String, input_tokens: u64, output_tokens: u64 },
+    /// `cost_usd`: what the turn cost; zero on the ChatGPT plan and on the user's own server.
+    Result { success: bool, text: String, input_tokens: u64, output_tokens: u64, cost_usd: f64 },
 }
 
 pub fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
@@ -299,6 +302,7 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                         text: final_text,
                         input_tokens,
                         output_tokens,
+                        cost_usd: 0.0,
                     });
                     return Ok(());
                 }
@@ -370,7 +374,7 @@ mod live_tests {
         let mut result = None;
         let mut thread = None;
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), run(job, stop_receiver, |event| match event {
-            Event::Result { success, text, input_tokens, output_tokens } => result = Some((success, text, input_tokens, output_tokens)),
+            Event::Result { success, text, input_tokens, output_tokens, .. } => result = Some((success, text, input_tokens, output_tokens)),
             Event::Thread(id) => thread = Some(id),
             Event::Activity(line) => println!("activity: {line}"),
         }))

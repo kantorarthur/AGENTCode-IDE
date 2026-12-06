@@ -13,11 +13,12 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
+  const opencodeModels = useStore((state) => state.opencodeModels);
   const catalog = useStore((state) => state.skillCatalog);
   const detection = useStore((state) => state.detection);
   const deployAgent = useStore((state) => state.deployAgent);
   const setAgentSkills = useStore((state) => state.setAgentSkills);
-  const models = allModels({ chatgptModels, localModels });
+  const models = allModels({ chatgptModels, localModels, opencodeModels });
 
   const [name, setName] = useState(agent?.name ?? `Agent ${tabs.length + 1}`);
   const [model, setModel] = useState(agent?.model ?? models[1]?.id ?? models[0]?.id ?? "");

@@ -349,6 +349,7 @@ function AgentsSection() {
   return (
     <>
       <OpenSourceSection />
+      <OpenCodeSection />
 
       <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
         <SectionLabel right={<span className={`label !text-[11px] ${apiKeySet ? "!text-ink" : "!text-muted"}`}>{apiKeySet ? "Connected" : "Not set"}</span>}>
@@ -811,5 +812,90 @@ export function SettingsDialog() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** OpenCode, the open-source agent: open-source models hosted by OpenRouter or DeepSeek, and
+ *  Gemini and Mistral, with the user's own keys. */
+function OpenCodeSection() {
+  const status = useStore((state) => state.opencode);
+  const models = useStore((state) => state.opencodeModels);
+  const busy = useStore((state) => state.opencodeBusy);
+  const error = useStore((state) => state.opencodeError);
+  const install = useStore((state) => state.installOpenCode);
+  const setKey = useStore((state) => state.setOpenCodeKey);
+  const removeKey = useStore((state) => state.removeOpenCodeKey);
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const installed = !!status?.path;
+
+  return (
+    <section className="flex flex-col gap-3 border-b border-rule px-6 py-5">
+      <SectionLabel
+        right={
+          <span className={`label !text-[11px] ${models.length > 0 ? "!text-ink" : "!text-muted"}`}>
+            {!status ? "" : !installed ? "Not installed" : models.length > 0 ? `${models.length} models` : busy ? "Loading…" : "No key yet"}
+          </span>
+        }
+      >
+        Open-source models in the cloud · OpenCode
+      </SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        No graphics card needed: OpenCode, the open-source agent, runs open-source models hosted by OpenRouter (DeepSeek, Qwen, Kimi, GLM, gpt-oss and
+        more) or DeepSeek's own service, and also Gemini and Mistral, with your own key. You pay the provider per token, usually far less than closed
+        models; the cost of every answer shows in the chat.
+      </p>
+      {status && !installed && (
+        <div className="flex flex-wrap items-center gap-3">
+          {status.installable ? (
+            <PrimaryButton disabled={busy} onClick={() => void install()}>
+              {busy ? "Installing…" : "Install OpenCode"}
+            </PrimaryButton>
+          ) : (
+            <span className="text-[13px] text-soft">Install it with: npm install -g opencode-ai</span>
+          )}
+          <span className="text-[12.5px] text-faint">About 80 MB, checked against npm's hash. Your own copy on PATH is used when there is one.</span>
+        </div>
+      )}
+      {installed &&
+        status!.services.map((service) => (
+          <div key={service.id} className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <label htmlFor={`opencode-${service.id}`} className="w-28 shrink-0 text-[14px] text-ink">
+                {service.name}
+              </label>
+              <input
+                id={`opencode-${service.id}`}
+                type="password"
+                value={keys[service.id] ?? ""}
+                onChange={(event) => setKeys({ ...keys, [service.id]: event.target.value })}
+                placeholder={service.connected ? "Key saved · paste a new one to replace it" : `${service.name} API key`}
+                autoComplete="off"
+                className={`${inputClass} flex-1`}
+              />
+              <OutlineButton
+                disabled={!(keys[service.id] ?? "").trim()}
+                onClick={() => {
+                  void setKey(service.id, keys[service.id] ?? "");
+                  setKeys({ ...keys, [service.id]: "" });
+                }}
+              >
+                Save
+              </OutlineButton>
+              {service.connected && (
+                <button aria-label={`Remove the ${service.name} key`} className="label !text-[11px] !text-signal hover:underline" onClick={() => void removeKey(service.id)}>
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      {installed && (
+        <p className="text-[12.5px] leading-[1.6] text-faint">
+          Keys stay in your operating system's credential store. OpenCode has no sandbox like Codex's: its agents may not read or change anything
+          outside their worktree and may not push, but the commands they run have your rights.
+        </p>
+      )}
+      {error && <p className="text-[13px] text-signal">{error}</p>}
+    </section>
   );
 }

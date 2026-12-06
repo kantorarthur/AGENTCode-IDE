@@ -8,6 +8,7 @@ import {
   type Detection,
   type Forecast,
   type LintResult,
+  type OpenCodeStatus,
   type PlanEntry,
   type ProjectScan,
   type PullMerged,
@@ -28,7 +29,7 @@ import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
 import * as groups from "./lib/editorGroups";
 import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
-import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, type ModelOption } from "./lib/models";
+import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, type ModelOption } from "./lib/models";
 
 /** The tabs of the Settings dialog. */
 export type SettingsTab = "agents" | "appearance" | "shortcuts" | "toolchain" | "languages";
@@ -156,6 +157,11 @@ interface State {
   localBusy: boolean;
   /** Why the open-source model server could not be reached, if it could not. */
   localError: string | null;
+  /** OpenCode: installed or not, and which services have a key; null until loaded. */
+  opencode: OpenCodeStatus | null;
+  opencodeModels: ModelOption[];
+  opencodeBusy: boolean;
+  opencodeError: string | null;
   settingsOpen: boolean;
   /** The tab Settings shows; kept while the dialog is closed, so it opens where you left it. */
   settingsTab: SettingsTab;
@@ -257,6 +263,11 @@ interface State {
   /** An open-source agent whose model's context is too short: moves it to a copy of the model
    *  with a longer one (Ollama) and sends its last message again. */
   lengthenAgentContext: (tabId: string) => Promise<void>;
+  /** Reads whether OpenCode is installed and its services' keys, then lists their models. */
+  loadOpenCode: () => Promise<void>;
+  installOpenCode: () => Promise<void>;
+  setOpenCodeKey: (service: string, key: string) => Promise<void>;
+  removeOpenCodeKey: (service: string) => Promise<void>;
   setCliPath: (path: string) => void;
   setCodexPath: (path: string) => void;
   setVerifyOnFinish: (on: boolean) => void;
@@ -363,11 +374,12 @@ export function skillInstructions(skillIds: string[], catalog: SkillInfo[]): str
   return texts.length === 0 ? "" : `# Skills for this agent\n\nFollow these rules in this project.\n\n${texts.join("\n\n---\n\n")}\n`;
 }
 
-type ModelLists = { chatgptModels: ModelOption[]; localModels: ModelOption[] };
+type ModelLists = { chatgptModels: ModelOption[]; localModels: ModelOption[]; opencodeModels: ModelOption[] };
 
-/** Every model the user can run right now, across providers; open-source models first. */
+/** Every model the user can run right now, across providers; open-source models first, then
+ *  OpenCode's (OpenRouter's open-source models lead them). */
 export function allModels(state: ModelLists): ModelOption[] {
-  return [...state.localModels, ...ANTHROPIC_MODELS, ...state.chatgptModels];
+  return [...state.localModels, ...state.opencodeModels, ...ANTHROPIC_MODELS, ...state.chatgptModels];
 }
 
 export function modelLabel(state: ModelLists, id: string): string {
@@ -575,6 +587,10 @@ export const useStore = create<State>((set, get) => {
     localModels: [],
     localBusy: false,
     localError: null,
+    opencode: null,
+    opencodeModels: [],
+    opencodeBusy: false,
+    opencodeError: null,
     settingsOpen: false,
     settingsTab: "agents",
     settings: initialSettings,
@@ -616,6 +632,7 @@ export const useStore = create<State>((set, get) => {
         if (get().settings.localServer) {
           await loadLocalModels(get().settings.localServer, true);
         }
+        void get().loadOpenCode();
       } catch (error) {
         set({ alert: errorText(error) });
       }
@@ -716,6 +733,10 @@ export const useStore = create<State>((set, get) => {
       }
       if (option.provider === LOCAL_PROVIDER && !get().settings.localServer) {
         set({ settingsOpen: true, settingsTab: "agents", alert: "Connect an open-source model server in Settings to deploy open-source agents." });
+        return null;
+      }
+      if (option.provider === OPENCODE_PROVIDER && !get().opencode?.path) {
+        set({ settingsOpen: true, settingsTab: "agents", alert: "Install OpenCode in Settings to deploy this agent." });
         return null;
       }
       const tab = newTab({
@@ -823,7 +844,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     runDryRun: async () => {
-      const { projectRoot, prompt, settings, apiKeySet, chatgpt, chatgptModels, localModels } = get();
+      const { projectRoot, prompt, settings, apiKeySet, chatgpt, chatgptModels, localModels, opencodeModels } = get();
       if (!projectRoot || !prompt.trim()) {
         return;
       }
@@ -835,7 +856,9 @@ export const useStore = create<State>((set, get) => {
           ? { id: chatgptModels[0].id, provider: CHATGPT_PROVIDER }
           : localModels[0]
             ? { id: localModels[0].id, provider: LOCAL_PROVIDER }
-            : null;
+            : opencodeModels[0]
+              ? { id: opencodeModels[0].id, provider: OPENCODE_PROVIDER }
+              : null;
       if (!dryRunModel) {
         set({ settingsOpen: true, settingsTab: "agents", alert: "Connect Anthropic, ChatGPT or an open-source model server in Settings to predict an outcome." });
         return;
@@ -1429,6 +1452,62 @@ export const useStore = create<State>((set, get) => {
       if (last) {
         await get().sendMessage(tabId, last.text);
       }
+    },
+
+    loadOpenCode: async () => {
+      set({ opencodeBusy: true });
+      try {
+        const status = await api.opencodeStatus();
+        set({ opencode: status ?? null, opencodeError: null });
+        if (status?.path && status.services.some((service) => service.connected)) {
+          const models = await api.opencodeModels();
+          set({
+            opencodeModels: models.map((model) => ({
+              id: model.id,
+              label: `${model.name} · ${OPENCODE_SERVICES[model.service] ?? model.service}`,
+              provider: OPENCODE_PROVIDER,
+              inputCost: model.inputCost,
+              outputCost: model.outputCost,
+            })),
+          });
+        } else {
+          set({ opencodeModels: [] });
+        }
+      } catch (error) {
+        set({ opencodeError: errorText(error) });
+      } finally {
+        set({ opencodeBusy: false });
+      }
+    },
+
+    installOpenCode: async () => {
+      set({ opencodeBusy: true, opencodeError: null });
+      try {
+        await api.installTool("opencode");
+      } catch (error) {
+        set({ opencodeError: errorText(error) });
+      }
+      await get().loadOpenCode();
+    },
+
+    setOpenCodeKey: async (service, key) => {
+      try {
+        await api.opencodeSetKey(service, key);
+      } catch (error) {
+        set({ opencodeError: errorText(error) });
+        return;
+      }
+      await get().loadOpenCode();
+    },
+
+    removeOpenCodeKey: async (service) => {
+      try {
+        await api.opencodeDeleteKey(service);
+      } catch (error) {
+        set({ opencodeError: errorText(error) });
+        return;
+      }
+      await get().loadOpenCode();
     },
 
     connectLocalServer: async (server) => {

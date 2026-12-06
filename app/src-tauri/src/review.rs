@@ -8,7 +8,7 @@
 //! of the diff it saw, so a review of changes that changed since is shown as outdated.
 
 use crate::process::run_checked;
-use crate::{agents, chatgpt, codex_agent, git, local_models, secrets};
+use crate::{agents, chatgpt, codex_agent, git, local_models, opencode_agent, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -344,6 +344,32 @@ async fn run_codex(request: &ReviewRequest, directory: &Path, system: &str, text
     answer.map(|text| (text, None)).ok_or_else(|| "The reviewer ended without an answer".to_string())
 }
 
+/// A reviewer on OpenCode: read-only, with the review's instructions in place of skills.
+async fn run_opencode(request: &ReviewRequest, directory: &Path, system: &str, text: &str, stop: oneshot::Receiver<()>, report: &(dyn Fn(String) + Send + Sync)) -> Result<(String, Option<f64>), String> {
+    let job = opencode_agent::Run {
+        cli: opencode_agent::resolve_cli(None)?,
+        model: request.model.clone(),
+        prompt: text.to_string(),
+        directory: directory.to_path_buf(),
+        plan_only: true,
+        session_id: None,
+        instructions: String::new(),
+        override_instructions: Some(system.to_string()),
+    };
+    let mut answer = None;
+    opencode_agent::run(job, stop, |event| match event {
+        codex_agent::Event::Activity(line) => report(line),
+        codex_agent::Event::Result { success, text, cost_usd, .. } => answer = Some((success, text, cost_usd)),
+        codex_agent::Event::Thread(_) => {}
+    })
+    .await?;
+    match answer {
+        Some((true, text, cost)) => Ok((text, Some(cost))),
+        Some((false, text, _)) => Err(text),
+        None => Err("The reviewer ended without an answer".to_string()),
+    }
+}
+
 impl ReviewManager {
     /// Starts a review; `events` receives ("activity", text) while it runs, then ("done", review)
     /// or ("failed", message). Returns once the reviewer has started.
@@ -372,7 +398,9 @@ impl ReviewManager {
             let text = prompt(&request.task, &diff);
             let report_events = events.clone();
             let report = move |line: String| report_events("activity", Value::String(line));
-            let answer = if request.provider == chatgpt::PROVIDER || request.provider == local_models::PROVIDER {
+            let answer = if request.provider == opencode_agent::PROVIDER {
+                run_opencode(&request, &worktree, &system, &text, stop_receiver, &report).await
+            } else if request.provider == chatgpt::PROVIDER || request.provider == local_models::PROVIDER {
                 run_codex(&request, &worktree, &system, &text, stop_receiver, &store, &report).await
             } else {
                 run_claude(&request, &worktree, &system, &text, stop_receiver, &report).await

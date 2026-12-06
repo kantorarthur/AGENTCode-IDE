@@ -337,6 +337,25 @@ export interface ReviewRequest {
   localServer?: string | null;
 }
 
+export interface OpenCodeStatus {
+  /** Where the opencode command is; null when it is not installed. */
+  path: string | null;
+  installable: boolean;
+  services: { id: string; name: string; connected: boolean }[];
+}
+
+export interface OpenCodeModel {
+  /** "<service>/<model>", as OpenCode names it. */
+  id: string;
+  name: string;
+  service: string;
+  /** Dollars per million tokens. */
+  inputCost: number;
+  outputCost: number;
+  context: number;
+  released: string;
+}
+
 /** Whether the project's Backlog.md tasks can be shown (see backlog.rs). */
 export interface BacklogStatus {
   installed: boolean;
@@ -599,6 +618,12 @@ export const api = {
   chatgptModels: () => invoke<ChatGPTModel[]>("chatgpt_models"),
   /** The chat models an open-source model server (Ollama, LM Studio...) offers. */
   localModels: (server: string) => invoke<string[]>("local_models", { server }),
+  /** OpenCode: whether it is installed and which services (OpenRouter, DeepSeek, Gemini, Mistral) have a key. */
+  opencodeStatus: () => invoke<OpenCodeStatus>("opencode_status"),
+  opencodeSetKey: (service: string, key: string) => invoke<void>("opencode_set_key", { service, key }),
+  opencodeDeleteKey: (service: string) => invoke<void>("opencode_delete_key", { service }),
+  /** The models of the services with a key, newest first, with prices per million tokens. */
+  opencodeModels: () => invoke<OpenCodeModel[]>("opencode_models"),
   /** Ollama: a copy of the model with a context long enough for an agent; returns its name. */
   localLongerContext: (server: string, model: string) => invoke<{ model: string; context: number }>("local_longer_context", { server, model }),
 };

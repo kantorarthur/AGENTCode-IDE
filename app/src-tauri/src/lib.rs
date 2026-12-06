@@ -10,6 +10,7 @@ mod files;
 mod git;
 mod inline;
 mod local_models;
+mod opencode_agent;
 mod lsp;
 mod managed;
 mod profile_files;
@@ -152,6 +153,53 @@ async fn chatgpt_models(state: State<'_, AppState>) -> Result<Vec<chatgpt::Model
 #[tauri::command]
 async fn local_models(server: String) -> Result<Vec<String>, String> {
     local_models::models(&server).await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenCodeService {
+    id: &'static str,
+    name: &'static str,
+    connected: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenCodeStatus {
+    /// Where the `opencode` command is, if it is installed.
+    path: Option<String>,
+    /// AGENTCode can install it on this computer.
+    installable: bool,
+    services: Vec<OpenCodeService>,
+}
+
+/// OpenCode: whether it is installed, and which services have a key.
+#[tauri::command]
+async fn opencode_status() -> OpenCodeStatus {
+    let connected = opencode_agent::connected();
+    OpenCodeStatus {
+        path: opencode_agent::resolve_cli(None).ok().map(|path| path.to_string_lossy().into_owned()),
+        installable: managed::can_install("opencode"),
+        services: opencode_agent::SERVICES.iter().map(|service| OpenCodeService { id: service.id, name: service.name, connected: connected.contains(&service.id) }).collect(),
+    }
+}
+
+/// Saves a service's key in the operating system's credential store.
+#[tauri::command]
+async fn opencode_set_key(service: String, key: String) -> Result<(), String> {
+    opencode_agent::set_key(&service, &key)
+}
+
+#[tauri::command]
+async fn opencode_delete_key(service: String) -> Result<(), String> {
+    opencode_agent::delete_key(&service)
+}
+
+/// The models of the services with a key, with their prices.
+#[tauri::command]
+async fn opencode_models() -> Result<Vec<opencode_agent::Model>, String> {
+    let cli = opencode_agent::resolve_cli(None)?;
+    opencode_agent::models(&cli).await
 }
 
 /// Ollama: a copy of the model with a context long enough for an agent.
@@ -763,6 +811,10 @@ pub fn run() {
             chatgpt_models,
             local_models,
             local_longer_context,
+            opencode_status,
+            opencode_set_key,
+            opencode_delete_key,
+            opencode_models,
             read_project_file,
             write_project_file
         ])

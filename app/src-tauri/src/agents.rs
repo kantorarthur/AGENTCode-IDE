@@ -6,11 +6,13 @@
 //!
 //! The "openai-chatgpt" provider runs Codex app-server on the user's ChatGPT plan, and the "local"
 //! provider runs it on an open-source model from a server the user runs (see codex_agent.rs and
-//! local_models.rs). All of them emit the same "agent-event" stream to the UI.
+//! local_models.rs). The "opencode" provider runs OpenCode on Gemini, OpenRouter, DeepSeek or
+//! Mistral with the user's key (see opencode_agent.rs). All of them emit the same "agent-event"
+//! stream to the UI.
 
 use crate::codex_agent;
 use crate::core_bridge::CoreBridge;
-use crate::{chatgpt, git, local_models, secrets};
+use crate::{chatgpt, git, local_models, opencode_agent, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -83,6 +85,12 @@ pub struct StartAgentArgs {
     /// Open-source models: the server's address (Settings), such as http://localhost:11434/v1.
     #[serde(default)]
     pub local_server: Option<String>,
+}
+
+/// What runs a Codex-style turn.
+enum Engine {
+    Codex(codex_agent::Provider),
+    OpenCode,
 }
 
 #[derive(Serialize)]
@@ -204,13 +212,14 @@ impl AgentManager {
             ANTHROPIC_PROVIDER => {}
             chatgpt::PROVIDER => {
                 let access_token = chatgpt::access_token(&chatgpt_store).await?;
-                return self.start_codex(app, core, codex_agent::Provider::ChatGpt { access_token }, args).await;
+                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::ChatGpt { access_token }), args).await;
             }
             local_models::PROVIDER => {
                 let server = args.local_server.as_deref().filter(|server| !server.trim().is_empty()).ok_or("Set the server for open-source models in Settings first")?;
                 let base_url = local_models::server_url(server)?;
-                return self.start_codex(app, core, codex_agent::Provider::Local { base_url }, args).await;
+                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::Local { base_url }), args).await;
             }
+            opencode_agent::PROVIDER => return self.start_runner(app, core, Engine::OpenCode, args).await,
             other => return Err(format!("Provider '{other}' is not available yet")),
         }
 
@@ -306,14 +315,18 @@ impl AgentManager {
         Ok(StartedAgent { worktree })
     }
 
-    async fn start_codex(
+    /// Codex or OpenCode: a process per turn that reports through codex_agent::Event.
+    async fn start_runner(
         self: Arc<Self>,
         app: AppHandle,
         core: Arc<CoreBridge>,
-        provider: codex_agent::Provider,
+        engine: Engine,
         args: StartAgentArgs,
     ) -> Result<StartedAgent, String> {
-        let cli = codex_agent::resolve_cli(args.codex_path.as_deref())?;
+        let cli = match &engine {
+            Engine::Codex(_) => codex_agent::resolve_cli(args.codex_path.as_deref())?,
+            Engine::OpenCode => opencode_agent::resolve_cli(None)?,
+        };
         let root = PathBuf::from(&args.project_root);
         let (directory, worktree) = if args.plan_only {
             (root.clone(), None)
@@ -327,40 +340,58 @@ impl AgentManager {
 
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
-            let job = codex_agent::Run {
-                cli,
-                provider,
-                model: args.model.clone(),
-                prompt: args.prompt.clone(),
-                directory,
-                plan_only: args.plan_only,
-                thread_id: args.thread_id.clone(),
-                instructions: args.instructions.clone(),
-                override_instructions: None,
-            };
             let mut result = None;
-            let outcome = codex_agent::run(job, stop_receiver, |event| match event {
+            let report = |event| match event {
                 codex_agent::Event::Activity(line) => emit(&app, &args.tab_id, "activity", Value::String(line)),
                 codex_agent::Event::Thread(thread_id) => emit(&app, &args.tab_id, "session", json!({ "threadId": thread_id })),
-                codex_agent::Event::Result { success, text, input_tokens, output_tokens } => {
+                codex_agent::Event::Result { success, text, input_tokens, output_tokens, cost_usd } => {
                     result = Some(json!({
                         "success": success,
                         "text": text,
                         "inputTokens": input_tokens,
                         "outputTokens": output_tokens,
                         "turns": 1,
-                        "costUsd": 0.0,
+                        "costUsd": cost_usd,
                     }));
                 }
-            })
-            .await;
+            };
+            let outcome = match engine {
+                Engine::Codex(provider) => {
+                    let job = codex_agent::Run {
+                        cli,
+                        provider,
+                        model: args.model.clone(),
+                        prompt: args.prompt.clone(),
+                        directory,
+                        plan_only: args.plan_only,
+                        thread_id: args.thread_id.clone(),
+                        instructions: args.instructions.clone(),
+                        override_instructions: None,
+                    };
+                    codex_agent::run(job, stop_receiver, report).await
+                }
+                Engine::OpenCode => {
+                    let job = opencode_agent::Run {
+                        cli,
+                        model: args.model.clone(),
+                        prompt: args.prompt.clone(),
+                        directory,
+                        plan_only: args.plan_only,
+                        session_id: args.thread_id.clone(),
+                        instructions: args.instructions.clone(),
+                        override_instructions: None,
+                    };
+                    opencode_agent::run(job, stop_receiver, report).await
+                }
+            };
             manager.running.lock().await.remove(&args.tab_id);
 
             match (outcome, result) {
                 (Err(error), _) if error == "stopped" => emit(&app, &args.tab_id, "stopped", Value::Null),
                 (_, Some(result)) => {
                     if !args.plan_only {
-                        // Included in the ChatGPT plan, or free on the user's own model server: no cost.
+                        // Zero on the ChatGPT plan and on the user's own model server; OpenCode
+                        // reports what the provider charges.
                         let run = json!({
                             "model": args.model,
                             "prompt": args.prompt,
@@ -368,7 +399,7 @@ impl AgentManager {
                             "input_tokens": result["inputTokens"],
                             "output_tokens": result["outputTokens"],
                             "turns": 1,
-                            "cost_usd": 0.0,
+                            "cost_usd": result["costUsd"],
                             "success": result["success"],
                         });
                         if let Err(error) = core.call("runs.record", json!({ "root": args.project_root, "run": run })).await {

@@ -101,6 +101,8 @@ fn install_spec(tool: &str) -> Option<InstallSpec> {
         "jdtls" => spec(Download, Download, Download),
         // Backlog.md, for the tasks of Tasks and pull requests.
         "backlog" => spec(Download, Download, Download),
+        // OpenCode, the agent for Gemini, OpenRouter, DeepSeek and Mistral models.
+        "opencode" => spec(Download, Download, Download),
         // Debuggers. debugpy and delve are installed by AGENTCode (managed.rs) where it can.
         "lldb-dap" => spec(Command("winget install --id LLVM.LLVM -e"), Command("xcode-select --install"), Command("sudo apt install lldb")),
         "gdb" => spec(Page("https://www.msys2.org"), Command("brew install gdb"), Command("sudo apt install gdb")),

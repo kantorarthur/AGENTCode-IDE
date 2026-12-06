@@ -240,7 +240,8 @@ function GiveToAgent({ task }: { task: BacklogTask }) {
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
-  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
+  const opencodeModels = useStore((state) => state.opencodeModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels, opencodeModels }), [chatgptModels, localModels, opencodeModels]);
   const give = useTaskStore((state) => state.give);
   const idle = tabs.filter((tab) => !BUSY.has(tab.status) && !tab.taskId);
   const pick = (to: Assignee, close: () => void) => {
@@ -582,7 +583,8 @@ function AskForReview({ tab, label = "Ask for a review" }: { tab: AgentTab; labe
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
-  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
+  const opencodeModels = useStore((state) => state.opencodeModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels, opencodeModels }), [chatgptModels, localModels, opencodeModels]);
   const request = useReviewStore((state) => state.request);
   const others = tabs.filter((candidate) => candidate.id !== tab.id);
   const pick = (reviewer: Reviewer, close: () => void) => {
@@ -692,7 +694,8 @@ function ReviewPanel({ tab }: { tab: AgentTab }) {
   const stop = useReviewStore((state) => state.stop);
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
-  const models = useMemo(() => allModels({ chatgptModels, localModels }), [chatgptModels, localModels]);
+  const opencodeModels = useStore((state) => state.opencodeModels);
+  const models = useMemo(() => allModels({ chatgptModels, localModels, opencodeModels }), [chatgptModels, localModels, opencodeModels]);
   const canAsk = !BUSY.has(tab.status) && tab.changes.length > 0;
 
   if (running) {

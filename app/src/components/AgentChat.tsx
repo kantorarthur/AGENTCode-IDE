@@ -3,7 +3,7 @@ import { DiffEditor } from "@monaco-editor/react";
 import type { ChangedFile } from "../lib/api";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
-import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, providerLabel, smallModel, stuckReason } from "../lib/models";
+import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, providerLabel, smallModel, stuckReason } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
 import { matches, useBinding, useShortcutLabel } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
@@ -267,6 +267,7 @@ function Steps({ activity }: { activity: string[] }) {
 function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string, LineDiff>; working: boolean }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
+  const opencodeModels = useStore((state) => state.opencodeModels);
   const catalog = useStore((state) => state.skillCatalog);
   const busy = isBusy(tab);
   const now = useNow(busy);
@@ -318,7 +319,7 @@ function Transcript({ tab, diffs, working }: { tab: AgentTab; diffs: Map<string,
           const reply = tab.messages.slice(index + 1).find((candidate) => candidate.role !== "note");
           const latest = index === lastUser;
           const duration = reply?.role === "agent" ? `Worked for ${formatDuration(reply.at - message.at)}` : latest && busy ? `Working for ${formatDuration(now - message.at)}` : "";
-          const meta = [duration, latest ? modelLabel({ chatgptModels, localModels }, tab.model) : "", latest ? skillNames.join(", ") : ""].filter(Boolean).join(" · ");
+          const meta = [duration, latest ? modelLabel({ chatgptModels, localModels, opencodeModels }, tab.model) : "", latest ? skillNames.join(", ") : ""].filter(Boolean).join(" · ");
           return (
             <Fragment key={index}>
               <div className="max-w-[70%] self-end rounded-[8px] border border-rule bg-sunk px-4 py-[9px] text-[15.5px] leading-[1.55] break-words whitespace-pre-wrap">
@@ -548,7 +549,9 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
       ? { text: "Plan", title: "Runs on your ChatGPT plan" }
       : tab.provider === LOCAL_PROVIDER
         ? { text: "Free", title: "Runs on your open-source model server: nothing is billed" }
-        : forecast
+        : tab.provider === OPENCODE_PROVIDER
+          ? { text: "Per token", title: `Billed by ${OPENCODE_SERVICES[tab.model.split("/")[0] ?? ""] ?? "the provider"} per token, with your key; each answer shows what it cost` }
+          : forecast
         ? {
             text: `≈ ${formatUsd((forecast.cost_low + forecast.cost_high) / 2)}`,
             title: `Estimated ${formatUsd(forecast.cost_low)} – ${formatUsd(forecast.cost_high)}${tokenCount ? ` · ${tokenCount.tokens.toLocaleString()} prompt tokens` : ""}`,
@@ -633,6 +636,7 @@ function BarItem({ children, title, onClick, disabled = false, boxed = false }: 
 function ComposerBar({ tab }: { tab: AgentTab }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
+  const opencodeModels = useStore((state) => state.opencodeModels);
   const verifyOnFinish = useStore((state) => state.settings.verifyOnFinish);
   const setVerifyOnFinish = useStore((state) => state.setVerifyOnFinish);
   const tokenCount = useStore((state) => state.tokenCount);
@@ -643,7 +647,7 @@ function ComposerBar({ tab }: { tab: AgentTab }) {
     <div className="flex shrink-0 items-center gap-4 px-[22px] pt-[9px] pb-3 text-[14px] text-muted">
       <BarItem title="The agent's model; deploy another agent to use a different one">
         <Icon name="mark" size={15} className="text-signal" />
-        <span className="font-medium text-ink">{modelLabel({ chatgptModels, localModels }, tab.model)}</span>
+        <span className="font-medium text-ink">{modelLabel({ chatgptModels, localModels, opencodeModels }, tab.model)}</span>
         {providerLabel(tab.provider)}
       </BarItem>
       <BarItem title={verifyOnFinish ? "Builds and tests the changes when the agent answers. Click to turn off." : "Changes are not built and tested on their own. Click to turn on."} onClick={() => setVerifyOnFinish(!verifyOnFinish)}>

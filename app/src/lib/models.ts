@@ -2,11 +2,16 @@ export const ANTHROPIC_PROVIDER = "anthropic";
 export const CHATGPT_PROVIDER = "openai-chatgpt";
 /** Open-source models on a server the user runs (Ollama, LM Studio...), run through Codex. */
 export const LOCAL_PROVIDER = "local";
+/** Models of OpenRouter, DeepSeek, Gemini and Mistral with the user's key, run through OpenCode. */
+export const OPENCODE_PROVIDER = "opencode";
 
 /** Where an agent's model runs and how it is paid for, in a few words. */
 export function providerLabel(provider: string): string {
-  return provider === CHATGPT_PROVIDER ? "ChatGPT plan" : provider === LOCAL_PROVIDER ? "Open source" : "Anthropic API";
+  return provider === CHATGPT_PROVIDER ? "ChatGPT plan" : provider === LOCAL_PROVIDER ? "Open source" : provider === OPENCODE_PROVIDER ? "OpenCode" : "Anthropic API";
 }
+
+/** OpenCode's services, by the first part of a model id ("openrouter/qwen/qwen3-coder"). */
+export const OPENCODE_SERVICES: Record<string, string> = { openrouter: "OpenRouter", deepseek: "DeepSeek", google: "Gemini", mistral: "Mistral" };
 
 /** Whether an agent's error says its model server runs the model with too short a context:
  *  Ollama's "exceeds the available context size", LM Studio's "context length of only". */
@@ -59,6 +64,9 @@ export interface ModelOption {
   id: string;
   label: string;
   provider: string;
+  /** OpenCode models: dollars per million tokens. */
+  inputCost?: number;
+  outputCost?: number;
 }
 
 // Prices for these live in the C++ core (pricing.hpp) and can be overridden at runtime.

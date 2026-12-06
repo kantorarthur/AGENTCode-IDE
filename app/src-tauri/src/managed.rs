@@ -46,7 +46,8 @@ enum Source {
     Eclipse,
     /// A program published on npm as one package per platform (`<package>-windows-x64`...), the
     /// way Bun-built tools ship: the platform's package holds the program, no Node needed.
-    Npm { package: &'static str },
+    /// `binary` is the program's path in the package, without ".exe".
+    Npm { package: &'static str, binary: &'static str },
 }
 
 /// A language server AGENTCode can install, at the version tested with this release.
@@ -107,7 +108,7 @@ const TOOLS: &[ManagedTool] = &[
     ManagedTool {
         name: "backlog",
         version: "1.57.4",
-        source: Source::Npm { package: "backlog.md" },
+        source: Source::Npm { package: "backlog.md", binary: "backlog" },
         size: "about 120 MB",
         pinned: &[
             ("windows-x64", "sha512-t8g/hmweO92R2dZvtjxqsTSExkoFMQ8+Rbffnb6GBI7fWUZ5NO8HofMmKUCWQtiDVhuUtyyBRhAVs7A2VqUppQ=="),
@@ -116,6 +117,22 @@ const TOOLS: &[ManagedTool] = &[
             ("darwin-arm64", "sha512-roYON7NIWMLnVzxIMG8O7A9E5nx9Sk7VINQ2fdlNsOoYW2I9ykQfwvptWwSa7z5Q6odLSPZT77VXNRJkeq2gfg=="),
             ("linux-x64", "sha512-HngZXajSA83Fmzg32J+U18t1h/xcCkWur2x5g3HPlOHFATveXJFbpP2vXiP8lYvV/MGrfkzpxuI9+phFlhRTkg=="),
             ("linux-arm64", "sha512-nO865UkuU/pDlKA+e0Jj4dEnKps8zOHaZCS1sJe6YyTx41a0jSxU+URqiKSveDFLqgqFeTIDSCNBlTDWjVDgaw=="),
+        ],
+    },
+    // OpenCode, the open-source agent that runs Gemini, OpenRouter, DeepSeek and Mistral models.
+    // Pinned the same way.
+    ManagedTool {
+        name: "opencode",
+        version: "1.19.6",
+        source: Source::Npm { package: "opencode", binary: "bin/opencode" },
+        size: "about 80 MB",
+        pinned: &[
+            ("windows-x64", "sha512-qCh34hNhX4yaNmOfXZXjxbai5Y/HXgTgWKaTk/5TfDEAs+0QWr9OFiebJU/J3tvZnCLktjsEMAXJsoYwKI2mxg=="),
+            ("windows-arm64", "sha512-vs0YKh09rQyDcr5bro3WL3MewGVT5EuPr990RtJFMk7o1fmUeGHAMlpMn42m50GsQpBEjRhG6JWbP5QEp7Mpvw=="),
+            ("darwin-x64", "sha512-70AIcsjh9ywsh+cuRmSkMziKm/doJ0u9J/5BvU/ZCBpRYPWlKupGNWFRNua3xfjMqSjGuAmbQI2HjFpN+1OPyg=="),
+            ("darwin-arm64", "sha512-GZjEsOTlr/e8fUF+lsFtTJGNIyHfUZcN9+iN6uXAbsH6t1PJABZrWE+5Lu2raX7g/EUXXCCB9NJ9L0AyMcWkKA=="),
+            ("linux-x64", "sha512-SUQS023u46+2+wMUej1Cm8VSFpHUd2c6cO4m2r7suRaCgrdIjR1iXr7ebl31xb/gHzaYS65xnj1fxRqHpzhU1A=="),
+            ("linux-arm64", "sha512-WnlZe6BgxKMeauniWrfiKNSq2tkz4FGwAdsBMeN5WPwsxURVu6Qm2eQuv1SvmJYGEmNKxyVfX3m1worvcP+c9Q=="),
         ],
     },
 ];
@@ -145,7 +162,7 @@ pub fn install_hint(name: &str) -> Option<String> {
         ),
         Source::Go { .. } => format!("Install builds {name} v{} with your Go. It needs Go: winget install --id GoLang.Go -e", tool.version),
         Source::Eclipse => format!("Install downloads it for AGENTCode ({}). It runs on {JAVA_HINT}", tool.size),
-        Source::Npm { package } => format!("Install downloads {package} {} for AGENTCode ({})", tool.version, tool.size),
+        Source::Npm { package, .. } => format!("Install downloads {package} {} for AGENTCode ({})", tool.version, tool.size),
     })
 }
 
@@ -380,7 +397,7 @@ async fn install_with(tools: &Path, endpoints: &Endpoints, name: &str, version: 
         }
         Source::Go { command, .. } => install_go(tools, endpoints, spec, command, version, &events).await,
         Source::Eclipse => install_jdtls(&endpoints.eclipse, tools, &events).await,
-        Source::Npm { package } => install_npm(tools, endpoints, spec, package, version, &events).await,
+        Source::Npm { package, binary } => install_npm(tools, endpoints, spec, package, binary, version, &events).await,
     };
     match &result {
         Ok(()) => {
@@ -691,7 +708,7 @@ async fn latest_version(endpoints: &Endpoints, spec: &ManagedTool) -> Result<Opt
         Source::Go { module, .. } => get_json(&format!("{}/{module}/@latest", endpoints.go_proxy)).await?["Version"].as_str().map(|version| version.trim_start_matches('v').to_string()),
         // Snapshots have no version to compare.
         Source::Eclipse => None,
-        Source::Npm { package } => get_json(&format!("{}/{package}/latest", endpoints.npm)).await?["version"].as_str().map(str::to_string),
+        Source::Npm { package, .. } => get_json(&format!("{}/{package}/latest", endpoints.npm)).await?["version"].as_str().map(str::to_string),
     })
 }
 
@@ -958,7 +975,7 @@ fn npm_integrity(file: &Path) -> Result<String, String> {
 }
 
 /// Downloads this platform's package of `package`, checks npm's integrity, and keeps its program.
-async fn install_npm(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, package: &str, version: &str, events: &Arc<dyn LspEvents>) -> Result<(), String> {
+async fn install_npm(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, package: &str, binary: &str, version: &str, events: &Arc<dyn LspEvents>) -> Result<(), String> {
     let name = spec.name;
     let platform = npm_platform().ok_or_else(|| format!("{name} has no build for this computer"))?;
     let platform_package = format!("{package}-{platform}");
@@ -985,7 +1002,7 @@ async fn install_npm(tools: &Path, endpoints: &Endpoints, spec: &ManagedTool, pa
         }
         emit_progress(events, name, "unpacking", None, "");
         extract(&archive, &folder).await?;
-        let binary = format!("package/{}", executable(name));
+        let binary = format!("package/{}", executable(binary));
         if !folder.join(&binary).is_file() {
             return Err(format!("The download does not contain {binary}"));
         }
