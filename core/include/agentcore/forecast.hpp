@@ -93,9 +93,32 @@ struct Forecast
 
 inline constexpr size_t minimumSamplesForHistory = 5;
 
-// Agent runs resend their growing context every turn, so total input is modelled
-// as promptTokens times a multiplier learned from past runs.
-Forecast forecastRun(const RunLog& log, const ModelPricing& pricing, TaskKind kind, uint64_t promptTokens);
+// What an agent sends besides the user's prompt: its own instructions and tool definitions go
+// with every request. Measured on the wire: Claude Code about 18,000 tokens, OpenCode about
+// 11,000, Codex about 7,500.
+inline constexpr uint64_t claudeCodeOverheadTokens = 18'000;
+
+// Anthropic's prompt caching, relative to the input price: writing context to the cache costs
+// a quarter more, reading it back a tenth.
+inline constexpr double cacheWriteMultiplier = 1.25;
+inline constexpr double cacheReadMultiplier = 0.10;
+
+struct AgentProfile
+{
+    uint64_t overheadTokens = claudeCodeOverheadTokens;
+    // Whether earlier context is read back from the provider's cache at a discount.
+    bool promptCache = true;
+};
+
+// An agent run is a series of requests that each resend the whole context: the agent's
+// overhead, the prompt, and everything read or run so far. Total input grows with the
+// square of the turns; with a cache, only new tokens pay the full price.
+//
+// With at least five successful runs of the same kind on this model, the forecast is the
+// median and 90th percentile of what those runs really used and cost (cache included). With
+// five on any model, their tokens are priced for this model, discounted as much as caching
+// saved them. Otherwise it is the model above with deliberately wide assumptions.
+Forecast forecastRun(const RunLog& log, const ModelPricing& pricing, TaskKind kind, uint64_t promptTokens, const AgentProfile& profile = {});
 
 // Linear-interpolated percentile; values is reordered. Returns 0 for empty input.
 double percentile(std::vector<double>& values, double fraction);

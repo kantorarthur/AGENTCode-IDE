@@ -228,8 +228,23 @@ json forecastRunHandler(CoreService& service, const json& params)
     const uint64_t promptTokens = params.value("prompt_tokens", uint64_t{0});
     const TaskKind kind = params.contains("prompt") ? classifyTask(requireString(params, "prompt")) : taskKindFromString(params.value("task_kind", "general"));
 
+    // The agent's own share of every request, and whether its provider caches context; models
+    // without a price list here (OpenCode's) bring their prices along.
+    AgentProfile profile;
+    profile.overheadTokens = params.value("overhead_tokens", claudeCodeOverheadTokens);
+    profile.promptCache = params.value("prompt_cache", true);
+
     const RunLog log = RunLog::load(runLogPath(root));
-    const Forecast forecast = service.withPricing(model, [&](const ModelPricing& pricing) { return forecastRun(log, pricing, kind, promptTokens); });
+    const auto forecastWith = [&](const ModelPricing& pricing) { return forecastRun(log, pricing, kind, promptTokens, profile); };
+    Forecast forecast;
+    if(params.contains("pricing"))
+    {
+        const json& given = params["pricing"];
+        const ModelPricing pricing{model, model, given.value("input_per_million", 0.0), given.value("output_per_million", 0.0)};
+        forecast = forecastWith(pricing);
+    }
+    else
+        forecast = service.withPricing(model, forecastWith);
 
     return {
         {"model", model},

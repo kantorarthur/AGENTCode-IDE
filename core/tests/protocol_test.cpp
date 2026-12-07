@@ -36,6 +36,16 @@ TEST(Protocol, LintsPrompt)
     EXPECT_FALSE(response["result"]["issues"].empty());
 }
 
+TEST(Protocol, ForecastsModelsThatBringTheirPrices)
+{
+    CoreService service;
+    const json params = {{"root", "/nonexistent"}, {"model", "openrouter/qwen/qwen3-coder"}, {"prompt_tokens", 1000}, {"task_kind", "general"},
+        {"overhead_tokens", 11000}, {"prompt_cache", false}, {"pricing", {{"input_per_million", 0.30}, {"output_per_million", 1.0}}}};
+    const json forecast = service.call("forecast.run", params);
+    EXPECT_EQ(forecast["input_tokens_low"].get<uint64_t>(), 2u * 12'000 + 1'500u);
+    EXPECT_NEAR(forecast["cost_low"].get<double>(), 25'500 * 0.30 / 1e6 + 2'000 * 1.0 / 1e6, 1e-12);
+}
+
 TEST(Protocol, PricingOverrideChangesForecast)
 {
     CoreService service;

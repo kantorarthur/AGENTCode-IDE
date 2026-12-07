@@ -14,57 +14,99 @@ namespace
 
 struct DefaultShape
 {
-    double inputMultiplierLow;
-    double inputMultiplierHigh;
-    uint64_t outputLow;
-    uint64_t outputHigh;
     uint32_t turnsLow;
     uint32_t turnsHigh;
+    uint64_t growthLow; // tokens added to the context each turn: files read, command output
+    uint64_t growthHigh;
+    uint64_t outputLow;
+    uint64_t outputHigh;
 };
 
-// Used until the user has enough runs of their own. Deliberately wide.
+// Used until the user has enough runs of their own: assumptions, deliberately wide.
 constexpr DefaultShape defaultShape(TaskKind kind) noexcept
 {
     switch(kind)
     {
     case TaskKind::Optimize:
-        return {4.0, 12.0, 6'000, 20'000, 6, 16};
+        return {6, 16, 3'000, 6'000, 6'000, 20'000};
     case TaskKind::BugFix:
-        return {3.0, 9.0, 3'000, 12'000, 4, 12};
+        return {4, 12, 2'500, 5'000, 3'000, 12'000};
     case TaskKind::Refactor:
-        return {4.0, 10.0, 6'000, 18'000, 5, 14};
+        return {5, 14, 3'000, 6'000, 6'000, 18'000};
     case TaskKind::Tests:
-        return {3.0, 8.0, 4'000, 14'000, 4, 10};
+        return {4, 10, 2'500, 5'000, 4'000, 14'000};
     case TaskKind::General:
         break;
     }
-    return {2.0, 6.0, 2'000, 8'000, 2, 8};
+    return {2, 8, 1'500, 3'000, 2'000, 8'000};
 }
 
-// Context grows roughly linearly over the turns, so the biggest request is
-// about twice the average request minus the first one.
-constexpr uint64_t largestRequestTokens(uint64_t promptTokens, uint64_t totalInputTokens, uint32_t turns) noexcept
+// The tokens of one run: the first request (overhead + prompt) grows by `growth` each turn.
+struct RunShape
+{
+    uint64_t totalInput = 0;
+    uint64_t newInput = 0; // each token is new once; the rest is resent context
+    uint64_t largestRequest = 0;
+};
+
+constexpr RunShape shapeOf(uint64_t firstRequest, uint64_t growth, uint32_t turns) noexcept
 {
     if(turns == 0)
-        return promptTokens;
-    const uint64_t average = totalInputTokens / turns;
-    return std::max(promptTokens, 2 * average > promptTokens ? 2 * average - promptTokens : 0);
+        return {firstRequest, firstRequest, firstRequest};
+    const uint64_t added = growth * (turns - 1);
+    return {
+        turns * firstRequest + growth * turns * (turns - 1) / 2,
+        firstRequest + added,
+        firstRequest + added,
+    };
 }
 
-std::vector<const RunRecord*> selectSamples(const RunLog& log, std::string_view model, TaskKind kind)
+constexpr double inputRate(const ModelPricing& pricing, uint64_t largestRequest) noexcept
 {
-    std::vector<const RunRecord*> sameModel;
+    return pricing.tierThresholdTokens != 0 && largestRequest > pricing.tierThresholdTokens ? pricing.inputPerMillionAboveTier : pricing.inputPerMillion;
+}
+
+double shapedCost(const ModelPricing& pricing, const RunShape& shape, uint64_t outputTokens, bool promptCache)
+{
+    if(!promptCache)
+        return costUsd(pricing, shape.totalInput, outputTokens, shape.largestRequest);
+    const double rate = inputRate(pricing, shape.largestRequest);
+    const double resent = static_cast<double>(shape.totalInput - shape.newInput);
+    const double input = (static_cast<double>(shape.newInput) * cacheWriteMultiplier + resent * cacheReadMultiplier) * rate / 1'000'000.0;
+    return input + costUsd(pricing, 0, outputTokens, shape.largestRequest);
+}
+
+// What `extra` more prompt tokens than the past runs had cost over `turns` requests.
+double extraPromptCost(const ModelPricing& pricing, uint64_t extra, uint32_t turns, bool promptCache)
+{
+    const double perToken = promptCache ? cacheWriteMultiplier + cacheReadMultiplier * static_cast<double>(turns > 0 ? turns - 1 : 0) : static_cast<double>(turns);
+    return static_cast<double>(extra) * perToken * pricing.inputPerMillion / 1'000'000.0;
+}
+
+std::vector<const RunRecord*> selectSamples(const RunLog& log, std::string_view model, TaskKind kind, bool& sameModel)
+{
+    std::vector<const RunRecord*> ofModel;
     std::vector<const RunRecord*> anyModel;
     for(const RunRecord& record : log.records())
     {
-        // Failed runs and runs without a prompt size would skew the ratios.
-        if(!record.success || record.promptTokens == 0 || record.taskKind != kind)
+        // Failed runs would skew the numbers.
+        if(!record.success || record.taskKind != kind || record.inputTokens == 0)
             continue;
         anyModel.push_back(&record);
         if(record.model == model)
-            sameModel.push_back(&record);
+            ofModel.push_back(&record);
     }
-    return sameModel.size() >= minimumSamplesForHistory ? sameModel : anyModel;
+    sameModel = ofModel.size() >= minimumSamplesForHistory;
+    return sameModel ? ofModel : anyModel;
+}
+
+double percentileOf(const std::vector<const RunRecord*>& samples, double fraction, auto field)
+{
+    std::vector<double> values;
+    values.reserve(samples.size());
+    for(const RunRecord* record : samples)
+        values.push_back(static_cast<double>(field(*record)));
+    return percentile(values, fraction);
 }
 
 } // namespace
@@ -88,58 +130,79 @@ double percentile(std::vector<double>& values, double fraction)
     return lower + (upper - lower) * weight;
 }
 
-Forecast forecastRun(const RunLog& log, const ModelPricing& pricing, TaskKind kind, uint64_t promptTokens)
+Forecast forecastRun(const RunLog& log, const ModelPricing& pricing, TaskKind kind, uint64_t promptTokens, const AgentProfile& profile)
 {
     Forecast forecast;
     forecast.promptTokens = promptTokens;
 
-    const std::vector<const RunRecord*> samples = selectSamples(log, pricing.id, kind);
+    bool sameModel = false;
+    const std::vector<const RunRecord*> samples = selectSamples(log, pricing.id, kind, sameModel);
     forecast.sampleCount = samples.size();
 
-    double multiplierLow = 0.0;
-    double multiplierHigh = 0.0;
-    uint32_t turnsLow = 0;
-    uint32_t turnsHigh = 0;
-
-    if(samples.size() >= minimumSamplesForHistory)
-    {
-        std::vector<double> multipliers;
-        std::vector<double> outputs;
-        std::vector<double> turns;
-        multipliers.reserve(samples.size());
-        outputs.reserve(samples.size());
-        turns.reserve(samples.size());
-
-        for(const RunRecord* record : samples)
-        {
-            multipliers.push_back(static_cast<double>(record->inputTokens) / static_cast<double>(record->promptTokens));
-            outputs.push_back(static_cast<double>(record->outputTokens));
-            turns.push_back(static_cast<double>(record->turns));
-        }
-
-        multiplierLow = percentile(multipliers, 0.5);
-        multiplierHigh = percentile(multipliers, 0.9);
-        forecast.outputTokensLow = static_cast<uint64_t>(percentile(outputs, 0.5));
-        forecast.outputTokensHigh = static_cast<uint64_t>(percentile(outputs, 0.9));
-        turnsLow = static_cast<uint32_t>(percentile(turns, 0.5));
-        turnsHigh = static_cast<uint32_t>(percentile(turns, 0.9));
-        forecast.fromHistory = true;
-    }
-    else
+    if(samples.size() < minimumSamplesForHistory)
     {
         const DefaultShape shape = defaultShape(kind);
-        multiplierLow = shape.inputMultiplierLow;
-        multiplierHigh = shape.inputMultiplierHigh;
+        const uint64_t firstRequest = profile.overheadTokens + promptTokens;
+        const RunShape low = shapeOf(firstRequest, shape.growthLow, shape.turnsLow);
+        const RunShape high = shapeOf(firstRequest, shape.growthHigh, shape.turnsHigh);
+        forecast.inputTokensLow = low.totalInput;
+        forecast.inputTokensHigh = high.totalInput;
         forecast.outputTokensLow = shape.outputLow;
         forecast.outputTokensHigh = shape.outputHigh;
-        turnsLow = shape.turnsLow;
-        turnsHigh = shape.turnsHigh;
+        forecast.costLow = shapedCost(pricing, low, shape.outputLow, profile.promptCache);
+        forecast.costHigh = shapedCost(pricing, high, shape.outputHigh, profile.promptCache);
+        return forecast;
     }
 
-    forecast.inputTokensLow = static_cast<uint64_t>(static_cast<double>(promptTokens) * multiplierLow);
-    forecast.inputTokensHigh = static_cast<uint64_t>(static_cast<double>(promptTokens) * multiplierHigh);
-    forecast.costLow = costUsd(pricing, forecast.inputTokensLow, forecast.outputTokensLow, largestRequestTokens(promptTokens, forecast.inputTokensLow, turnsLow));
-    forecast.costHigh = costUsd(pricing, forecast.inputTokensHigh, forecast.outputTokensHigh, largestRequestTokens(promptTokens, forecast.inputTokensHigh, turnsHigh));
+    forecast.fromHistory = true;
+    const auto input = [](const RunRecord& record) { return record.inputTokens; };
+    const auto output = [](const RunRecord& record) { return record.outputTokens; };
+    const auto turnsOf = [](const RunRecord& record) { return record.turns; };
+    const auto prompt = [](const RunRecord& record) { return record.promptTokens; };
+
+    // A longer prompt than usual is resent on every turn; a shorter one changes little.
+    const auto usualPrompt = static_cast<uint64_t>(percentileOf(samples, 0.5, prompt));
+    const uint64_t extra = promptTokens > usualPrompt ? promptTokens - usualPrompt : 0;
+    const auto turnsLow = static_cast<uint32_t>(percentileOf(samples, 0.5, turnsOf));
+    const auto turnsHigh = static_cast<uint32_t>(percentileOf(samples, 0.9, turnsOf));
+
+    forecast.inputTokensLow = static_cast<uint64_t>(percentileOf(samples, 0.5, input)) + extra * turnsLow;
+    forecast.inputTokensHigh = static_cast<uint64_t>(percentileOf(samples, 0.9, input)) + extra * turnsHigh;
+    forecast.outputTokensLow = static_cast<uint64_t>(percentileOf(samples, 0.5, output));
+    forecast.outputTokensHigh = static_cast<uint64_t>(percentileOf(samples, 0.9, output));
+
+    if(sameModel)
+    {
+        // What these runs really cost, cache and all.
+        const auto cost = [](const RunRecord& record) { return record.costUsd; };
+        forecast.costLow = percentileOf(samples, 0.5, cost) + extraPromptCost(pricing, extra, turnsLow, profile.promptCache);
+        forecast.costHigh = percentileOf(samples, 0.9, cost) + extraPromptCost(pricing, extra, turnsHigh, profile.promptCache);
+        return forecast;
+    }
+
+    // Other models' runs: their tokens at this model's prices, with input discounted by the share
+    // that caching saved them (known for the models with a price list here).
+    std::vector<double> paidShares;
+    for(const RunRecord* record : samples)
+    {
+        const ModelPricing* own = findDefaultPricing(record->model);
+        if(own == nullptr || record->costUsd <= 0.0)
+            continue;
+        const uint64_t largest = record->inputTokens / std::max<uint32_t>(record->turns, 1);
+        const double fullInput = costUsd(*own, record->inputTokens, 0, largest);
+        const double outputCost = costUsd(*own, 0, record->outputTokens, largest);
+        if(fullInput > 0.0)
+            paidShares.push_back(std::clamp((record->costUsd - outputCost) / fullInput, 0.0, 1.0));
+    }
+    const double paidShare = paidShares.empty() || !profile.promptCache ? 1.0 : percentile(paidShares, 0.5);
+    const auto priced = [&](uint64_t inputTokens, uint64_t outputTokens, uint32_t turns)
+    {
+        // Context grows over the run, so the largest request is about twice the average.
+        const uint64_t largest = inputTokens / std::max<uint32_t>(turns, 1) * 2;
+        return costUsd(pricing, inputTokens, 0, largest) * paidShare + costUsd(pricing, 0, outputTokens, largest);
+    };
+    forecast.costLow = priced(forecast.inputTokensLow, forecast.outputTokensLow, turnsLow);
+    forecast.costHigh = priced(forecast.inputTokensHigh, forecast.outputTokensHigh, turnsHigh);
     return forecast;
 }
 
