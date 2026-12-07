@@ -344,13 +344,13 @@ impl AgentManager {
             let report = |event| match event {
                 codex_agent::Event::Activity(line) => emit(&app, &args.tab_id, "activity", Value::String(line)),
                 codex_agent::Event::Thread(thread_id) => emit(&app, &args.tab_id, "session", json!({ "threadId": thread_id })),
-                codex_agent::Event::Result { success, text, input_tokens, output_tokens, cost_usd } => {
+                codex_agent::Event::Result { success, text, input_tokens, output_tokens, cost_usd, requests } => {
                     result = Some(json!({
                         "success": success,
                         "text": text,
                         "inputTokens": input_tokens,
                         "outputTokens": output_tokens,
-                        "turns": 1,
+                        "turns": requests,
                         "costUsd": cost_usd,
                     }));
                 }
@@ -398,7 +398,8 @@ impl AgentManager {
                             "prompt_tokens": args.prompt_tokens,
                             "input_tokens": result["inputTokens"],
                             "output_tokens": result["outputTokens"],
-                            "turns": 1,
+                            // The forecast learns how many requests a run takes.
+                            "turns": result["turns"],
                             "cost_usd": result["costUsd"],
                             "success": result["success"],
                         });

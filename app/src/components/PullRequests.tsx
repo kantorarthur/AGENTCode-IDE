@@ -310,7 +310,7 @@ function NewTask({ onClose }: { onClose: () => void }) {
   const [priority, setPriority] = useState("medium");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const field = "rounded-[5px] border border-rule-strong bg-transparent px-3 py-2 text-[14px] text-ink outline-none focus:border-ink";
+  const field = "rounded-[5px] border border-rule-strong bg-transparent px-3 py-2 text-[14px] text-ink outline-none own-focus focus:border-ink";
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
       <form
@@ -675,7 +675,7 @@ function NoteCard({ tab, note }: { tab: AgentTab; note: ReviewNote }) {
             value={answer}
             onChange={(event) => setAnswer(event.target.value)}
             placeholder={`Your answer (goes to ${tab.name})`}
-            className="min-w-0 flex-1 rounded-[5px] border border-rule-strong bg-transparent px-3 py-1.5 text-[14px] text-ink outline-none focus:border-ink"
+            className="min-w-0 flex-1 rounded-[5px] border border-rule-strong bg-transparent px-3 py-1.5 text-[14px] text-ink outline-none own-focus focus:border-ink"
           />
           <button type="submit" className="ghost-button" disabled={busy || !answer.trim()}>
             Send
@@ -825,7 +825,7 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
             autoFocus
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            className="rounded-[5px] border border-rule-strong bg-transparent px-3 py-2 text-[14px] text-ink outline-none focus:border-ink"
+            className="rounded-[5px] border border-rule-strong bg-transparent px-3 py-2 text-[14px] text-ink outline-none own-focus focus:border-ink"
           />
         </label>
         <div className="flex flex-col gap-1.5">

@@ -50,7 +50,8 @@ pub enum Event {
     /// The conversation's id, to continue it with the next message.
     Thread(String),
     /// `cost_usd`: what the turn cost; zero on the ChatGPT plan and on the user's own server.
-    Result { success: bool, text: String, input_tokens: u64, output_tokens: u64, cost_usd: f64 },
+    /// `requests`: how many requests the model answered, when known (OpenCode's steps), else 1.
+    Result { success: bool, text: String, input_tokens: u64, output_tokens: u64, cost_usd: f64, requests: u32 },
 }
 
 pub fn resolve_cli(cli_path: Option<&str>) -> Result<PathBuf, String> {
@@ -303,6 +304,7 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                         input_tokens,
                         output_tokens,
                         cost_usd: 0.0,
+                        requests: 1,
                     });
                     return Ok(());
                 }

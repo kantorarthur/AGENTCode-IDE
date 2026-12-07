@@ -549,14 +549,22 @@ function Composer({ tab, selected }: { tab: AgentTab; selected: boolean }) {
       ? { text: "Plan", title: "Runs on your ChatGPT plan" }
       : tab.provider === LOCAL_PROVIDER
         ? { text: "Free", title: "Runs on your open-source model server: nothing is billed" }
-        : tab.provider === OPENCODE_PROVIDER
-          ? { text: "Per token", title: `Billed by ${OPENCODE_SERVICES[tab.model.split("/")[0] ?? ""] ?? "the provider"} per token, with your key; each answer shows what it cost` }
-          : forecast
-        ? {
-            text: `≈ ${formatUsd((forecast.cost_low + forecast.cost_high) / 2)}`,
-            title: `Estimated ${formatUsd(forecast.cost_low)} – ${formatUsd(forecast.cost_high)}${tokenCount ? ` · ${tokenCount.tokens.toLocaleString()} prompt tokens` : ""}`,
-          }
-        : null;
+        : forecast
+          ? {
+              text: `≈ ${formatUsd((forecast.cost_low + forecast.cost_high) / 2)}`,
+              title: [
+                `Estimated ${formatUsd(forecast.cost_low)} – ${formatUsd(forecast.cost_high)}`,
+                tokenCount ? `${tokenCount.tokens.toLocaleString()} prompt tokens` : "",
+                forecast.from_history
+                  ? `from what your last ${forecast.sample_count} similar runs cost`
+                  : "a first estimate: it learns from your own runs after five of this kind",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            }
+          : tab.provider === OPENCODE_PROVIDER
+            ? { text: "Per token", title: `Billed by ${OPENCODE_SERVICES[tab.model.split("/")[0] ?? ""] ?? "the provider"} per token, with your key; each answer shows what it cost` }
+            : null;
 
   return (
     <div className="mx-[18px] mt-3 shrink-0 rounded-[10px] border-[1.5px] border-signal-line/80 bg-paper px-3.5 pt-3 pb-2.5 transition focus-within:border-signal-line">

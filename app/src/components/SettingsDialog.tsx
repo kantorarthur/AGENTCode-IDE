@@ -18,7 +18,7 @@ import { useStore, type SettingsTab } from "../store";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass =
-  "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
+  "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none own-focus placeholder:text-faint focus:border-ink";
 
 /** "downloading 40%", "unpacking", "installing" while AGENTCode installs a tool itself. */
 function progressText(tool: string): string | null {
@@ -534,7 +534,7 @@ function InlineSection() {
               setLimitText((Number.isFinite(usd) && usd >= 0 ? usd : dailyLimitUsd).toFixed(2));
             }}
             onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-            className="h-full w-20 bg-transparent px-1.5 text-ink outline-none"
+            className="own-focus h-full w-20 bg-transparent px-1.5 text-ink outline-none"
           />
         </span>
         <span className="text-[13px] text-muted">

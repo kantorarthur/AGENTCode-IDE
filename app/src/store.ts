@@ -374,6 +374,9 @@ export function skillInstructions(skillIds: string[], catalog: SkillInfo[]): str
   return texts.length === 0 ? "" : `# Skills for this agent\n\nFollow these rules in this project.\n\n${texts.join("\n\n---\n\n")}\n`;
 }
 
+/** What OpenCode sends with every request besides the prompt: its instructions and tools. */
+const OPENCODE_OVERHEAD_TOKENS = 11_000;
+
 type ModelLists = { chatgptModels: ModelOption[]; localModels: ModelOption[]; opencodeModels: ModelOption[] };
 
 /** Every model the user can run right now, across providers; open-source models first, then
@@ -707,10 +710,22 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       try {
-        // Only Anthropic models are billed per token; ChatGPT runs use the plan allowance.
-        const billed = ANTHROPIC_MODELS.some((option) => option.id === agent.model);
-        const tokenCount = await api.countPromptTokens(projectRoot, billed ? agent.model : ANTHROPIC_MODELS[0]!.id, prompt);
-        const forecast = billed ? await api.forecast(projectRoot, agent.model, prompt, tokenCount.tokens) : null;
+        // Billed per token: Claude models, and OpenCode's with the prices from its catalog. ChatGPT
+        // runs use the plan; models on the user's own server are free.
+        const claude = ANTHROPIC_MODELS.some((option) => option.id === agent.model);
+        const opencode = agent.provider === OPENCODE_PROVIDER ? get().opencodeModels.find((option) => option.id === agent.model) : undefined;
+        const tokenCount = await api.countPromptTokens(projectRoot, claude ? agent.model : ANTHROPIC_MODELS[0]!.id, prompt);
+        const forecast = claude
+          ? await api.forecast(projectRoot, agent.model, prompt, tokenCount.tokens)
+          : opencode?.inputCost !== undefined && opencode.outputCost !== undefined
+            ? await api.forecast(projectRoot, agent.model, prompt, tokenCount.tokens, {
+                // OpenCode's instructions and tools, measured on the wire; caching varies by provider,
+                // so none is assumed (the estimate errs high until there are past runs).
+                overhead_tokens: OPENCODE_OVERHEAD_TOKENS,
+                prompt_cache: false,
+                pricing: { input_per_million: opencode.inputCost, output_per_million: opencode.outputCost },
+              })
+            : null;
         set({ tokenCount, forecasts: forecast ? { [forecast.model]: forecast } : {} });
       } catch (error) {
         set({ alert: errorText(error) });

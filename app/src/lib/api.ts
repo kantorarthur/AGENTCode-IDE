@@ -130,6 +130,12 @@ export interface LintResult {
   issues: LintIssue[];
 }
 
+export interface ForecastAgent {
+  overhead_tokens?: number;
+  prompt_cache?: boolean;
+  pricing?: { input_per_million: number; output_per_million: number };
+}
+
 export interface Forecast {
   model: string;
   task_kind: string;
@@ -522,8 +528,10 @@ export const api = {
   scanProject: (root: string, profilesDir: string) => core<ProjectScan>("project.scan", { root, profiles_dir: profilesDir }),
   lintPrompt: (prompt: string, languages: string[], extensions: string[], knownFiles: string[]) =>
     core<LintResult>("prompt.lint", { prompt, languages, extensions, known_files: knownFiles }),
-  forecast: (root: string, model: string, prompt: string, promptTokens: number) =>
-    core<Forecast>("forecast.run", { root, model, prompt, prompt_tokens: promptTokens }),
+  /** `agent`: the agent's own tokens in every request, whether its provider caches context, and
+   *  prices for models the core has no price list for (OpenCode's). */
+  forecast: (root: string, model: string, prompt: string, promptTokens: number, agent: ForecastAgent = {}) =>
+    core<Forecast>("forecast.run", { root, model, prompt, prompt_tokens: promptTokens, ...agent }),
   skillsCatalog: () => core<{ skills: SkillInfo[] }>("skills.catalog"),
   skillsInstalled: (root: string) => core<{ installed: string[] }>("skills.installed", { root }),
   applySkills: (root: string, enabled: string[], cxxStandard: string) =>

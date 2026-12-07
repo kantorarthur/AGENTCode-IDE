@@ -281,7 +281,7 @@ async fn turn(mut command: Command, job: &Run, stop: &mut oneshot::Receiver<()>,
         (None, true) if !success => "OpenCode stopped without an answer.".to_string(),
         _ => state.text.clone(),
     };
-    report(Event::Result { success, text, input_tokens: state.input_tokens, output_tokens: state.output_tokens, cost_usd: state.cost });
+    report(Event::Result { success, text, input_tokens: state.input_tokens, output_tokens: state.output_tokens, cost_usd: state.cost, requests: state.steps.max(1) });
     Ok(())
 }
 
@@ -294,6 +294,8 @@ struct TurnState {
     input_tokens: u64,
     output_tokens: u64,
     cost: f64,
+    /// Requests the model answered: one per step.
+    steps: u32,
     error: Option<String>,
 }
 
@@ -327,6 +329,7 @@ impl TurnState {
                 self.input_tokens += tokens["input"].as_u64().unwrap_or(0) + tokens["cache"]["read"].as_u64().unwrap_or(0);
                 self.output_tokens += tokens["output"].as_u64().unwrap_or(0) + tokens["reasoning"].as_u64().unwrap_or(0);
                 self.cost += part["cost"].as_f64().unwrap_or(0.0);
+                self.steps += 1;
             }
             "error" => {
                 let error = &event["error"];
@@ -463,6 +466,7 @@ openrouter/qwen/qwen3-embedding
         assert_eq!(state.text, "Done: heapsort.py sorts in place.\nIt is O(n log n).");
         assert_eq!((state.input_tokens, state.output_tokens), (1300, 55));
         assert!((state.cost - 0.0032).abs() < 1e-9);
+        assert_eq!(state.steps, 2);
 
         state.read(r#"{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"Cannot connect to API: ECONNREFUSED"}}}"#, &mut |event| events.push(event));
         assert_eq!(state.error.as_deref(), Some("Cannot connect to API: ECONNREFUSED"));

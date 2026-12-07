@@ -6,7 +6,7 @@ import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
 
-const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
+const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none own-focus placeholder:text-faint focus:border-ink";
 
 /** Deploys a new agent (name, model, skills), or changes the skills of an existing one. */
 export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () => void }) {

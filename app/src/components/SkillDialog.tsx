@@ -4,7 +4,7 @@ import type { SkillInfo } from "../lib/api";
 import { useStore } from "../store";
 import { PrimaryButton } from "./ui";
 
-const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-ink";
+const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none own-focus placeholder:text-faint focus:border-ink";
 
 /** Shows what a skill adds to an agent's instructions, and edits it. Without a skill it adds a new one.
  * Built-in skills can be edited and reset; the user's own can be deleted. */
@@ -110,7 +110,7 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
               rows={16}
               spellCheck={false}
               placeholder={"# Rules\n- No dynamic allocation after start-up.\n- Every function returns an error code; check it."}
-              className="min-h-64 flex-1 resize-y rounded-[4px] border border-rule bg-paper/60 px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[13px] leading-[1.65] text-ink outline-none placeholder:text-faint focus:border-ink"
+              className="own-focus min-h-64 flex-1 resize-y rounded-[4px] border border-rule bg-paper/60 px-4 py-3 [font-variant-ligatures:none] font-[family-name:var(--font-mono)] text-[13px] leading-[1.65] text-ink outline-none own-focus placeholder:text-faint focus:border-ink"
             />
           </label>
           <p className="text-[13px] leading-[1.7] text-muted">
