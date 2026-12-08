@@ -161,20 +161,26 @@ impl TerminalManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use serde_json::Value;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
+    // The shell tests run on Unix only (they start /bin/sh); so does what records their events.
+    #[cfg(unix)]
     #[derive(Default)]
     struct Recorder {
         events: Mutex<Vec<(String, Value)>>,
     }
 
+    #[cfg(unix)]
     impl RunEvents for Recorder {
         fn emit(&self, event: &str, payload: Value) {
             self.events.lock().unwrap().push((event.to_string(), payload));
         }
     }
 
+    #[cfg(unix)]
     impl Recorder {
         fn output(&self) -> String {
             self.events

@@ -1278,6 +1278,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
     async fn wait_for_event(recorder: &Recorder, what: impl Fn(&str, &Value) -> bool) -> Value {
         for _ in 0..1200 {
             if let Some((_, payload)) = recorder.events.lock().unwrap().iter().find(|(event, payload)| what(event, payload)) {

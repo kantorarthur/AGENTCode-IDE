@@ -675,6 +675,7 @@ pub async fn run_verification(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::Mutex;
 
     fn step(id: &str, needs: &[&str]) -> PlannedStep {
@@ -719,6 +720,8 @@ mod tests {
         assert_eq!(plan[1].group, "Project");
     }
 
+    // For the tests that run real processes, which are Unix only.
+    #[cfg(unix)]
     async fn test_context() -> Option<(Arc<RunContext>, watch::Sender<bool>, PathBuf)> {
         let core_path = crate::core_bridge::locate_core()?;
         let core = Arc::new(CoreBridge::spawn(core_path).await.ok()?);

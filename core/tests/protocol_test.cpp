@@ -16,7 +16,7 @@ TEST(Protocol, AnswersWithMatchingId)
     CoreService service;
     const json response = service.handle({{"id", 7}, {"method", "core.info"}});
     EXPECT_EQ(response["id"], 7);
-    EXPECT_EQ(response["result"]["version"], coreVersion);
+    EXPECT_EQ(response["result"]["version"].get<std::string>(), coreVersion);
 }
 
 TEST(Protocol, ReportsErrors)
