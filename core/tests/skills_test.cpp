@@ -52,7 +52,8 @@ protected:
         root = fs::temp_directory_path() / "agentcore_skills_test";
         fs::remove_all(root);
         fs::create_directories(root);
-        std::ofstream(root / "CLAUDE.md") << "# Notes\nKeep me.\n";
+        // Binary, so Windows writes the same bytes as everywhere else (no \r\n).
+        std::ofstream(root / "CLAUDE.md", std::ios::binary) << "# Notes\nKeep me.\n";
     }
 
     void TearDown() override
