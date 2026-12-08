@@ -50,7 +50,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_THE_PUBLIC_KEY_FROM_TAURI_SIGNER_GENERATE",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJDRjcyODM3NTNFNEIzRjMKUldUenMrUlROeWozdkQ2dk9WMkN3YWQ4T0pKSDhMQlo1aEk5WVhLLzVVMXpIU2pOek5KcUt1TloK",
       "endpoints": [
         "https://github.com/kantorarthur/AGENTCode-IDE/releases/latest/download/latest.json"
       ],
