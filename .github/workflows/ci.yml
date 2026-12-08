@@ -1,0 +1,132 @@
+# Every push and pull request: the C++ core's tests (GCC, Clang and MSVC), the Rust backend's tests
+# and clippy, the interface's type check and build, and the interface suites.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Core (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC
+            os: ubuntu-24.04
+            cxx: g++
+          - name: Clang
+            os: ubuntu-24.04
+            cxx: clang++
+          - name: MSVC
+            os: windows-latest
+            cxx: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DAGENTCORE_BUILD_BENCHMARKS=OFF ${{ matrix.cxx && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }}
+      - name: Build
+        run: cmake --build core/build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir core/build --build-config Release --output-on-failure
+
+  app-linux:
+    name: App (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config clangd gdb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Core for the app
+        working-directory: app
+        run: npm run build:core
+      - name: Interface type check and build
+        working-directory: app
+        run: npm run build
+      - name: Backend tests
+        working-directory: app/src-tauri
+        run: cargo test
+      - name: Clippy
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Interface test tools
+        working-directory: app
+        run: |
+          npm install -g pyright
+          python3 -m pip install -r tests/ui/requirements.txt
+          python3 -m playwright install --with-deps chromium
+      - name: Interface tests
+        working-directory: app
+        run: npm run test:ui
+      - name: Screenshots of the interface tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: app/tests/ui/screenshots
+          if-no-files-found: ignore
+
+  app-windows:
+    name: App (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Core for the app
+        working-directory: app
+        run: npm run build:core
+      - name: Interface type check and build
+        working-directory: app
+        run: npm run build
+      - name: Clippy (Windows code paths)
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets -- -D warnings

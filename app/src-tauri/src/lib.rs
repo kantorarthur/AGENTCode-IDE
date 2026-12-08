@@ -108,7 +108,9 @@ async fn count_prompt_tokens(state: State<'_, AppState>, project_root: String, m
 #[tauri::command]
 async fn start_agent(app: AppHandle, state: State<'_, AppState>, args: StartAgentArgs) -> Result<StartedAgent, String> {
     let core = state.core()?;
-    state.agents.clone().start(app, core, state.chatgpt.clone(), args).await
+    let tab_id = args.tab_id.clone();
+    log::info!("Agent {tab_id} starts on {} ({}){}", args.provider, args.model, if args.plan_only { ", plan only" } else { "" });
+    state.agents.clone().start(app, core, state.chatgpt.clone(), args).await.inspect_err(|error| log::warn!("Agent {tab_id} did not start: {error}"))
 }
 
 #[tauri::command]
@@ -382,7 +384,9 @@ fn read_external_file(path: String) -> Result<String, String> {
 /// Returns "terminal", "page" or "installed".
 #[tauri::command]
 async fn install_tool(app: AppHandle, state: State<'_, AppState>, tool: String, version: Option<String>) -> Result<String, String> {
-    match toolchain::install(&tool, version.as_deref(), Arc::new(app.clone())).await? {
+    log::info!("Installing {tool}{}", version.as_deref().map(|version| format!(" {version}")).unwrap_or_default());
+    let outcome = toolchain::install(&tool, version.as_deref(), Arc::new(app.clone())).await.inspect_err(|error| log::warn!("Installing {tool} failed: {error}"))?;
+    match outcome {
         toolchain::InstallOutcome::Terminal => Ok("terminal".into()),
         toolchain::InstallOutcome::Installed => {
             if let Ok(context) = lsp_context(&app, &state) {
@@ -720,16 +724,57 @@ async fn discard_agent(state: State<'_, AppState>, project_root: String, tab_id:
     cleanup_tab(&root, &tab_id).await
 }
 
+/// AGENTCode.log in the app's log folder (Settings > About opens it), for bug reports. It records
+/// what the app did and what failed, never keys or the text of files and prompts. Kept to three
+/// files of 5 MB.
+fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+    tauri_plugin_log::Builder::new()
+        .clear_targets()
+        .targets([
+            Target::new(TargetKind::Stdout),
+            Target::new(TargetKind::LogDir { file_name: Some("AGENTCode".into()) }),
+        ])
+        .level(log::LevelFilter::Info)
+        // Libraries that log every request stay at warnings.
+        .level_for("reqwest", log::LevelFilter::Warn)
+        .level_for("hyper", log::LevelFilter::Warn)
+        .level_for("tao", log::LevelFilter::Warn)
+        .max_file_size(5_000_000)
+        .rotation_strategy(RotationStrategy::KeepSome(3))
+        .build()
+}
+
+/// Opens the folder with AGENTCode.log, for attaching it to a bug report.
+#[tauri::command]
+fn open_log_folder(app: AppHandle) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let folder = app.path().app_log_dir().map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let text = folder.to_string_lossy().into_owned();
+    app.opener().open_path(&text, None::<&str>).map_err(|error| format!("Cannot open {text}: {error}"))?;
+    Ok(text)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First, so the other plugins' start-up is in the log too.
+        .plugin(log_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            log::info!("AGENTCode {} on {} {}", env!("AGENTCODE_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             let core = match core_bridge::locate_core() {
                 Some(path) => tauri::async_runtime::block_on(CoreBridge::spawn(path)).map(Arc::new),
                 None => Err("agentcore was not found. Build it with `npm run build:core`.".to_string()),
             };
+            if let Err(error) = &core {
+                log::error!("The core did not start: {error}");
+            }
             let data_directory = app.path().app_data_dir().map_err(|error| error.to_string())?;
             let profiles_directory = data_directory.join("profiles");
             let _ = std::fs::create_dir_all(&profiles_directory);
@@ -792,6 +837,7 @@ pub fn run() {
             terminal_close,
             reset_agent_changes,
             undo_outside_scope,
+            open_log_folder,
             agents_load,
             agents_save,
             profile_open,

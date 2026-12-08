@@ -1,0 +1,98 @@
+# Pushing a tag such as v0.1.0 builds the Windows and Linux installers, signs the update files
+# and puts everything in a draft GitHub release. Check the draft, then publish it: from then on
+# installed copies see the new version (they read releases/latest/download/latest.json).
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           the private key from `npx tauri signer generate`
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installers:
+    name: Installers (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          # The oldest supported Ubuntu, so the AppImage and .deb run on older distributions too.
+          - name: Linux
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the version in app/package.json
+        shell: bash
+        run: |
+          version="v$(node -p "require('./app/package.json').version")"
+          if [ "$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::The tag is ${GITHUB_REF_NAME} but app/package.json says ${version}. Change the version there first."
+            exit 1
+          fi
+
+      - name: Updates are signed with the project's key
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if grep -q "REPLACE_WITH_THE_PUBLIC_KEY" app/src-tauri/tauri.conf.json; then
+            echo "::error::Put the public key from 'npx tauri signer generate' in app/src-tauri/tauri.conf.json (plugins.updater.pubkey)."
+            exit 1
+          fi
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret to the repository."
+            exit 1
+          fi
+
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y g++-13 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config
+          # The core needs C++23.
+          echo "CC=gcc-13" >> "$GITHUB_ENV"
+          echo "CXX=g++-13" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Install
+        working-directory: app
+        run: npm ci
+
+      # beforeBuildCommand builds the core and the interface.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          args: --config src-tauri/tauri.release.conf.json
+          tagName: ${{ github.ref_name }}
+          releaseName: AGENTCode ${{ github.ref_name }}
+          releaseBody: |
+            See [CHANGELOG.md](https://github.com/kantorarthur/AGENTCode-IDE/blob/${{ github.ref_name }}/CHANGELOG.md) for what changed.
+
+            **Windows:** the installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose "More info", then "Run anyway".
+            **Linux:** the AppImage updates itself; the .deb and .rpm are updated by downloading the new package.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true

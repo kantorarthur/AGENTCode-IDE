@@ -33,7 +33,7 @@ import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, t
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, type ModelOption } from "./lib/models";
 
 /** The tabs of the Settings dialog. */
-export type SettingsTab = "agents" | "skills" | "appearance" | "shortcuts" | "toolchain" | "languages";
+export type SettingsTab = "agents" | "skills" | "appearance" | "shortcuts" | "toolchain" | "languages" | "about";
 
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
 

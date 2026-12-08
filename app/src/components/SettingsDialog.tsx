@@ -3,6 +3,7 @@ import { api, errorText, type ProfileSummary, type ToolStatus, type ToolUpdate }
 import { restartServersOf, useLspStore } from "../lib/lsp";
 import { useInlineStore } from "../lib/inline";
 import { formatUsd, LOCAL_SERVERS } from "../lib/models";
+import { APP_VERSION, useUpdates } from "../lib/updates";
 import {
   bindingFromEvent,
   bindingProblem,
@@ -371,6 +372,92 @@ function SkillsSection() {
         </>
       )}
       {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
+    </section>
+  );
+}
+
+const REPOSITORY = "https://github.com/kantorarthur/AGENTCode-IDE";
+
+/** The version, updates, the log file for bug reports, and where the project lives. */
+function AboutSection() {
+  const { status, version, error, checkedAt, checkNow, install } = useUpdates();
+  const [logFolder, setLogFolder] = useState<string | null>(null);
+  const [logError, setLogError] = useState<string | null>(null);
+  const open = (url: string) => void api.openGithubPage(url).catch((reason: unknown) => setLogError(errorText(reason)));
+
+  const updateText =
+    status === "checking"
+      ? "Checking…"
+      : status === "latest"
+        ? "You have the latest version."
+        : status === "available"
+          ? `AGENTCode ${version} is available.`
+          : status === "downloading"
+            ? `Downloading ${version}…`
+            : status === "failed"
+              ? (error ?? "The last check failed.")
+              : "AGENTCode looks for a new version when it starts and every few hours.";
+
+  return (
+    <section className="flex flex-col gap-3 px-6 py-5">
+      <SectionLabel tone="ink">AGENTCode</SectionLabel>
+      <div className="flex items-baseline gap-3">
+        <span className="font-[family-name:var(--font-mono)] text-[22px] font-medium text-ink">{APP_VERSION}</span>
+        <span className="text-[13px] text-muted">MIT License · © 2026 Arthur Kantor</span>
+      </div>
+
+      <SectionLabel tone="ink">Updates</SectionLabel>
+      <div className="flex items-center gap-4">
+        <p className={`flex-1 text-[13.5px] leading-[1.6] ${status === "failed" ? "text-signal" : "text-soft"}`}>
+          {updateText}
+          {checkedAt && status !== "checking" && <span className="text-faint"> Checked {new Date(checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}.</span>}
+        </p>
+        {status === "available" ? (
+          <PrimaryButton className="min-w-44" onClick={() => void install()}>
+            Install and restart
+          </PrimaryButton>
+        ) : (
+          <OutlineButton disabled={status === "checking" || status === "downloading"} onClick={() => void checkNow()}>
+            Check for updates
+          </OutlineButton>
+        )}
+      </div>
+
+      <SectionLabel tone="ink">Log file</SectionLabel>
+      <div className="flex items-center gap-4">
+        <p className="flex-1 text-[13.5px] leading-[1.6] text-soft">
+          AGENTCode.log records what the app did and what failed, never your keys or the text of your files. Attach it when you report a bug.
+          {logFolder && <span className="mt-1 block font-[family-name:var(--font-mono)] text-[12.5px] break-all text-muted select-text">{logFolder}</span>}
+          {logError && <span className="mt-1 block text-signal">{logError}</span>}
+        </p>
+        <OutlineButton
+          onClick={() =>
+            void api
+              .openLogFolder()
+              .then((folder) => {
+                setLogFolder(folder);
+                setLogError(null);
+              })
+              .catch((reason: unknown) => setLogError(errorText(reason)))
+          }
+        >
+          Open log folder
+        </OutlineButton>
+      </div>
+
+      <SectionLabel tone="ink">Project</SectionLabel>
+      <div className="flex flex-wrap gap-x-5 gap-y-2">
+        {[
+          { label: "Source code", url: REPOSITORY },
+          { label: "Report a bug", url: `${REPOSITORY}/issues/new` },
+          { label: "Release notes", url: `${REPOSITORY}/releases` },
+          { label: "Report a security problem", url: `${REPOSITORY}/security/advisories/new` },
+        ].map((link) => (
+          <button key={link.label} className="label !text-[11.5px] !text-signal hover:underline" onClick={() => open(link.url)}>
+            {link.label}
+          </button>
+        ))}
+      </div>
     </section>
   );
 }
@@ -820,12 +907,13 @@ function ShortcutsSection() {
 }
 
 const TABS: { id: SettingsTab; label: string }[] = [
-  { id: "agents", label: "Agents & API keys" },
+  { id: "agents", label: "Agents & keys" },
   { id: "skills", label: "Skills" },
   { id: "appearance", label: "Appearance" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "toolchain", label: "Toolchain" },
   { id: "languages", label: "Languages" },
+  { id: "about", label: "About" },
 ];
 
 const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = {
@@ -840,6 +928,7 @@ const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = {
   shortcuts: () => <ShortcutsSection />,
   toolchain: () => <ToolchainSection />,
   languages: () => <ProfilesSection />,
+  about: () => <AboutSection />,
 };
 
 export function SettingsDialog() {
@@ -871,7 +960,7 @@ export function SettingsDialog() {
 
         {/* One button per group of settings, in the style of the theme switch. */}
         <div className="border-b border-rule px-6 pb-4">
-          <div role="tablist" aria-label="Settings" className="grid grid-cols-6 overflow-hidden rounded-[4px] border border-rule">
+          <div role="tablist" aria-label="Settings" className="grid grid-cols-7 overflow-hidden rounded-[4px] border border-rule">
             {TABS.map((option, index) => {
               const selected = tab === option.id;
               return (

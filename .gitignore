@@ -9,6 +9,8 @@ app/dist/
 app/src-tauri/target/
 app/src-tauri/binaries/
 app/src-tauri/gen/
+app/tests/ui/screenshots/
+__pycache__/
 
 # Local data the IDE writes into projects
 .agentic_ide/

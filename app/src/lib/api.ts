@@ -591,6 +591,8 @@ export const api = {
   pullGithub: (projectRoot: string, tabId: string, agent: string, title: string, body: string) => invoke<PullRecord>("pull_github", { projectRoot, tabId, agent, title, body }),
   pullHistory: (projectRoot: string) => invoke<PullRecord[]>("pull_history", { projectRoot }),
   openGithubPage: (url: string) => invoke<void>("open_github_page", { url }),
+  /** Opens the folder with AGENTCode.log; returns its path. */
+  openLogFolder: () => invoke<string>("open_log_folder"),
   backlogStatus: (projectRoot: string) => invoke<BacklogStatus>("backlog_status", { projectRoot }),
   backlogInit: (projectRoot: string, name: string) => invoke<void>("backlog_init", { projectRoot, name }),
   backlogTasks: (projectRoot: string) => invoke<BacklogTask[]>("backlog_tasks", { projectRoot }),

@@ -113,6 +113,13 @@ pub struct AgentManager {
 }
 
 fn emit(app: &AppHandle, tab_id: &str, kind: &str, payload: Value) {
+    // What happened to each agent, never what it was asked or answered.
+    match kind {
+        "error" => log::warn!("Agent {tab_id}: {}", payload.as_str().unwrap_or_default()),
+        "exited" => log::info!("Agent {tab_id} exited with {}", payload["code"]),
+        "stopped" => log::info!("Agent {tab_id} stopped"),
+        _ => {}
+    }
     let _ = app.emit(
         "agent-event",
         AgentEvent {

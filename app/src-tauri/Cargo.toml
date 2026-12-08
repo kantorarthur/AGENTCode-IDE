@@ -4,6 +4,8 @@ name = "agentic-ide"
 version = "0.1.0"
 description = "An IDE for running AI coding agents on projects in any language"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/kantorarthur/AGENTCode-IDE"
 rust-version = "1.82"
 
 [lib]
@@ -24,6 +26,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 which = "7"
 tauri-plugin-opener = "2"
+tauri-plugin-log = "2"
+log = "0.4"
 jsonwebtoken = "9"
 sha2 = "0.10"
 base64 = "0.22"
@@ -34,6 +38,11 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 portable-pty = "0.9"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
+
+# Updates install themselves on desktop only.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [profile.release]
 codegen-units = 1

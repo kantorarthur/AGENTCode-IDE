@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to AGENTCode are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0]
+
+The first public release, for Windows and Linux.
+
+### Agents
+
+- Named agents, each in its own git worktree, with a chat that continues the same conversation.
+- Open-source agents on your own computer through Ollama or LM Studio (with a one-click fix for Ollama's small default context), or on open-source models in the cloud through OpenCode with an OpenRouter, DeepSeek, Gemini or Mistral key.
+- Claude agents with an Anthropic API key, and ChatGPT agents on your ChatGPT plan through Codex.
+- The files and folders an agent may change, chosen per agent; changes it makes anywhere else are undone.
+- Skills: rules added to one agent's instructions. Edit them, add your own, remove one from a single agent or delete it everywhere.
+- Agent details on right click: model, tokens used, cost, messages, worktree and branch; delete an agent from there.
+- Cost forecast before you send, from the prompt's exact token count and the history of real runs.
+- Warnings when a model is too small for agent work or an agent seems stuck.
+
+### Reviewing changes
+
+- Every change is built, tested and linted automatically with the steps of the project's languages.
+- Pull requests on one screen; another agent can review one, with problems marked on the line; merge locally or push to GitHub.
+- Tasks from a Backlog.md backlog, given to an agent in one click.
+
+### Editor
+
+- Language servers that install themselves (clangd, rust-analyzer, basedpyright, gopls, jdtls), with a full-screen warning when one is missing.
+- Optional AI inline suggestions.
+- Build and Run, a debugger (lldb-dap, GDB, debugpy, delve) and an integrated terminal.
+- Language profiles for C/C++, Rust, Python, JavaScript/TypeScript, Go and Java, editable in the app.
+
+### App
+
+- Automatic updates from GitHub Releases, signed.
+- A log file to attach to bug reports (Settings > About > Open log folder).
+
+[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kantorarthur/AGENTCode-IDE/releases/tag/v0.1.0

@@ -400,6 +400,9 @@ fn lsp_folder(project_root: &Path, key: &str) -> PathBuf {
 }
 
 fn emit_status(events: &Arc<dyn LspEvents>, key: &str, name: &str, status: &str, message: &str) {
+    if status == "crashed" {
+        log::warn!("Language server {name} stopped working: {message}");
+    }
     events.emit("lsp-status", json!({ "server": key, "name": name, "status": status, "message": message }));
 }
 
