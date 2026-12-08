@@ -44,3 +44,9 @@ python3 tests/ui/make_demo_gif.py /tmp/agentcode-demo ../docs/demo.gif
 `record_demo.py` drives the interface like a user, with a drawn cursor, and saves the page's frames
 and a timeline of the clicks; `make_demo_gif.py` adds the zooms, plays the slow parts faster and
 encodes the GIF with ffmpeg.
+
+The screenshots in `docs/screenshots/` (one per highlight in the README) are taken the same way:
+
+```bash
+python3 tests/ui/shoot_readme.py ../docs/screenshots
+```
