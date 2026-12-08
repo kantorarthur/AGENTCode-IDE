@@ -73,6 +73,13 @@ export interface AgentTab {
   hiddenSkills: string[];
   /** Files it changed outside its scope that were put back, told to it with the next message. */
   undoneOutside: string[];
+  /** When it was deployed (ms); null for agents saved before this was kept. */
+  createdAt: number | null;
+  /** Everything it used in all its answers (inputTokens/outputTokens are the last answer's). */
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  /** Answers it finished, failed ones included. */
+  runs: number;
   messages: ChatMessage[];
   model: string;
   prompt: string;
@@ -323,6 +330,10 @@ interface SavedAgent {
   scopeSent?: string[];
   hiddenSkills?: string[];
   undoneOutside?: string[];
+  createdAt?: number | null;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  runs?: number;
   messages: ChatMessage[];
   costUsd: number | null;
   pullSince?: number;
@@ -339,6 +350,10 @@ function newTab(agent: SavedAgent): AgentTab {
     scopeSent: agent.scopeSent ?? (agent.started ? (agent.scope ?? []) : []),
     hiddenSkills: agent.hiddenSkills ?? [],
     undoneOutside: agent.undoneOutside ?? [],
+    createdAt: agent.createdAt ?? agent.messages[0]?.at ?? null,
+    totalInputTokens: agent.totalInputTokens ?? 0,
+    totalOutputTokens: agent.totalOutputTokens ?? 0,
+    runs: agent.runs ?? 0,
     prompt: "",
     status: "idle",
     inputTokens: 0,
@@ -367,8 +382,8 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, messages, costUsd, pullSince, taskId } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, messages, costUsd, pullSince, taskId };
+  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId };
 }
 
 /** Skills turned on or off during a conversation: the agent is told with the next message, since
@@ -812,6 +827,7 @@ export const useStore = create<State>((set, get) => {
         model,
         skills,
         scope: normalizeScope(scope),
+        createdAt: Date.now(),
         sessionId: newSessionId(),
         threadId: null,
         started: false,
@@ -1390,9 +1406,12 @@ export const useStore = create<State>((set, get) => {
         const result = event.payload as RunResult;
         agentReply(event.tabId, result.text, null, !result.success);
         const verify = result.success && get().settings.verifyOnFinish;
-        updateTab(event.tabId, () => ({
+        updateTab(event.tabId, (tab) => ({
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
+          totalInputTokens: tab.totalInputTokens + result.inputTokens,
+          totalOutputTokens: tab.totalOutputTokens + result.outputTokens,
+          runs: tab.runs + 1,
           turns: result.turns,
           resultText: result.text,
           status: result.success ? (verify ? "verifying" : "done") : "failed",
@@ -1433,9 +1452,12 @@ export const useStore = create<State>((set, get) => {
         const input = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
         agentReply(event.tabId, message.result ?? "", message.total_cost_usd ?? null, Boolean(message.is_error));
         const verify = !message.is_error && get().settings.verifyOnFinish;
-        updateTab(event.tabId, () => ({
+        updateTab(event.tabId, (tab) => ({
           inputTokens: input,
           outputTokens: usage.output_tokens ?? 0,
+          totalInputTokens: tab.totalInputTokens + input,
+          totalOutputTokens: tab.totalOutputTokens + (usage.output_tokens ?? 0),
+          runs: tab.runs + 1,
           turns: message.num_turns ?? 0,
           resultText: message.result ?? "",
           status: message.is_error ? "failed" : verify ? "verifying" : "done",

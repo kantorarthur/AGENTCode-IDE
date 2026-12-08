@@ -11,10 +11,11 @@ import { ScopeChips, ScopeDialog } from "./ScopeDialog";
 import { SkillDialog } from "./SkillDialog";
 import { Dropdown, MenuItem, MenuRule } from "./ui";
 import { MessageText } from "./AgentChat";
+import { AgentContextMenu, AgentDetails } from "./AgentDetails";
 
 const needsAttention = (tab: AgentTab) => isBusy(tab) || agentState(tab).pill !== null;
 
-function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolean; onSelect: () => void }) {
+function AgentRow({ tab, selected, onSelect, onMenu }: { tab: AgentTab; selected: boolean; onSelect: () => void; onMenu: (at: { x: number; y: number }) => void }) {
   const chatgptModels = useStore((state) => state.chatgptModels);
   const localModels = useStore((state) => state.localModels);
   const opencodeModels = useStore((state) => state.opencodeModels);
@@ -31,6 +32,17 @@ function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolea
         role="option"
         aria-selected={selected}
         onClick={onSelect}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onMenu({ x: event.clientX, y: event.clientY });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            const box = event.currentTarget.getBoundingClientRect();
+            onMenu({ x: box.left + 24, y: box.bottom - 4 });
+          }
+        }}
         title={[`${tab.name} · ${modelLabel({ chatgptModels, localModels, opencodeModels }, tab.model)}`, skills.length > 0 ? `Skills: ${skills.join(", ")}` : "No skills", `Works on: ${works}`].join("\n")}
         className={`mx-2 my-px flex w-[calc(100%-16px)] items-start gap-2.5 rounded-[6px] px-2.5 py-[9px] text-left transition ${selected ? "bg-sunk" : "hover:bg-sunk/60"}`}
       >
@@ -62,6 +74,11 @@ export function RunPanel({ width }: { width: number }) {
   const projectRoot = useStore((state) => state.projectRoot);
   const setDeployOpen = useUiStore((state) => state.setDeployOpen);
   const [attentionOnly, setAttentionOnly] = useState(false);
+  // The right-click menu of an agent, and the agent whose details are open.
+  const [menu, setMenu] = useState<{ tabId: string; at: { x: number; y: number } } | null>(null);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
+  const menuTab = menu ? tabs.find((tab) => tab.id === menu.tabId) : undefined;
+  const detailsTab = detailsId ? tabs.find((tab) => tab.id === detailsId) : undefined;
 
   const shown = attentionOnly ? tabs.filter(needsAttention) : tabs;
   const selectedAgent = tabs.find((tab) => tab.id === activeTabId) ?? null;
@@ -103,7 +120,7 @@ export function RunPanel({ width }: { width: number }) {
         ) : (
           <ul role="listbox" aria-label="Select agent" className="flex flex-col">
             {shown.map((tab) => (
-              <AgentRow key={tab.id} tab={tab} selected={tab.id === activeTabId} onSelect={() => selectTab(tab.id)} />
+              <AgentRow key={tab.id} tab={tab} selected={tab.id === activeTabId} onSelect={() => selectTab(tab.id)} onMenu={(at) => setMenu({ tabId: tab.id, at })} />
             ))}
           </ul>
         )}
@@ -119,6 +136,8 @@ export function RunPanel({ width }: { width: number }) {
           {tabs.length} agent{tabs.length === 1 ? "" : "s"} ·<span className="readout font-medium">{formatUsd(total)}</span>
         </div>
       )}
+      {menu && menuTab && <AgentContextMenu tab={menuTab} at={menu.at} onDetails={() => setDetailsId(menuTab.id)} onClose={() => setMenu(null)} />}
+      {detailsTab && <AgentDetails tab={detailsTab} onClose={() => setDetailsId(null)} />}
     </aside>
   );
 }

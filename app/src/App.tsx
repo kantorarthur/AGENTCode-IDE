@@ -17,6 +17,7 @@ import { StatusBar } from "./components/StatusBar";
 import { QuickOpen } from "./components/QuickOpen";
 import { AgentDialog } from "./components/AgentDialog";
 import { SkillDialog } from "./components/SkillDialog";
+import { MissingToolsDialog } from "./components/LanguageServers";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { PullRequests } from "./components/PullRequests";
@@ -205,6 +206,7 @@ function AppShell() {
       <QuickOpen />
       {deployOpen && <AgentDialog onClose={() => setDeployOpen(false)} />}
       {newSkillOpen && <SkillDialog onClose={() => setNewSkillOpen(false)} />}
+      <MissingToolsDialog />
       <Alert />
     </div>
   );
