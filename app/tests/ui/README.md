@@ -28,3 +28,19 @@ A suite is a script named `test_*.py` that prints one `PASS <name>` or `FAIL <na
 and exits with 0. Start from a short one such as `test_agent_details.py`: load `mock_agents.js`
 with `page.add_init_script`, override the commands your feature calls, then click through it the
 way a user would (by role and label, not by CSS class).
+
+## The README's demo
+
+`docs/demo.gif` is recorded from the same mocked interface, so it can be made again after the
+interface changes:
+
+```bash
+npm run build
+npx vite preview --port 4173 --strictPort &       # keep it running
+python3 tests/ui/record_demo.py /tmp/agentcode-demo
+python3 tests/ui/make_demo_gif.py /tmp/agentcode-demo ../docs/demo.gif
+```
+
+`record_demo.py` drives the interface like a user, with a drawn cursor, and saves the page's frames
+and a timeline of the clicks; `make_demo_gif.py` adds the zooms, plays the slow parts faster and
+encodes the GIF with ffmpeg.
