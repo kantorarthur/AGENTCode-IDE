@@ -14,7 +14,9 @@ import {
   useShortcuts,
   type ShortcutCommand,
 } from "../lib/shortcuts";
+import type { SkillInfo } from "../lib/api";
 import { useStore, type SettingsTab } from "../store";
+import { SkillDialog } from "./SkillDialog";
 import { OutlineButton, PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass =
@@ -289,6 +291,86 @@ function ProfilesSection() {
           </div>
         ))}
       </div>
+    </section>
+  );
+}
+
+/** Every skill, to edit or delete; deleted built-in skills can be brought back. */
+function SkillsSection() {
+  const catalog = useStore((state) => state.skillCatalog);
+  const builtinSkills = useStore((state) => state.builtinSkills);
+  const userSkills = useStore((state) => state.userSkills);
+  const tabs = useStore((state) => state.tabs);
+  const deleteSkill = useStore((state) => state.deleteSkill);
+  const restoreSkill = useStore((state) => state.restoreSkill);
+  // A skill open in the editor; "new" adds one.
+  const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
+  const isBuiltin = (id: string) => builtinSkills.some((skill) => skill.id === id);
+  const deleted = builtinSkills.filter((skill) => (userSkills.hidden ?? []).includes(skill.id));
+
+  const remove = (skill: SkillInfo) => {
+    const question = isBuiltin(skill.id)
+      ? `Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back here.`
+      : `Delete your skill ${skill.name}? Every agent loses it. This cannot be undone.`;
+    if (window.confirm(question)) {
+      void deleteSkill(skill.id);
+    }
+  };
+
+  return (
+    <section className="flex flex-col gap-3 px-6 py-5">
+      <SectionLabel tone="ink" right={<button className="label ml-auto !text-[11px] !text-signal hover:underline" onClick={() => setViewing("new")}>+ Add skill</button>}>
+        Skills
+      </SectionLabel>
+      <p className="text-[13px] leading-[1.7] text-muted">
+        Rules added to an agent's instructions when it has the skill turned on. A deleted skill disappears from every agent, in every project. To take a skill
+        off one agent only, use its menu on that agent's skills.
+      </p>
+      <div className="flex flex-col">
+        {catalog.length === 0 && <p className="border-t border-rule py-2 text-[13.5px] text-muted">No skills. Add one, or bring back a built-in one below.</p>}
+        {catalog.map((skill) => {
+          const builtin = isBuiltin(skill.id);
+          const using = tabs.filter((tab) => tab.skills.includes(skill.id)).length;
+          return (
+            <div key={skill.id} className="flex items-center gap-3 border-t border-rule py-2">
+              <span className="flex w-52 shrink-0 flex-col">
+                <span className="truncate text-[14px] text-ink">{skill.name}</span>
+                <span className="truncate text-[12.5px] text-muted">
+                  {builtin ? (userSkills.overrides[skill.id] ? "Built-in · edited" : "Built-in") : "Yours"}
+                  {skill.only_for.length > 0 ? " · C/C++ only" : ""}
+                  {using > 0 ? ` · ${using} agent${using === 1 ? "" : "s"} here` : ""}
+                </span>
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-muted" title={skill.summary}>
+                {skill.summary}
+              </span>
+              <button className="label shrink-0 !text-[11px] !text-signal hover:underline" onClick={() => setViewing(skill)}>
+                Edit
+              </button>
+              <button className="label shrink-0 !text-[11px] hover:!text-signal" aria-label={`Delete ${skill.name}`} onClick={() => remove(skill)}>
+                Delete
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {deleted.length > 0 && (
+        <>
+          <SectionLabel tone="ink">Deleted built-in skills</SectionLabel>
+          <div className="flex flex-col">
+            {deleted.map((skill) => (
+              <div key={skill.id} className="flex items-center gap-3 border-t border-rule py-2">
+                <span className="w-52 shrink-0 truncate text-[14px] text-muted">{skill.name}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-faint">{skill.summary}</span>
+                <button className="label shrink-0 !text-[11px] !text-signal hover:underline" onClick={() => void restoreSkill(skill.id)}>
+                  Bring back
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
     </section>
   );
 }
@@ -739,6 +821,7 @@ function ShortcutsSection() {
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "agents", label: "Agents & API keys" },
+  { id: "skills", label: "Skills" },
   { id: "appearance", label: "Appearance" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "toolchain", label: "Toolchain" },
@@ -752,6 +835,7 @@ const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = {
       <InlineSection />
     </>
   ),
+  skills: () => <SkillsSection />,
   appearance: () => <AppearanceSection />,
   shortcuts: () => <ShortcutsSection />,
   toolchain: () => <ToolchainSection />,
@@ -787,7 +871,7 @@ export function SettingsDialog() {
 
         {/* One button per group of settings, in the style of the theme switch. */}
         <div className="border-b border-rule px-6 pb-4">
-          <div role="tablist" aria-label="Settings" className="grid grid-cols-5 overflow-hidden rounded-[4px] border border-rule">
+          <div role="tablist" aria-label="Settings" className="grid grid-cols-6 overflow-hidden rounded-[4px] border border-rule">
             {TABS.map((option, index) => {
               const selected = tab === option.id;
               return (

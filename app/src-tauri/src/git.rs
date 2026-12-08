@@ -352,6 +352,49 @@ pub async fn reset_worktree(worktree: &Path) -> Result<(), String> {
     run_checked("git", &["clean", "-q", "-f", "-d"], worktree).await.map(|_| ())
 }
 
+/// Whether a changed file is inside an agent's files and folders; an empty list is the whole project.
+pub fn in_scope(path: &str, scope: &[String]) -> bool {
+    scope.is_empty()
+        || scope.iter().any(|entry| {
+            let entry = entry.trim_end_matches('/');
+            path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+/// Puts back the files an agent changed outside its files and folders: a changed or deleted file
+/// gets its last accepted text again, a new file is removed. Returns the files put back.
+pub async fn undo_outside_scope(worktree: &Path, scope: &[String]) -> Result<Vec<String>, String> {
+    if scope.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut undone = Vec::new();
+    for file in changed_files(worktree).await? {
+        if in_scope(&file.path, scope) {
+            continue;
+        }
+        // Staged by the agent (git add): unstaged first, so the file is only in the folder.
+        let _ = run("git", &["reset", "-q", "HEAD", "--", &file.path], worktree).await;
+        if run_checked("git", &["cat-file", "-e", &format!("HEAD:{}", file.path)], worktree).await.is_ok() {
+            run_checked("git", &["checkout", "-q", "HEAD", "--", &file.path], worktree).await?;
+        } else {
+            let target = worktree.join(&file.path);
+            tokio::fs::remove_file(&target)
+                .await
+                .map_err(|error| format!("Cannot remove {}: {error}", file.path))?;
+            // Folders the agent made for it go too, as long as they are empty.
+            let mut folder = target.parent();
+            while let Some(current) = folder {
+                if current == worktree || tokio::fs::remove_dir(current).await.is_err() {
+                    break;
+                }
+                folder = current.parent();
+            }
+        }
+        undone.push(file.path);
+    }
+    Ok(undone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,4 +571,42 @@ mod tests {
         remove_worktree(&root, "keeper-1").await.unwrap();
         let _ = tokio::fs::remove_dir_all(root).await;
     }
+    #[test]
+    fn scope_covers_its_folders_and_files() {
+        let scope = vec!["src/net".to_string(), "README.md".to_string()];
+        assert!(in_scope("src/net/socket.cpp", &scope));
+        assert!(in_scope("src/net", &scope));
+        assert!(in_scope("README.md", &scope));
+        assert!(!in_scope("src/network.cpp", &scope), "a folder is not a name prefix");
+        assert!(!in_scope("src/main.cpp", &scope));
+        assert!(!in_scope("docs/README.md", &scope));
+        assert!(in_scope("anything", &[]), "no list is the whole project");
+        assert!(in_scope("src/net/a.cpp", &["src/net/".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn changes_outside_the_scope_are_undone() {
+        let root = temporary_repository("scope").await;
+        let worktree = create_worktree(&root, "scoped-1").await.unwrap();
+        tokio::fs::create_dir_all(worktree.join("docs/notes")).await.unwrap();
+        tokio::fs::write(worktree.join("src/main.cpp"), "int main()\n{\n    return 1;\n}\n").await.unwrap();
+        tokio::fs::write(worktree.join("src/util.hpp"), "#pragma once\n").await.unwrap();
+        tokio::fs::write(worktree.join("docs/notes/plan.md"), "plan\n").await.unwrap();
+        tokio::fs::remove_file(worktree.join("README.md")).await.unwrap();
+        run_checked("git", &["add", "docs"], &worktree).await.unwrap();
+
+        let mut undone = undo_outside_scope(&worktree, &["src".to_string()]).await.unwrap();
+        undone.sort();
+        assert_eq!(undone, vec!["README.md", "docs/notes/plan.md"]);
+        assert_eq!(tokio::fs::read_to_string(worktree.join("README.md")).await.unwrap(), "demo\n");
+        assert!(!worktree.join("docs").exists(), "the folders made for the new file are removed");
+        let mut left: Vec<String> = changed_files(&worktree).await.unwrap().into_iter().map(|file| file.path).collect();
+        left.sort();
+        assert_eq!(left, vec!["src/main.cpp", "src/util.hpp"], "changes inside the scope stay");
+
+        assert!(undo_outside_scope(&worktree, &[]).await.unwrap().is_empty(), "no list keeps everything");
+        let _ = remove_worktree(&root, "scoped-1").await;
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
 }

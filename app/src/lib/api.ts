@@ -167,6 +167,8 @@ export interface UserSkills {
   custom: SkillInfo[];
   /** Built-in skill id -> the edited name, summary and text. */
   overrides: Record<string, { name: string; summary: string; content: string }>;
+  /** Built-in skill ids the user deleted: they are not shown anywhere until restored. */
+  hidden?: string[];
 }
 
 export interface SkillApplyResult {
@@ -612,6 +614,8 @@ export const api = {
   lspRefreshCompileCommands: (projectRoot: string) => invoke<void>("lsp_refresh_compile_commands", { projectRoot }),
   readExternalFile: (path: string) => invoke<string>("read_external_file", { path }),
   resetAgentChanges: (projectRoot: string, tabId: string) => invoke<void>("reset_agent_changes", { projectRoot, tabId }),
+  /** Puts back what an agent changed outside its files and folders; returns those files. */
+  undoOutsideScope: (projectRoot: string, tabId: string, scope: string[]) => invoke<string[]>("undo_outside_scope", { projectRoot, tabId, scope }),
   agentsLoad: (projectRoot: string) => invoke<unknown[]>("agents_load", { projectRoot }),
   agentsSave: (projectRoot: string, agents: unknown[]) => invoke<void>("agents_save", { projectRoot, agents }),
   profileOpen: (id: string) => invoke<ProfileFile>("profile_open", { id }),

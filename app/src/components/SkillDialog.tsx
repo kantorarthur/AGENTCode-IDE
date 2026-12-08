@@ -13,6 +13,7 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
   const edited = useStore((state) => (skill ? skill.id in state.userSkills.overrides : false));
   const saveSkill = useStore((state) => state.saveSkill);
   const resetOrDeleteSkill = useStore((state) => state.resetOrDeleteSkill);
+  const deleteSkill = useStore((state) => state.deleteSkill);
 
   const [name, setName] = useState(skill?.name ?? "");
   const [summary, setSummary] = useState(skill?.summary ?? "");
@@ -45,6 +46,13 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
   const save = async () => {
     await saveSkill({ id: skill?.id, name, summary, content });
     if (name.trim() && content.trim()) {
+      onClose();
+    }
+  };
+
+  const deleteEverywhere = async () => {
+    if (skill && window.confirm(`Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back in Settings, Skills.`)) {
+      await deleteSkill(skill.id);
       onClose();
     }
   };
@@ -121,6 +129,11 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
         </div>
 
         <div className="flex items-center gap-4 border-t border-rule px-6 py-4">
+          {skill && builtin && (
+            <button type="button" className="label !text-[11.5px] hover:!text-signal" onClick={() => void deleteEverywhere()}>
+              Delete skill
+            </button>
+          )}
           {skill && (!builtin || edited) && (
             <button type="button" className="label !text-[11.5px] hover:!text-signal" onClick={() => void remove()}>
               {builtin ? "Reset to built-in" : "Delete skill"}

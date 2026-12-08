@@ -3,12 +3,13 @@ import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
 import { modelBillions, providerLabel, smallModel } from "../lib/models";
 import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
+import { ScopeChips, ScopeDialog } from "./ScopeDialog";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
 
 const inputClass = "h-10 rounded-[4px] border border-rule bg-paper/60 px-3 text-[14px] text-ink outline-none own-focus placeholder:text-faint focus:border-ink";
 
-/** Deploys a new agent (name, model, skills), or changes the skills of an existing one. */
+/** Deploys a new agent (name, model, the files it works on, skills), or changes the skills of an existing one. */
 export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () => void }) {
   const tabs = useStore((state) => state.tabs);
   const chatgptModels = useStore((state) => state.chatgptModels);
@@ -23,6 +24,8 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
   const [name, setName] = useState(agent?.name ?? `Agent ${tabs.length + 1}`);
   const [model, setModel] = useState(agent?.model ?? models[1]?.id ?? models[0]?.id ?? "");
   const [skills, setSkills] = useState<string[]>(agent?.skills ?? []);
+  const [scope, setScope] = useState<string[]>(agent?.scope ?? []);
+  const [choosingScope, setChoosingScope] = useState(false);
   // A skill open in the editor; "new" adds one.
   const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -31,13 +34,13 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
   useEffect(() => {
     nameRef.current?.select();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !viewing) {
+      if (event.key === "Escape" && !viewing && !choosingScope) {
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, viewing]);
+  }, [onClose, viewing, choosingScope]);
 
   const toggle = (id: string) => setSkills((current) => (current.includes(id) ? current.filter((skill) => skill !== id) : [...current, id]));
   const duplicate = !agent && tabs.some((tab) => tab.name.toLowerCase() === name.trim().toLowerCase());
@@ -49,7 +52,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
       return;
     }
     setBusy(true);
-    const id = await deployAgent(name, model, skills);
+    const id = await deployAgent(name, model, skills, scope);
     setBusy(false);
     // Deployed, or Settings opened to add a key: either way this dialog makes way.
     if (id || useStore.getState().settingsOpen) {
@@ -115,6 +118,21 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
             </>
           )}
 
+          {!agent && (
+            <section className="flex flex-col gap-2">
+              <SectionLabel tone="ink">Works on</SectionLabel>
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1 pt-[3px]">
+                  <ScopeChips scope={scope} />
+                </div>
+                <button type="button" onClick={() => setChoosingScope(true)} className="label shrink-0 !text-[11.5px] !text-signal hover:underline">
+                  Choose files
+                </button>
+              </div>
+              <p className="text-[13px] leading-[1.7] text-muted">The files and folders it may change. It can still read the rest of the project.</p>
+            </section>
+          )}
+
           <section className="flex flex-col gap-2">
             <SectionLabel tone="ink">Skills</SectionLabel>
             <p className="text-[13px] leading-[1.7] text-muted">Only this agent reads them: they are added to its instructions, and nothing is written into your project.</p>
@@ -172,6 +190,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
         </div>
       </form>
       {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
+      {choosingScope && <ScopeDialog agentName={name.trim() || "The agent"} initial={scope} onSave={setScope} onClose={() => setChoosingScope(false)} />}
     </div>,
     document.body,
   );

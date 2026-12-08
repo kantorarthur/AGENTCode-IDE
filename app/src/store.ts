@@ -28,11 +28,12 @@ import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
 import * as groups from "./lib/editorGroups";
+import { foldersOf, normalizeScope, sameScope, scopeChangeMessage, scopeInstructions, scopeLabel } from "./lib/scope";
 import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, type ModelOption } from "./lib/models";
 
 /** The tabs of the Settings dialog. */
-export type SettingsTab = "agents" | "appearance" | "shortcuts" | "toolchain" | "languages";
+export type SettingsTab = "agents" | "skills" | "appearance" | "shortcuts" | "toolchain" | "languages";
 
 export type TabStatus = "idle" | "starting" | "running" | "verifying" | "done" | "failed" | "stopped";
 
@@ -64,6 +65,14 @@ export interface AgentTab {
   started: boolean;
   /** The skills the conversation already knows about; a change is told to the agent with the next message. */
   skillsSent: string[];
+  /** The files and folders it may change (project paths); empty is the whole project. */
+  scope: string[];
+  /** The scope the conversation already knows about, like skillsSent. */
+  scopeSent: string[];
+  /** Skills taken off this agent's list; other agents still see them. */
+  hiddenSkills: string[];
+  /** Files it changed outside its scope that were put back, told to it with the next message. */
+  undoneOutside: string[];
   messages: ChatMessage[];
   model: string;
   prompt: string;
@@ -196,6 +205,11 @@ interface State {
   saveSkill: (skill: { id?: string; name: string; summary: string; content: string }) => Promise<void>;
   /** Built-in: back to the shipped text. The user's own: deleted. */
   resetOrDeleteSkill: (id: string) => Promise<void>;
+  /** Deletes a skill everywhere: a built-in one is hidden until restored, the user's own is gone.
+   *  Agents that had it turned on lose it. */
+  deleteSkill: (id: string) => Promise<void>;
+  /** Shows a deleted built-in skill again. */
+  restoreSkill: (id: string) => Promise<void>;
 
   initialize: () => Promise<void>;
   openProject: (root: string) => Promise<void>;
@@ -203,11 +217,17 @@ interface State {
   appendToPrompt: (text: string) => void;
   refreshLint: () => Promise<void>;
   refreshForecast: () => Promise<void>;
-  deployAgent: (name: string, model: string, skills: string[]) => Promise<string | null>;
+  deployAgent: (name: string, model: string, skills: string[], scope?: string[]) => Promise<string | null>;
   /** Sends the agent's draft (the prompt box for the selected agent), or `text` when given:
    *  then the draft is left as it is. */
   sendMessage: (tabId: string, text?: string, fromReview?: boolean) => Promise<void>;
   setAgentSkills: (tabId: string, skills: string[]) => void;
+  /** The files and folders an agent may change; empty is the whole project. */
+  setAgentScope: (tabId: string, scope: string[]) => void;
+  /** Takes a skill off one agent's list (and turns it off for it); the others keep it. */
+  hideSkillForAgent: (tabId: string, skillId: string) => void;
+  /** Puts skills taken off an agent's list back on it (all of them when no id is given). */
+  showSkillsForAgent: (tabId: string, skillId?: string) => void;
   newChat: (tabId: string) => void;
   resetChanges: (tabId: string) => Promise<void>;
   removeAgent: (tabId: string) => Promise<void>;
@@ -299,6 +319,10 @@ interface SavedAgent {
   threadId: string | null;
   started: boolean;
   skillsSent?: string[];
+  scope?: string[];
+  scopeSent?: string[];
+  hiddenSkills?: string[];
+  undoneOutside?: string[];
   messages: ChatMessage[];
   costUsd: number | null;
   pullSince?: number;
@@ -311,6 +335,10 @@ function newTab(agent: SavedAgent): AgentTab {
     pullSince: agent.pullSince ?? 0,
     taskId: agent.taskId ?? null,
     skillsSent: agent.skillsSent ?? (agent.started ? agent.skills : []),
+    scope: agent.scope ?? [],
+    scopeSent: agent.scopeSent ?? (agent.started ? (agent.scope ?? []) : []),
+    hiddenSkills: agent.hiddenSkills ?? [],
+    undoneOutside: agent.undoneOutside ?? [],
     prompt: "",
     status: "idle",
     inputTokens: 0,
@@ -339,14 +367,14 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince, taskId } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, messages, costUsd, pullSince, taskId };
+  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, messages, costUsd, pullSince, taskId } = tab;
+  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, messages, costUsd, pullSince, taskId };
 }
 
 /** Skills turned on or off during a conversation: the agent is told with the next message, since
  * its instructions stay as they were when the conversation started. */
-function skillChangeMessage(before: string[], after: string[], catalog: SkillInfo[]): string {
-  const name = (id: string) => catalog.find((skill) => skill.id === id)?.name ?? id;
+function skillChangeMessage(before: string[], after: string[], catalog: SkillInfo[], builtins: SkillInfo[]): string {
+  const name = (id: string) => catalog.find((skill) => skill.id === id)?.name ?? builtins.find((skill) => skill.id === id)?.name ?? id;
   const added = after.filter((id) => !before.includes(id));
   const removed = before.filter((id) => !after.includes(id));
   const parts: string[] = [];
@@ -359,9 +387,11 @@ function skillChangeMessage(before: string[], after: string[], catalog: SkillInf
   return parts.join("\n\n");
 }
 
-/** The built-in skills with the user's edits, then the user's own skills. */
+/** The built-in skills with the user's edits, then the user's own skills. Built-in skills the
+ *  user deleted are left out. */
 function mergeSkills(builtins: SkillInfo[], user: UserSkills): SkillInfo[] {
-  const edited = builtins.map((skill) => {
+  const hidden = user.hidden ?? [];
+  const edited = builtins.filter((skill) => !hidden.includes(skill.id)).map((skill) => {
     const override = user.overrides[skill.id];
     return override ? { ...skill, ...override } : skill;
   });
@@ -484,6 +514,27 @@ export const useStore = create<State>((set, get) => {
     try {
       const changes = await api.changedFiles(root, tabId);
       updateTab(tabId, (tab) => ({ changes, selectedFile: tab.selectedFile ?? changes[0]?.path ?? null }));
+    } catch (error) {
+      set({ alert: errorText(error) });
+    }
+  };
+
+  // When a turn ends, files the agent changed outside its scope are put back and listed in its chat.
+  const enforceScope = async (tabId: string) => {
+    const root = get().projectRoot;
+    const tab = get().tabs.find((candidate) => candidate.id === tabId);
+    if (!root || !tab || tab.scope.length === 0) {
+      return;
+    }
+    try {
+      const undone = await api.undoOutsideScope(root, tabId, tab.scope);
+      if (undone.length > 0) {
+        updateTab(tabId, (current) => ({
+          undoneOutside: [...new Set([...current.undoneOutside, ...undone])],
+          messages: [...current.messages, { role: "note", text: `Undid changes outside ${current.name}'s files: ${undone.join(", ")}`, at: Date.now() }],
+        }));
+        saveAgents();
+      }
     } catch (error) {
       set({ alert: errorText(error) });
     }
@@ -732,7 +783,7 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    deployAgent: async (name, model, skills) => {
+    deployAgent: async (name, model, skills, scope = []) => {
       const { projectRoot, apiKeySet, chatgpt } = get();
       const option = allModels(get()).find((candidate) => candidate.id === model);
       if (!projectRoot || !option || !name.trim()) {
@@ -760,6 +811,7 @@ export const useStore = create<State>((set, get) => {
         provider: option.provider,
         model,
         skills,
+        scope: normalizeScope(scope),
         sessionId: newSessionId(),
         threadId: null,
         started: false,
@@ -774,7 +826,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     sendMessage: async (tabId, given, fromReview) => {
-      const { projectRoot, tokenCount, settings, skillCatalog } = get();
+      const { projectRoot, tokenCount, settings, skillCatalog, builtinSkills } = get();
       // The selected agent's message is `prompt`; another agent's is its draft.
       const selected = tabId === get().activeTabId;
       const prompt = given ?? (selected ? get().prompt : (get().drafts[tabId] ?? ""));
@@ -783,18 +835,34 @@ export const useStore = create<State>((set, get) => {
       if (!projectRoot || !tab || !text || ["starting", "running", "verifying"].includes(tab.status)) {
         return;
       }
-      // Skills changed since the conversation last heard of them: say so before the message.
-      const skillChange = tab.started ? skillChangeMessage(tab.skillsSent, tab.skills, skillCatalog) : "";
-      const name = (id: string) => skillCatalog.find((skill) => skill.id === id)?.name ?? id;
+      // Skills or files changed since the conversation last heard of them, or files of its were put
+      // back: say so before the message.
+      const folders = foldersOf(knownFiles());
+      const skillChange = tab.started ? skillChangeMessage(tab.skillsSent, tab.skills, skillCatalog, builtinSkills) : "";
+      const scopeChanged = tab.started && !sameScope(tab.scopeSent, tab.scope);
+      const undone =
+        tab.undoneOutside.length > 0
+          ? `The IDE undid your changes to these files because they are outside the files and folders you work on: ${tab.undoneOutside.join(", ")}.`
+          : "";
+      const preamble = [skillChange, scopeChanged ? scopeChangeMessage(tab.scope, folders) : "", undone].filter(Boolean).join("\n\n");
+      const name = (id: string) => skillCatalog.find((skill) => skill.id === id)?.name ?? builtinSkills.find((skill) => skill.id === id)?.name ?? id;
       const on = tab.skills.filter((id) => !tab.skillsSent.includes(id)).map(name);
       const off = tab.skillsSent.filter((id) => !tab.skills.includes(id)).map(name);
-      const note = skillChange ? [on.length > 0 ? `Skills on: ${on.join(", ")}` : "", off.length > 0 ? `Skills off: ${off.join(", ")}` : ""].filter(Boolean).join(" · ") : "";
+      const note = [
+        skillChange && on.length > 0 ? `Skills on: ${on.join(", ")}` : "",
+        skillChange && off.length > 0 ? `Skills off: ${off.join(", ")}` : "",
+        scopeChanged ? `Works on: ${scopeLabel(tab.scope, folders)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       updateTab(tabId, (current) => ({
         status: "starting",
         prompt: text,
         error: null,
         activity: [],
         skillsSent: current.skills,
+        scopeSent: current.scope,
+        undoneOutside: [],
         messages: [...current.messages, ...(note ? [{ role: "note" as const, text: note, at: Date.now() }] : []), { role: "user", text, at: Date.now(), ...(fromReview ? { fromReview: true } : {}) }],
       }));
       // A message from elsewhere (a review's note) leaves the draft as it is.
@@ -809,7 +877,7 @@ export const useStore = create<State>((set, get) => {
           tabId,
           provider: tab.provider,
           model: tab.model,
-          prompt: skillChange ? `${skillChange}\n\n---\n\n${text}` : text,
+          prompt: preamble ? `${preamble}\n\n---\n\n${text}` : text,
           projectRoot,
           planOnly: false,
           promptTokens: given !== undefined ? 0 : (tokenCount?.tokens ?? 0),
@@ -818,7 +886,7 @@ export const useStore = create<State>((set, get) => {
           sessionId: tab.provider === ANTHROPIC_PROVIDER ? tab.sessionId : null,
           resume: tab.started,
           threadId: tab.threadId,
-          instructions: skillInstructions(tab.skills, skillCatalog),
+          instructions: [skillInstructions(tab.skills, skillCatalog), scopeInstructions(tab.scope, folders)].filter(Boolean).join("\n"),
           localServer: settings.localServer || null,
         });
         updateTab(tabId, () => ({ status: "running", started: true }));
@@ -834,8 +902,26 @@ export const useStore = create<State>((set, get) => {
       saveAgents();
     },
 
+    setAgentScope: (tabId, scope) => {
+      updateTab(tabId, () => ({ scope: normalizeScope(scope) }));
+      saveAgents();
+    },
+
+    hideSkillForAgent: (tabId, skillId) => {
+      updateTab(tabId, (tab) => ({
+        skills: tab.skills.filter((id) => id !== skillId),
+        hiddenSkills: tab.hiddenSkills.includes(skillId) ? tab.hiddenSkills : [...tab.hiddenSkills, skillId],
+      }));
+      saveAgents();
+    },
+
+    showSkillsForAgent: (tabId, skillId) => {
+      updateTab(tabId, (tab) => ({ hiddenSkills: skillId ? tab.hiddenSkills.filter((id) => id !== skillId) : [] }));
+      saveAgents();
+    },
+
     newChat: (tabId) => {
-      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, skillsSent: [], messages: [], resultText: "", activity: [], error: null }));
+      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, skillsSent: [], scopeSent: [], undoneOutside: [], messages: [], resultText: "", activity: [], error: null }));
       saveAgents();
     },
 
@@ -1311,12 +1397,14 @@ export const useStore = create<State>((set, get) => {
           resultText: result.text,
           status: result.success ? (verify ? "verifying" : "done") : "failed",
         }));
-        if (result.success && !verify) {
-          void refreshChanges(event.tabId);
-        }
-        if (verify) {
-          void get().verifyTab(event.tabId);
-        }
+        void enforceScope(event.tabId).then(() => {
+          if (result.success && !verify) {
+            void refreshChanges(event.tabId);
+          }
+          if (verify) {
+            void get().verifyTab(event.tabId);
+          }
+        });
         return;
       }
       if (event.kind === "stderr" || event.kind === "error" || event.kind === "activity") {
@@ -1326,6 +1414,7 @@ export const useStore = create<State>((set, get) => {
       if (event.kind === "stopped") {
         agentReply(event.tabId, "Stopped.", null, true);
         updateTab(event.tabId, () => ({ status: "stopped" }));
+        void enforceScope(event.tabId).then(() => refreshChanges(event.tabId));
         return;
       }
       if (event.kind === "exited") {
@@ -1351,12 +1440,14 @@ export const useStore = create<State>((set, get) => {
           resultText: message.result ?? "",
           status: message.is_error ? "failed" : verify ? "verifying" : "done",
         }));
-        if (!message.is_error && !verify) {
-          void refreshChanges(event.tabId);
-        }
-        if (verify) {
-          void get().verifyTab(event.tabId);
-        }
+        void enforceScope(event.tabId).then(() => {
+          if (!message.is_error && !verify) {
+            void refreshChanges(event.tabId);
+          }
+          if (verify) {
+            void get().verifyTab(event.tabId);
+          }
+        });
         return;
       }
 
@@ -1398,7 +1489,7 @@ export const useStore = create<State>((set, get) => {
       const { userSkills, builtinSkills } = get();
       const overrides = { ...userSkills.overrides };
       delete overrides[id];
-      const next: UserSkills = { custom: userSkills.custom.filter((custom) => custom.id !== id), overrides };
+      const next: UserSkills = { ...userSkills, custom: userSkills.custom.filter((custom) => custom.id !== id), overrides };
       try {
         await api.userSkillsSave(next);
         set({ userSkills: next, skillCatalog: mergeSkills(builtinSkills, next) });
@@ -1407,6 +1498,42 @@ export const useStore = create<State>((set, get) => {
           set((state) => ({ tabs: state.tabs.map((tab) => ({ ...tab, skills: tab.skills.filter((skill) => skill !== id) })) }));
           saveAgents();
         }
+      } catch (error) {
+        set({ alert: errorText(error) });
+      }
+    },
+
+    deleteSkill: async (id) => {
+      const { userSkills, builtinSkills } = get();
+      const builtin = builtinSkills.some((skill) => skill.id === id);
+      const hidden = userSkills.hidden ?? [];
+      const next: UserSkills = builtin
+        ? { ...userSkills, hidden: hidden.includes(id) ? hidden : [...hidden, id] }
+        : { ...userSkills, custom: userSkills.custom.filter((custom) => custom.id !== id) };
+      try {
+        await api.userSkillsSave(next);
+        set((state) => ({
+          userSkills: next,
+          skillCatalog: mergeSkills(builtinSkills, next),
+          // Agents that had it lose it (told with their next message); it leaves their lists too.
+          tabs: state.tabs.map((tab) =>
+            tab.skills.includes(id) || tab.hiddenSkills.includes(id)
+              ? { ...tab, skills: tab.skills.filter((skill) => skill !== id), hiddenSkills: tab.hiddenSkills.filter((skill) => skill !== id) }
+              : tab,
+          ),
+        }));
+        saveAgents();
+      } catch (error) {
+        set({ alert: errorText(error) });
+      }
+    },
+
+    restoreSkill: async (id) => {
+      const { userSkills, builtinSkills } = get();
+      const next: UserSkills = { ...userSkills, hidden: (userSkills.hidden ?? []).filter((hidden) => hidden !== id) };
+      try {
+        await api.userSkillsSave(next);
+        set({ userSkills: next, skillCatalog: mergeSkills(builtinSkills, next) });
       } catch (error) {
         set({ alert: errorText(error) });
       }

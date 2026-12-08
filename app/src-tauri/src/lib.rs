@@ -481,6 +481,17 @@ async fn changed_files(project_root: String, tab_id: String) -> Result<Vec<git::
     git::changed_files(&git::worktree_path(&PathBuf::from(project_root), &tab_id)).await
 }
 
+/// Undoes what an agent changed outside the files and folders the user gave it.
+#[tauri::command]
+async fn undo_outside_scope(project_root: String, tab_id: String, scope: Vec<String>) -> Result<Vec<String>, String> {
+    git::validate_tab_id(&tab_id)?;
+    let worktree = git::worktree_path(&PathBuf::from(project_root), &tab_id);
+    if !worktree.exists() {
+        return Ok(Vec::new());
+    }
+    git::undo_outside_scope(&worktree, &scope).await
+}
+
 async fn cleanup_tab(root: &std::path::Path, tab_id: &str) -> Result<(), String> {
     git::remove_worktree(root, tab_id).await?;
     let _ = tokio::fs::remove_dir_all(git::data_directory(root).join("builds").join(tab_id)).await;
@@ -780,6 +791,7 @@ pub fn run() {
             terminal_resize,
             terminal_close,
             reset_agent_changes,
+            undo_outside_scope,
             agents_load,
             agents_save,
             profile_open,

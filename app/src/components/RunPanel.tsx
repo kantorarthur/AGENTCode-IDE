@@ -6,7 +6,10 @@ import { useUiStore } from "../uiStore";
 import { agentState, AgentStatusIcon, isBusy, lastActivityAt, lastTask, timeAgo } from "./agentStatus";
 import { Icon } from "./icons";
 import { folderName } from "./ProjectMenu";
+import { sameScope, scopeLabel, foldersOf } from "../lib/scope";
+import { ScopeChips, ScopeDialog } from "./ScopeDialog";
 import { SkillDialog } from "./SkillDialog";
+import { Dropdown, MenuItem, MenuRule } from "./ui";
 import { MessageText } from "./AgentChat";
 
 const needsAttention = (tab: AgentTab) => isBusy(tab) || agentState(tab).pill !== null;
@@ -19,14 +22,16 @@ function AgentRow({ tab, selected, onSelect }: { tab: AgentTab; selected: boolea
   const state = agentState(tab);
   const task = lastTask(tab);
   const cost = tab.provider === CHATGPT_PROVIDER ? "Plan" : tab.provider === LOCAL_PROVIDER ? "Free" : tab.costUsd !== null ? formatUsd(tab.costUsd) : "";
+  const scan = useStore((state) => state.scan);
   const skills = tab.skills.map((id) => catalog.find((skill) => skill.id === id)?.name ?? id);
+  const works = scopeLabel(tab.scope, foldersOf(scan?.files.map((file) => file.path) ?? []));
   return (
     <li>
       <button
         role="option"
         aria-selected={selected}
         onClick={onSelect}
-        title={[`${tab.name} · ${modelLabel({ chatgptModels, localModels, opencodeModels }, tab.model)}`, skills.length > 0 ? `Skills: ${skills.join(", ")}` : "No skills"].join("\n")}
+        title={[`${tab.name} · ${modelLabel({ chatgptModels, localModels, opencodeModels }, tab.model)}`, skills.length > 0 ? `Skills: ${skills.join(", ")}` : "No skills", `Works on: ${works}`].join("\n")}
         className={`mx-2 my-px flex w-[calc(100%-16px)] items-start gap-2.5 rounded-[6px] px-2.5 py-[9px] text-left transition ${selected ? "bg-sunk" : "hover:bg-sunk/60"}`}
       >
         <span className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center">
@@ -102,6 +107,7 @@ export function RunPanel({ width }: { width: number }) {
             ))}
           </ul>
         )}
+        {selectedAgent && <AgentScope key={`scope-${selectedAgent.id}`} agent={selectedAgent} />}
         {selectedAgent && <AgentSkills key={selectedAgent.id} agent={selectedAgent} />}
         {selectedAgent && <PredictedOutcome agent={selectedAgent} />}
       </div>
@@ -117,14 +123,56 @@ export function RunPanel({ width }: { width: number }) {
   );
 }
 
+/** The files and folders the selected agent may change, changed here. A change made during a
+ * conversation is told to the agent with the next message. */
+function AgentScope({ agent }: { agent: AgentTab }) {
+  const setAgentScope = useStore((state) => state.setAgentScope);
+  const [choosing, setChoosing] = useState(false);
+  const pending = agent.started && !sameScope(agent.scopeSent, agent.scope);
+  return (
+    <section aria-label={`What ${agent.name} works on`} className="mt-3 border-t border-rule px-4 pt-4">
+      <div className="mb-2.5 flex items-baseline gap-2">
+        <h3 className="min-w-0 truncate text-[15.5px] font-[650]">{agent.name} works on</h3>
+        <span className="flex-1" />
+        {pending ? (
+          <span className="shrink-0 text-[12.5px] text-signal">Applies with the next message</span>
+        ) : (
+          <button className="shrink-0 text-[12.5px] text-signal hover:underline" onClick={() => setChoosing(true)}>
+            Change
+          </button>
+        )}
+      </div>
+      <button onClick={() => setChoosing(true)} title="Choose the files and folders it may change" className="w-full rounded-[8px] border border-rule px-3 py-2.5 text-left transition hover:border-rule-strong">
+        <ScopeChips scope={agent.scope} />
+      </button>
+      {choosing && <ScopeDialog agentName={agent.name} initial={agent.scope} onSave={(scope) => setAgentScope(agent.id, scope)} onClose={() => setChoosing(false)} />}
+    </section>
+  );
+}
+
 /** The selected agent's skills as large cards, switched on and off here. A change made during a
  * conversation is told to the agent with the next message. */
 function AgentSkills({ agent }: { agent: AgentTab }) {
   const catalog = useStore((state) => state.skillCatalog);
   const detection = useStore((state) => state.detection);
   const setAgentSkills = useStore((state) => state.setAgentSkills);
+  const hideSkillForAgent = useStore((state) => state.hideSkillForAgent);
+  const showSkillsForAgent = useStore((state) => state.showSkillsForAgent);
+  const deleteSkill = useStore((state) => state.deleteSkill);
+  const builtinSkills = useStore((state) => state.builtinSkills);
   // A skill open in the editor; "new" adds one.
   const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
+  const shown = catalog.filter((skill) => !agent.hiddenSkills.includes(skill.id));
+  const removed = catalog.filter((skill) => agent.hiddenSkills.includes(skill.id));
+  const deleteEverywhere = (skill: SkillInfo) => {
+    const builtin = builtinSkills.some((candidate) => candidate.id === skill.id);
+    const question = builtin
+      ? `Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back in Settings, Skills.`
+      : `Delete your skill ${skill.name}? Every agent loses it. This cannot be undone.`;
+    if (window.confirm(question)) {
+      void deleteSkill(skill.id);
+    }
+  };
   const pending = agent.started && (agent.skills.length !== agent.skillsSent.length || agent.skills.some((id) => !agent.skillsSent.includes(id)));
   const toggle = (id: string) => setAgentSkills(agent.id, agent.skills.includes(id) ? agent.skills.filter((skill) => skill !== id) : [...agent.skills, id]);
 
@@ -136,7 +184,7 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
         {pending && <span className="shrink-0 text-[12.5px] text-signal">Applies with the next message</span>}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        {catalog.map((skill) => {
+        {shown.map((skill) => {
           const enabled = agent.skills.includes(skill.id);
           // A skill for other languages cannot be turned on in this project (it can always be turned off).
           const locked = !enabled && !skillFitsProject(skill, detection);
@@ -171,6 +219,49 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
               >
                 <Icon name="pencil" size={14} />
               </button>
+              <div className="absolute top-10 right-2.5">
+                <Dropdown
+                  align="right"
+                  width={250}
+                  trigger={({ open, toggle }) => (
+                    <button
+                      aria-label={`Remove ${skill.name}`}
+                      title="Remove this skill"
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      onClick={toggle}
+                      className={`grid h-7 w-7 place-items-center rounded-[5px] transition hover:bg-sunk hover:text-ink ${open ? "bg-sunk text-ink" : "text-faint"}`}
+                    >
+                      <Icon name="dots" size={14} />
+                    </button>
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      <MenuItem
+                        detail="Other agents keep it"
+                        onClick={() => {
+                          close();
+                          hideSkillForAgent(agent.id, skill.id);
+                        }}
+                      >
+                        Remove from {agent.name}
+                      </MenuItem>
+                      <MenuRule />
+                      <MenuItem
+                        danger
+                        detail="Every agent, every project"
+                        onClick={() => {
+                          close();
+                          deleteEverywhere(skill);
+                        }}
+                      >
+                        Delete everywhere
+                      </MenuItem>
+                    </>
+                  )}
+                </Dropdown>
+              </div>
             </div>
           );
         })}
@@ -184,6 +275,50 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
         </button>
       </div>
       <p className="mt-2.5 text-[12.5px] leading-[1.6] text-faint">Only {agent.name} reads these; nothing is written into your project.</p>
+      {removed.length > 0 && (
+        <div className="mt-1.5 flex items-center gap-2 text-[12.5px] text-muted">
+          <span>
+            {removed.length} removed from {agent.name}
+          </span>
+          <Dropdown
+            width={260}
+            trigger={({ toggle }) => (
+              <button onClick={toggle} aria-haspopup="menu" className="text-signal hover:underline">
+                Bring back
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                {removed.map((skill) => (
+                  <MenuItem
+                    key={skill.id}
+                    onClick={() => {
+                      close();
+                      showSkillsForAgent(agent.id, skill.id);
+                    }}
+                  >
+                    {skill.name}
+                  </MenuItem>
+                ))}
+                {removed.length > 1 && (
+                  <>
+                    <MenuRule />
+                    <MenuItem
+                      onClick={() => {
+                        close();
+                        showSkillsForAgent(agent.id);
+                      }}
+                    >
+                      All of them
+                    </MenuItem>
+                  </>
+                )}
+              </>
+            )}
+          </Dropdown>
+        </div>
+      )}
       {viewing && <SkillDialog skill={viewing === "new" ? undefined : viewing} onClose={() => setViewing(null)} />}
     </section>
   );
