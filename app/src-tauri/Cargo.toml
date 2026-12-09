@@ -1,7 +1,7 @@
 [package]
 name = "agentic-ide"
 # Not the app's version: that is in app/package.json (see build.rs).
-version = "0.1.0"
+version = "0.1.1"
 description = "An IDE for running AI coding agents on projects in any language"
 edition = "2021"
 license = "MIT"

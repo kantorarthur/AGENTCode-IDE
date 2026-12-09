@@ -5,6 +5,18 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1]
+
+### Added
+
+- Set up git in one click for a project without git or without a commit. AGENTCode asks first, runs `git init`, adds a `.gitignore` if there is none (dependencies, build output, `.env` files and keys stay out) and makes the first commit. Nothing is pushed.
+
+### Fixed
+
+- A task that fails no longer disappears from the board: it stays in red with the error, and you can try again, mark it done, open the chat or move it back to To do.
+- A task an agent finishes without changing anything stays on the board instead of disappearing.
+- An agent given a new task no longer shows the title of its previous one.
+
 ## [0.1.0]
 
 The first public release, for Windows and Linux.
@@ -38,5 +50,6 @@ The first public release, for Windows and Linux.
 - Automatic updates from GitHub Releases, signed.
 - A log file to attach to bug reports (Settings > About > Open log folder).
 
-[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kantorarthur/AGENTCode-IDE/releases/tag/v0.1.0
