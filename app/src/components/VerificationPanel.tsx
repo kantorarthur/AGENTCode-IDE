@@ -43,8 +43,8 @@ function TrustPrompt({ tab }: { tab: AgentTab }) {
         This project's .agentic_ide/config.json runs these commands
       </span>
       <ul className="flex flex-col gap-1">
-        {tab.trustRequest.commands.map((command) => (
-          <li key={command} className="font-[family-name:var(--font-mono)] text-[13px] break-all text-ink">
+        {tab.trustRequest.commands.map((command, index) => (
+          <li key={index} className="font-[family-name:var(--font-mono)] text-[13px] break-all text-ink">
             $ {command}
           </li>
         ))}

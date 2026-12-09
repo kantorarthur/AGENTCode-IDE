@@ -177,6 +177,10 @@ pub async fn create_worktree(root: &Path, tab_id: &str) -> Result<PathBuf, Strin
 
     let path = worktree_path(root, tab_id);
     if path.exists() {
+        // Made by a version that did not keep it: what the agent commits from now on is seen.
+        if starting_point(root, tab_id).await.is_none() {
+            remember_starting_point(root, tab_id).await?;
+        }
         return Ok(path);
     }
     let path_text = path.to_string_lossy().into_owned();
@@ -186,7 +190,78 @@ pub async fn create_worktree(root: &Path, tab_id: &str) -> Result<PathBuf, Strin
         root,
     )
     .await?;
+    remember_starting_point(root, tab_id).await?;
     Ok(path)
+}
+
+/// Keeps the commit an agent's changes are counted from: where its worktree began, then each state
+/// the user accepted. Outside the worktree, so it is not among the files the agent works on.
+fn starting_point_file(root: &Path, tab_id: &str) -> PathBuf {
+    data_directory(root).join("agents").join(tab_id).join("starting-point")
+}
+
+async fn starting_point(root: &Path, tab_id: &str) -> Option<String> {
+    let text = tokio::fs::read_to_string(starting_point_file(root, tab_id)).await.ok()?;
+    let commit = text.trim();
+    let known = !commit.is_empty() && run("git", &["cat-file", "-e", &format!("{commit}^{{commit}}")], root).await.ok()?.success;
+    known.then(|| commit.to_string())
+}
+
+async fn write_starting_point(root: &Path, tab_id: &str, commit: &str) -> Result<(), String> {
+    let file = starting_point_file(root, tab_id);
+    if let Some(folder) = file.parent() {
+        tokio::fs::create_dir_all(folder).await.map_err(|error| error.to_string())?;
+    }
+    tokio::fs::write(&file, commit).await.map_err(|error| format!("Cannot write {}: {error}", file.display()))
+}
+
+/// The worktree's last commit is accepted: the agent's next changes are counted from it.
+pub async fn remember_starting_point(root: &Path, tab_id: &str) -> Result<(), String> {
+    let head = run_checked("git", &["rev-parse", "HEAD"], &worktree_path(root, tab_id)).await?;
+    write_starting_point(root, tab_id, head.trim()).await
+}
+
+/// An agent may commit what it did, or switch to a branch of its own. Everything here looks at what
+/// is not committed, so such work would miss the diff, the scope and the review, and still be merged.
+/// This turns the agent's own commits back into changes: its branch returns to the last accepted
+/// commit and the files stay as they are. Call it before reading an agent's changes, never while the
+/// agent works.
+pub async fn gather_commits(root: &Path, tab_id: &str) -> Result<(), String> {
+    validate_tab_id(tab_id)?;
+    let worktree = worktree_path(root, tab_id);
+    if !worktree.exists() {
+        return Ok(());
+    }
+    // Without it, git would take the worktree for a folder of the project and change the user's branch.
+    if !worktree.join(".git").is_file() {
+        return Err(format!("{} is no longer a git worktree", worktree.display()));
+    }
+    let Some(mut start) = starting_point(root, tab_id).await else { return Ok(()) };
+    let reference = format!("refs/heads/{}", branch_name(tab_id));
+    let head = run("git", &["rev-parse", "--quiet", "--verify", "HEAD"], &worktree).await?.stdout.trim().to_string();
+    let on_its_branch = run("git", &["symbolic-ref", "--quiet", "HEAD"], &worktree).await?.stdout.trim() == reference;
+    if on_its_branch && head == start {
+        return Ok(());
+    }
+
+    // The agent took in newer commits of the project's branch (a merge or a rebase), or the user
+    // merged its branch by hand: what the project already has is not the agent's change.
+    if let Ok(project) = run_checked("git", &["rev-parse", "HEAD"], root).await {
+        let shared = run("git", &["merge-base", &head, project.trim()], root).await?.stdout.trim().to_string();
+        if !shared.is_empty() && shared != start && run("git", &["merge-base", "--is-ancestor", &start, &shared], root).await?.success {
+            write_starting_point(root, tab_id, &shared).await?;
+            start = shared;
+        }
+    }
+    if on_its_branch && head == start {
+        return Ok(());
+    }
+
+    let _ = run("git", &["rebase", "--quit"], &worktree).await; // Only if it stopped in the middle of one.
+    run_checked("git", &["update-ref", &reference, &start], &worktree).await?;
+    run_checked("git", &["symbolic-ref", "HEAD", &reference], &worktree).await?;
+    // -N keeps the files it added known to git, also those .gitignore would hide.
+    run_checked("git", &["reset", "-q", "-N", &start], &worktree).await.map(|_| ())
 }
 
 /// A detached worktree at HEAD, used as the benchmark baseline.
@@ -209,6 +284,7 @@ pub async fn remove_worktree(root: &Path, tab_id: &str) -> Result<(), String> {
     run_checked("git", &["worktree", "remove", "--force", &path_text], root).await?;
     // The branch only exists for edit runs; a missing branch is fine.
     let _ = run("git", &["branch", "-D", &branch_name(tab_id)], root).await;
+    let _ = tokio::fs::remove_file(starting_point_file(root, tab_id)).await;
     Ok(())
 }
 
@@ -235,23 +311,20 @@ async fn read_text(path: &Path) -> (String, bool) {
     }
 }
 
-/// Files changed in a worktree relative to HEAD, with both versions for the diff view.
+/// Files changed in a worktree relative to HEAD, with both versions for the diff view. A renamed
+/// file is a deleted one and an added one, so accepting it also removes the old name.
 pub async fn changed_files(worktree: &Path) -> Result<Vec<ChangedFile>, String> {
     let status = run_checked(
         "git",
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
         worktree,
     )
     .await?;
 
     let mut files = Vec::new();
-    let mut entries = status.split('\0').filter(|entry| entry.len() > 3);
-    while let Some(entry) = entries.next() {
+    for entry in status.split('\0').filter(|entry| entry.len() > 3) {
         let code = &entry[..2];
         let path = entry[3..].to_string();
-        if code.starts_with('R') || code.starts_with('C') {
-            entries.next(); // the old path of a rename or copy
-        }
 
         let status = if code == "??" || code.contains('A') {
             "added"
@@ -609,4 +682,84 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
+    async fn commit_all(directory: &Path, message: &str) {
+        run_checked("git", &["add", "-A"], directory).await.unwrap();
+        run_checked("git", &["-c", "user.name=agent", "-c", "user.email=agent@example.com", "commit", "-q", "-m", message], directory).await.unwrap();
+    }
+
+    async fn summary(worktree: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = changed_files(worktree).await.unwrap().into_iter().map(|file| (file.path, file.status)).collect();
+        files.sort();
+        files
+    }
+
+    fn pairs(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files.iter().map(|(path, status)| (path.to_string(), status.to_string())).collect()
+    }
+
+    #[tokio::test]
+    async fn what_an_agent_commits_itself_is_still_its_change() {
+        let root = temporary_repository("own_commits").await;
+        let worktree = create_worktree(&root, "committer-1").await.unwrap();
+        let accepted = run_checked("git", &["rev-parse", "HEAD"], &worktree).await.unwrap();
+
+        // Two commits, the second on a branch of its own, with a rename and a file git ignores.
+        tokio::fs::write(worktree.join("src/main.cpp"), "int main()\n{\n    return 1;\n}\n").await.unwrap();
+        commit_all(&worktree, "first").await;
+        run_checked("git", &["switch", "-q", "-c", "my-feature"], &worktree).await.unwrap();
+        run_checked("git", &["mv", "README.md", "READ.md"], &worktree).await.unwrap();
+        tokio::fs::write(worktree.join(".gitignore"), "*.log\n").await.unwrap();
+        tokio::fs::write(worktree.join("kept.log"), "kept\n").await.unwrap();
+        run_checked("git", &["add", "-f", "kept.log"], &worktree).await.unwrap();
+        commit_all(&worktree, "second").await;
+        assert!(changed_files(&worktree).await.unwrap().is_empty(), "committed work is not in git status");
+
+        gather_commits(&root, "committer-1").await.unwrap();
+        let everything = pairs(&[(".gitignore", "added"), ("READ.md", "added"), ("README.md", "deleted"), ("kept.log", "added"), ("src/main.cpp", "modified")]);
+        assert_eq!(summary(&worktree).await, everything);
+        assert_eq!(current_branch(&worktree).await.as_deref(), Some("agentic/committer-1"));
+        assert_eq!(run_checked("git", &["rev-parse", "HEAD"], &worktree).await.unwrap(), accepted);
+        gather_commits(&root, "committer-1").await.unwrap(); // nothing left to gather
+        assert_eq!(summary(&worktree).await, everything);
+
+        // The scope applies to it.
+        let mut undone = undo_outside_scope(&worktree, &["src".to_string()]).await.unwrap();
+        undone.sort();
+        assert_eq!(undone, vec![".gitignore", "READ.md", "README.md", "kept.log"]);
+        assert_eq!(summary(&worktree).await, pairs(&[("src/main.cpp", "modified")]));
+
+        // Accepted work is not shown again; the next commit is.
+        commit_worktree(&worktree).await.unwrap();
+        remember_starting_point(&root, "committer-1").await.unwrap();
+        gather_commits(&root, "committer-1").await.unwrap();
+        assert!(changed_files(&worktree).await.unwrap().is_empty());
+        tokio::fs::write(worktree.join("src/next.hpp"), "#pragma once\n").await.unwrap();
+        commit_all(&worktree, "third").await;
+        gather_commits(&root, "committer-1").await.unwrap();
+        assert_eq!(summary(&worktree).await, pairs(&[("src/next.hpp", "added")]));
+
+        // A broken worktree must not make git work on the project's own branch.
+        let project = run_checked("git", &["rev-parse", "HEAD"], &root).await.unwrap();
+        tokio::fs::rename(worktree.join(".git"), worktree.join("git-moved")).await.unwrap();
+        assert!(gather_commits(&root, "committer-1").await.is_err());
+        assert_eq!(run_checked("git", &["rev-parse", "HEAD"], &root).await.unwrap(), project);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn commits_the_project_already_has_are_not_the_agents() {
+        let root = temporary_repository("rebased").await;
+        let worktree = create_worktree(&root, "rebaser-1").await.unwrap();
+        tokio::fs::write(worktree.join("src/agent.hpp"), "#pragma once\n").await.unwrap();
+        commit_all(&worktree, "agent").await;
+        tokio::fs::write(root.join("README.md"), "newer\n").await.unwrap();
+        run_checked("git", &["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-am", "newer"], &root).await.unwrap();
+        let newer = run_checked("git", &["rev-parse", "HEAD"], &root).await.unwrap();
+        run_checked("git", &["-c", "user.name=agent", "-c", "user.email=agent@example.com", "rebase", "-q", newer.trim()], &worktree).await.unwrap();
+
+        gather_commits(&root, "rebaser-1").await.unwrap();
+        assert_eq!(summary(&worktree).await, pairs(&[("src/agent.hpp", "added")]));
+        assert_eq!(run_checked("git", &["rev-parse", "HEAD"], &worktree).await.unwrap(), newer);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
 }

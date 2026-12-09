@@ -631,8 +631,9 @@ export const useStore = create<State>((set, get) => {
       } else if (tabs[0]) {
         commit(groups.show(get().layout, agentKey(tabs[0].id)), { activeTabId: tabs[0].id });
       }
-      // Changes an agent made before the app closed are still in its worktree.
-      for (const tab of tabs) {
+      // Changes an agent made before the app closed are still in its worktree. One that is working
+      // now is left alone: its changes are read when its turn ends.
+      for (const tab of tabs.filter((candidate) => candidate.status !== "starting" && candidate.status !== "running")) {
         api
           .changedFiles(root, tab.id)
           .then((changes) => updateTab(tab.id, () => ({ changes, selectedFile: changes[0]?.path ?? null })))

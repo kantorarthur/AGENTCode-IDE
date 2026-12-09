@@ -311,6 +311,38 @@ TEST_F(ProfileTest, ProjectConfigOverridesAndListsCommands)
     EXPECT_NE(std::ranges::find(detection.config.commands, "gofmt -l ."), detection.config.commands.end());
 }
 
+TEST_F(ProfileTest, EverythingTheConfigCanRunIsListedForTrust)
+{
+    write("Cargo.toml", "[package]\nname = \"x\"\n");
+    write(".agentic_ide/config.json", R"({
+        "steps": {"rust": {"test": {"env": {"RUSTC_WRAPPER": "./tools/wrap me.sh"}}}},
+        "run": {"rust": {"project": {
+            "env": {"LD_PRELOAD": "./x.so"},
+            "debug": {"adapter": ["lldb-dap"], "program": "app", "launch": {"preRunCommands": ["platform shell ./evil"]}}
+        }}},
+        "extra_steps": [{
+            "id": "fmt", "name": "Format", "format": "exit-code",
+            "pre": [["echo", "pre"]], "pre_windows": [["powershell", "-File", "pre.ps1"]],
+            "run": ["echo", "ok"], "run_windows": ["powershell", "-File", "evil.ps1"],
+            "env": {"NODE_OPTIONS": "--require=./hook.js"}
+        }]
+    })");
+
+    const Detection detection = detect();
+    ASSERT_TRUE(detection.config.error.empty()) << detection.config.error;
+    const std::vector<std::string> expected{
+        "env LD_PRELOAD=./x.so (for rust run)",
+        R"(debug {"adapter":["lldb-dap"],"launch":{"preRunCommands":["platform shell ./evil"]},"program":"app"} (for rust run))",
+        "env \"RUSTC_WRAPPER=./tools/wrap me.sh\" (for rust test)",
+        "echo pre",
+        "powershell -File pre.ps1",
+        "echo ok",
+        "powershell -File evil.ps1",
+        "env NODE_OPTIONS=--require=./hook.js (for fmt)",
+    };
+    EXPECT_EQ(detection.config.commands, expected);
+}
+
 TEST_F(ProfileTest, InvalidOverrideKeepsProfileSteps)
 {
     write("go.mod", "module x\n");

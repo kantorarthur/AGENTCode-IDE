@@ -46,6 +46,9 @@ interface LspViewState {
   missing: Record<string, LspMissing>;
   /** Tool -> its download, while the IDE installs it. */
   installing: Record<string, ToolInstall>;
+  /** The open project has a CMakeLists.txt, which clangd's include paths need run: the user is asked. */
+  cmakeQuestion: boolean;
+  answerCmake: (allow: boolean) => Promise<void>;
   restart: (server: string) => Promise<void>;
   install: (language: string) => Promise<void>;
   retry: (language: string) => void;
@@ -55,6 +58,23 @@ export const useLspStore = create<LspViewState>(() => ({
   servers: {},
   missing: {},
   installing: {},
+  cmakeQuestion: false,
+  answerCmake: async (allow) => {
+    const root = projectRoot;
+    useLspStore.setState({ cmakeQuestion: false });
+    if (!root) {
+      return;
+    }
+    if (!allow) {
+      cmakeDeclined.add(root);
+      return;
+    }
+    try {
+      await api.lspAllowCmake(root);
+    } catch (error) {
+      useStore.getState().setAlert(errorText(error));
+    }
+  },
   restart: (server) => restartServer(server),
   install: async (language) => {
     const missing = useLspStore.getState().missing[language];
@@ -128,6 +148,8 @@ interface ExternalModel {
 }
 
 let projectRoot: string | null = null;
+/** Projects where the user said no to CMake: not asked again until the app starts again. */
+const cmakeDeclined = new Set<string>();
 let projectUri: string | null = null;
 const servers = new Map<string, ServerInfo>();
 const documents = new Map<string, LspDocument>();
@@ -419,7 +441,7 @@ function resetForProject(root: string | null) {
   externalModels.clear();
   projectRoot = root;
   projectUri = null;
-  useLspStore.setState({ servers: {}, missing: {} }); // A download keeps going.
+  useLspStore.setState({ servers: {}, missing: {}, cmakeQuestion: false }); // A download keeps going.
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1073,6 +1095,11 @@ export function startLanguageClient() {
 
   void listen<{ server: string; method: string; params: any }>("lsp-notification", (event) => handleNotification(event.payload.server, event.payload.method, event.payload.params));
   void listen<{ server: string; name?: string; status: string; message: string }>("lsp-status", (event) => handleStatus(event.payload));
+  void listen<{ projectRoot: string }>("lsp-cmake", (event) => {
+    if (event.payload.projectRoot === projectRoot && !cmakeDeclined.has(projectRoot)) {
+      useLspStore.setState({ cmakeQuestion: true });
+    }
+  });
   void listen<{ tool: string } & ToolInstall>("tool-install", (event) => {
     const { tool, ...progress } = event.payload;
     useLspStore.setState((state) => ({ installing: { ...state.installing, [tool]: progress } }));

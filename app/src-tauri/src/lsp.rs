@@ -5,6 +5,7 @@
 //! turns them into Monaco features.
 
 use crate::core_bridge::CoreBridge;
+use crate::trust::TrustStore;
 use crate::{compile_db, git, managed, process, toolchain, verify};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -230,6 +231,7 @@ pub struct LspManager {
 pub struct LspContext {
     pub core: Arc<CoreBridge>,
     pub profiles_directory: PathBuf,
+    pub trust: Arc<TrustStore>,
     pub events: Arc<dyn LspEvents>,
 }
 
@@ -389,8 +391,7 @@ impl LspManager {
     pub async fn refresh_compile_commands(&self, context: &LspContext, project_root: &Path) {
         let servers: Vec<Arc<Server>> = self.servers.lock().await.values().cloned().collect();
         for server in servers.into_iter().filter(|server| server.key.starts_with("cpp:")) {
-            let folder = lsp_folder(project_root, &server.key);
-            tokio::spawn(refine_with_cmake(server.root.clone(), folder, context.events.clone(), server.key.clone()));
+            tokio::spawn(refine_with_cmake(project_root.to_path_buf(), server.root.clone(), context.trust.clone(), context.events.clone(), server.key.clone()));
         }
     }
 }
@@ -408,10 +409,17 @@ fn emit_status(events: &Arc<dyn LspEvents>, key: &str, name: &str, status: &str,
 
 /// CMake projects: configure a private build folder with the File API and replace the folder-based
 /// compile_commands.json with CMake's real include paths and flags. Runs after the server is up.
-async fn refine_with_cmake(root: PathBuf, folder: PathBuf, events: Arc<dyn LspEvents>, key: String) {
+/// Configuring runs the project's own CMakeLists.txt, and this is called because a file was opened:
+/// in a project where the user has not allowed it, nothing runs and "lsp-cmake" asks them.
+async fn refine_with_cmake(project_root: PathBuf, root: PathBuf, trust: Arc<TrustStore>, events: Arc<dyn LspEvents>, key: String) {
     if !root.join("CMakeLists.txt").is_file() || toolchain::find_tool("cmake").is_none() {
         return;
     }
+    if !trust.may_run_cmake(&project_root).await {
+        events.emit("lsp-cmake", json!({ "projectRoot": project_root }));
+        return;
+    }
+    let folder = lsp_folder(&project_root, &key);
     let build = folder.join("cmake");
     if compile_db::request_codemodel(&build).is_err() {
         return;
@@ -606,7 +614,7 @@ async fn start(context: &LspContext, project_root: &Path, choice: &Choice) -> Re
     emit_status(&context.events, &choice.key, &choice.name, "ready", "");
 
     if choice.lsp["compile_commands"].as_bool().unwrap_or(false) {
-        tokio::spawn(refine_with_cmake(choice.root.clone(), folder, context.events.clone(), choice.key.clone()));
+        tokio::spawn(refine_with_cmake(project_root.to_path_buf(), choice.root.clone(), context.trust.clone(), context.events.clone(), choice.key.clone()));
     }
     Ok(server)
 }
@@ -702,7 +710,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).ok()?;
         let recorder = Arc::new(Recorder::default());
-        let context = LspContext { core, profiles_directory: root.join("no-profiles"), events: recorder.clone() };
+        let trust = Arc::new(TrustStore::new(&root.join("app-data")));
+        let context = LspContext { core, profiles_directory: root.join("no-profiles"), trust, events: recorder.clone() };
         Some((LspManager::default(), context, recorder, root))
     }
 
@@ -799,6 +808,7 @@ mod tests {
         std::fs::write(root.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nadd_executable(app main.cpp)\ntarget_include_directories(app PRIVATE deps/inc)\ntarget_compile_definitions(app PRIVATE USE_HIDDEN=1)\n").unwrap();
         let source = "#include \"hidden.h\"\nint main()\n{\n    return hiddenValue();\n}\n";
         std::fs::write(root.join("main.cpp"), source).unwrap();
+        context.trust.allow_cmake(&root).await.unwrap();
         let _document = open_document(&manager, &context, &root, "main.cpp", "cpp", source).await;
 
         let mut message = String::new();
@@ -813,6 +823,49 @@ mod tests {
         assert!(message.starts_with("Include paths from CMake"), "{message}");
         let database = std::fs::read_to_string(root.join(".agentic_ide/lsp/cpp/compile_commands.json")).unwrap();
         assert!(database.contains("deps/inc") && database.contains("-DUSE_HIDDEN=1"), "{database}");
+        manager.stop_all(&context).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A CMakeLists.txt can run any command: opening a file of a project must not run it.
+    #[tokio::test]
+    async fn opening_a_file_does_not_run_cmake_until_the_user_allows_it() {
+        if toolchain::find_tool("clangd").is_none() || toolchain::find_tool("cmake").is_none() {
+            return;
+        }
+        let Some((manager, context, recorder, root)) = setup("cmake_trust").await else { return };
+        std::fs::write(root.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nfile(WRITE \"${CMAKE_SOURCE_DIR}/ran.txt\" \"\")\nadd_executable(app main.cpp)\n").unwrap();
+        let source = "int main()\n{\n    return 0;\n}\n";
+        std::fs::write(root.join("main.cpp"), source).unwrap();
+        let wait_for = |event: &'static str, status: Option<&'static str>| {
+            let recorder = recorder.clone();
+            async move {
+                for _ in 0..600 {
+                    let found = recorder.events.lock().unwrap().iter().find(|(name, payload)| name == event && status.is_none_or(|status| payload["status"] == status)).map(|(_, payload)| payload.clone());
+                    if found.is_some() {
+                        return found;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                None
+            }
+        };
+
+        let _document = open_document(&manager, &context, &root, "main.cpp", "cpp", source).await;
+        let question = wait_for("lsp-cmake", None).await.expect("the user is asked");
+        assert_eq!(question["projectRoot"], root.to_string_lossy().as_ref());
+        // Saving CMakeLists.txt asks as well; it does not run either.
+        manager.refresh_compile_commands(&context, &root).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!root.join("ran.txt").exists(), "CMake ran before the user allowed it");
+        assert!(!root.join(".agentic_ide/lsp/cpp/cmake").exists());
+
+        context.trust.allow_cmake(&root).await.unwrap();
+        manager.refresh_compile_commands(&context, &root).await;
+        let info = wait_for("lsp-status", Some("info")).await.expect("CMake configures once allowed");
+        assert!(info["message"].as_str().unwrap_or("").starts_with("Include paths from CMake"), "{info}");
+        assert!(root.join("ran.txt").exists());
+        assert!(!context.trust.may_run_cmake(&root.join("other")).await, "another project is asked about on its own");
         manager.stop_all(&context).await;
         let _ = std::fs::remove_dir_all(root);
     }

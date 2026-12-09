@@ -649,6 +649,7 @@ pub async fn run_verification(
         .collect();
     let _ = app.emit("verify-plan", PlanEvent { tab_id: request.tab_id.clone(), steps: entries });
 
+    git::gather_commits(&request.root, &request.tab_id).await?;
     let changed_files = git::changed_files(&worktree)
         .await?
         .into_iter()

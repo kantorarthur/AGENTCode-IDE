@@ -380,6 +380,7 @@ impl ReviewManager {
         if !worktree.exists() {
             return Err("This agent's worktree is gone".to_string());
         }
+        git::gather_commits(&root, &request.tab_id).await?;
         let diff = diff_text(&worktree).await?;
         if diff.trim().is_empty() {
             return Err(format!("{} has no changes to review", request.author));

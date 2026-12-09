@@ -1,6 +1,9 @@
 //! A project's .agentic_ide/config.json can add commands that verification runs. Anyone can put
 //! that file in a repository, so its commands run only after the user has seen and trusted them.
 //! Trust is stored per project as a hash of the commands: any change asks again.
+//!
+//! A CMakeLists.txt is a program too: configuring a project runs whatever it says. Opening a C++ file
+//! configures it (for clangd's include paths) only in a project where the user allowed it.
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +32,11 @@ fn project_key(root: &Path) -> String {
         .into_owned()
 }
 
+/// Where the same file keeps that CMake may configure a project; never equal to a project's path.
+fn cmake_key(root: &Path) -> String {
+    format!("cmake:{}", project_key(root))
+}
+
 impl TrustStore {
     pub fn new(data_directory: &Path) -> Self {
         Self {
@@ -52,14 +60,27 @@ impl TrustStore {
         self.load().await.get(&project_key(root)).and_then(Value::as_str) == Some(hash)
     }
 
+    pub async fn may_run_cmake(&self, root: &Path) -> bool {
+        let _guard = self.lock.lock().await;
+        self.load().await.get(&cmake_key(root)) == Some(&Value::Bool(true))
+    }
+
+    pub async fn allow_cmake(&self, root: &Path) -> Result<(), String> {
+        self.store(cmake_key(root), Value::Bool(true)).await
+    }
+
     pub async fn trust(&self, root: &Path, hash: &str) -> Result<(), String> {
         let valid = hash.len() == 64 && hash.chars().all(|character| character.is_ascii_hexdigit());
         if !valid {
             return Err("Invalid configuration hash".to_string());
         }
+        self.store(project_key(root), Value::String(hash.to_string())).await
+    }
+
+    async fn store(&self, key: String, value: Value) -> Result<(), String> {
         let _guard = self.lock.lock().await;
         let mut entries = self.load().await;
-        entries.insert(project_key(root), Value::String(hash.to_string()));
+        entries.insert(key, value);
         if let Some(parent) = self.file.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|error| error.to_string())?;
         }

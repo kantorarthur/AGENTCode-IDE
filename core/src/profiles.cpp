@@ -314,6 +314,36 @@ std::string commandText(const std::vector<std::string>& command)
     return text;
 }
 
+// Adds everything one object of config.json (a step, or a project's run rule) can make the IDE run:
+// its commands for every platform, the environment they get (RUSTC_WRAPPER or LD_PRELOAD is as good
+// as a command) and the debugger's settings (which can hold debugger commands). The user trusts this
+// list, so a field that runs something must be in it.
+void listCommands(const json& rule, const std::string& where, std::vector<std::string>& commands)
+{
+    if(!rule.is_object())
+        return;
+    for(const char* key : {"configure", "configure_windows", "build", "build_windows", "pre", "pre_windows"})
+    {
+        if(rule.contains(key) && rule[key].is_array())
+        {
+            for(const json& command : rule[key])
+                commands.push_back(commandText(strings(command)));
+        }
+    }
+    for(const char* key : {"run", "run_windows"})
+    {
+        if(rule.contains(key))
+            commands.push_back(commandText(strings(rule[key])));
+    }
+    if(rule.contains("env") && rule["env"].is_object())
+    {
+        for(const auto& [name, value] : rule["env"].items())
+            commands.push_back(commandText({"env", name + "=" + (value.is_string() ? value.get<std::string>() : value.dump())}) + " (for " + where + ")");
+    }
+    if(rule.contains("debug"))
+        commands.push_back("debug " + rule["debug"].dump() + " (for " + where + ")");
+}
+
 // Turns a validated step object into a runnable step for this platform. Returns nullopt when the
 // step does not apply here (other platform, or none of its when_files exist).
 std::optional<ResolvedStep> resolveStep(const json& step, const std::string& profileId, const std::vector<std::string>& profileExtensions,
@@ -406,22 +436,8 @@ std::optional<ProjectConfig> loadProjectConfig(const fs::path& configRoot, Proje
         parsed.runOverrides = run;
         for(const auto& [profileId, perProfile] : run.items())
         {
-            if(!perProfile.contains("project") || !perProfile["project"].is_object())
-                continue;
-            const json& project = perProfile["project"];
-            for(const char* key : {"configure", "configure_windows", "build", "build_windows"})
-            {
-                if(project.contains(key) && project[key].is_array())
-                {
-                    for(const json& command : project[key])
-                        info.commands.push_back(commandText(strings(command)));
-                }
-            }
-            for(const char* key : {"run", "run_windows"})
-            {
-                if(project.contains(key))
-                    info.commands.push_back(commandText(strings(project[key])));
-            }
+            if(perProfile.contains("project"))
+                listCommands(perProfile["project"], profileId + " run", info.commands);
         }
     }
     if(config.contains("benchmark_target"))
@@ -452,28 +468,10 @@ std::optional<ProjectConfig> loadProjectConfig(const fs::path& configRoot, Proje
     for(const auto& [profileId, perStep] : parsed.stepOverrides.items())
     {
         for(const auto& [stepId, change] : perStep.items())
-        {
-            for(const char* key : {"pre", "pre_windows"})
-            {
-                if(change.contains(key) && change[key].is_array())
-                {
-                    for(const json& command : change[key])
-                        info.commands.push_back(commandText(strings(command)));
-                }
-            }
-            for(const char* key : {"run", "run_windows"})
-            {
-                if(change.contains(key))
-                    info.commands.push_back(commandText(strings(change[key])));
-            }
-        }
+            listCommands(change, profileId + " " + stepId, info.commands);
     }
     for(const json& step : parsed.extraSteps)
-    {
-        for(const json& command : step.value("pre", json::array()))
-            info.commands.push_back(commandText(strings(command)));
-        info.commands.push_back(commandText(strings(step["run"])));
-    }
+        listCommands(step, step["id"].get<std::string>(), info.commands);
     return parsed;
 }
 

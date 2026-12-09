@@ -330,7 +330,7 @@ fn run_targets(project_root: String, profile: String, directory: String) -> Vec<
 }
 
 fn lsp_context(app: &AppHandle, state: &AppState) -> Result<lsp::LspContext, String> {
-    Ok(lsp::LspContext { core: state.core()?, profiles_directory: state.profiles_directory.clone(), events: Arc::new(app.clone()) })
+    Ok(lsp::LspContext { core: state.core()?, profiles_directory: state.profiles_directory.clone(), trust: state.trust.clone(), events: Arc::new(app.clone()) })
 }
 
 /// The language server for a document (started if needed), or why there is none.
@@ -369,6 +369,16 @@ async fn lsp_stop_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 async fn lsp_refresh_compile_commands(app: AppHandle, state: State<'_, AppState>, project_root: String) -> Result<(), String> {
     let context = lsp_context(&app, &state)?;
     state.lsp.refresh_compile_commands(&context, &PathBuf::from(project_root)).await;
+    Ok(())
+}
+
+/// The user's answer to "lsp-cmake": CMake may configure this project for clangd, now and later.
+#[tauri::command]
+async fn lsp_allow_cmake(app: AppHandle, state: State<'_, AppState>, project_root: String) -> Result<(), String> {
+    let context = lsp_context(&app, &state)?;
+    let root = PathBuf::from(project_root);
+    state.trust.allow_cmake(&root).await?;
+    state.lsp.refresh_compile_commands(&context, &root).await;
     Ok(())
 }
 
@@ -481,15 +491,17 @@ async fn git_switch_branch(project_root: String, name: String, create: bool) -> 
 
 #[tauri::command]
 async fn changed_files(project_root: String, tab_id: String) -> Result<Vec<git::ChangedFile>, String> {
-    git::validate_tab_id(&tab_id)?;
-    git::changed_files(&git::worktree_path(&PathBuf::from(project_root), &tab_id)).await
+    let root = PathBuf::from(project_root);
+    git::gather_commits(&root, &tab_id).await?;
+    git::changed_files(&git::worktree_path(&root, &tab_id)).await
 }
 
 /// Undoes what an agent changed outside the files and folders the user gave it.
 #[tauri::command]
 async fn undo_outside_scope(project_root: String, tab_id: String, scope: Vec<String>) -> Result<Vec<String>, String> {
-    git::validate_tab_id(&tab_id)?;
-    let worktree = git::worktree_path(&PathBuf::from(project_root), &tab_id);
+    let root = PathBuf::from(project_root);
+    git::gather_commits(&root, &tab_id).await?;
+    let worktree = git::worktree_path(&root, &tab_id);
     if !worktree.exists() {
         return Ok(Vec::new());
     }
@@ -506,12 +518,13 @@ async fn cleanup_tab(root: &std::path::Path, tab_id: &str) -> Result<(), String>
 /// its starting point for the next message.
 #[tauri::command]
 async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Result<git::ApplyResult, String> {
-    git::validate_tab_id(&tab_id)?;
     let root = PathBuf::from(project_root);
+    git::gather_commits(&root, &tab_id).await?;
     let worktree = git::worktree_path(&root, &tab_id);
     let result = git::apply_to_root(&root, &worktree, force).await?;
     if result.conflicts.is_empty() {
         git::commit_worktree(&worktree).await?;
+        git::remember_starting_point(&root, &tab_id).await?;
     }
     Ok(result)
 }
@@ -629,6 +642,7 @@ async fn reset_agent_changes(state: State<'_, AppState>, project_root: String, t
     let root = PathBuf::from(project_root);
     let worktree = git::worktree_path(&root, &tab_id);
     if worktree.exists() {
+        git::gather_commits(&root, &tab_id).await?;
         git::reset_worktree(&worktree).await?;
     }
     state.reviews.stop(&tab_id).await;
@@ -826,6 +840,7 @@ pub fn run() {
             lsp_stop,
             lsp_stop_all,
             lsp_refresh_compile_commands,
+            lsp_allow_cmake,
             read_external_file,
             changed_files,
             git_branch,

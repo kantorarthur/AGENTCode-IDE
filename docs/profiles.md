@@ -330,7 +330,9 @@ clangd needs each file's compile flags. With `"compile_commands": true` the IDE 
 2. **For CMake projects, a moment later:** CMake configures a private build folder
    (`.agentic_ide/lsp/<language>/cmake`) with the File API, and the file is rewritten with CMake's
    real include paths, defines and language standard for every target. This works with every
-   generator, Visual Studio included. Saving `CMakeLists.txt` runs it again.
+   generator, Visual Studio included. Saving `CMakeLists.txt` runs it again. A `CMakeLists.txt` can
+   run any command, so the IDE asks once per project before the first time; until you allow it, the
+   include paths come from the folders.
 
 clangd reads headers from disk: after a rename across files, save the changed headers so the
 other files see the new names.
@@ -366,8 +368,9 @@ Git sees only this file inside `.agentic_ide/` (everything else there is local d
 commit it. The file is always read from your project folder, never from an agent's worktree, so an
 agent cannot add commands to its own verification.
 
-Every command this file adds is shown before it first runs, and runs only if you trust it. Trust is
-stored per project as a hash of the commands, outside the project; any change asks again. You can
+Every command this file adds is shown before it first runs, and runs only if you trust it: the
+Windows ones too, whatever system you are on, with the environment variables and debugger settings it
+changes. Trust is stored per project as a hash of that list, outside the project; any change asks again. You can
 also run verification without the file's commands.
 
 ## Writing a new profile

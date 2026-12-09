@@ -221,3 +221,40 @@ export function MissingToolsDialog() {
     </div>
   );
 }
+
+/** Before CMake runs because a C++ file was opened: a CMakeLists.txt can run any command. */
+export function CmakeDialog() {
+  const asked = useLspStore((state) => state.cmakeQuestion);
+  const answer = useLspStore((state) => state.answerCmake);
+  if (!asked) {
+    return null;
+  }
+  return (
+    <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-6">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="cmake-title" className="panel flex w-full max-w-[620px] flex-col !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.3)]">
+        <div className="flex flex-col gap-1 border-b border-rule px-6 py-4">
+          <span className="label !text-[11px] !text-signal">Warning</span>
+          <h2 id="cmake-title" className="text-[20px] leading-tight font-semibold text-ink">
+            Run this project's CMakeLists.txt?
+          </h2>
+        </div>
+        <div className="flex flex-col gap-3 px-6 py-5">
+          <p className="text-[13.5px] leading-[1.7] text-soft">
+            CMake knows the project's real include paths and flags, so the editor finds every header. To get them it runs the project's CMakeLists.txt, which can run any command on your
+            computer. Allow it only if you know where this project comes from.
+          </p>
+          <p className="text-[13.5px] leading-[1.7] text-soft">Without it the editor guesses the include paths from the folders.</p>
+          <div className="flex items-center justify-end gap-4">
+            <button className="label !text-[11.5px] hover:!text-ink" onClick={() => void answer(false)}>
+              Don't run it
+            </button>
+            <PrimaryButton className="min-w-40" onClick={() => void answer(true)}>
+              Run CMake
+            </PrimaryButton>
+          </div>
+        </div>
+        <p className="border-t border-rule px-6 py-3 text-[12.5px] leading-[1.6] text-faint">Your yes is remembered for this project, also when its CMakeLists.txt changes.</p>
+      </div>
+    </div>
+  );
+}

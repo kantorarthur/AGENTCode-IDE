@@ -83,6 +83,7 @@
         case "lsp_notify": await bridge("/notify", args); return null;
         case "lsp_stop": await bridge("/stop", args); return null;
         case "lsp_stop_all": return null;
+        case "lsp_allow_cmake": (window.__cmakeAllowed = window.__cmakeAllowed || []).push(args.projectRoot); return null;
         case "install_tool": {
           if (args.tool !== "jdtls") return "terminal";
           for (const percent of [0, 12, 37, 64, 88, 100]) { emit("tool-install", { tool: "jdtls", phase: "downloading", percent, message: "" }); await new Promise((r) => setTimeout(r, 400)); }

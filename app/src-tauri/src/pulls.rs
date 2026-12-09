@@ -117,10 +117,12 @@ async fn require_identity(root: &Path) -> Result<(), String> {
 }
 
 /// Commits the agent's changes on its branch; true when there was something to commit.
-async fn commit_agent_changes(worktree: &Path, title: &str, agent: &str) -> Result<(bool, Vec<String>), String> {
+async fn commit_agent_changes(root: &Path, tab_id: &str, title: &str, agent: &str) -> Result<(bool, Vec<String>), String> {
+    let worktree = &git::worktree_path(root, tab_id);
     if !worktree.exists() {
         return Err("This agent's worktree is gone".to_string());
     }
+    git::gather_commits(root, tab_id).await?;
     let files: Vec<String> = git::changed_files(worktree).await?.into_iter().map(|file| file.path).collect();
     run_checked("git", &["add", "-A"], worktree).await?;
     if run_checked("git", &["status", "--porcelain"], worktree).await?.trim().is_empty() {
@@ -159,7 +161,7 @@ pub async fn merge(root: &Path, tab_id: &str, agent: &str, title: &str, push: bo
     let title = short_title(title);
     let branch = git::branch_name(tab_id);
     let worktree = git::worktree_path(root, tab_id);
-    let (committed, files) = commit_agent_changes(&worktree, &title, agent).await?;
+    let (committed, files) = commit_agent_changes(root, tab_id, &title, agent).await?;
 
     let ahead = git_value(root, &["rev-list", "--count", &format!("{target}..{branch}")]).await.unwrap_or_default();
     if ahead == "0" || ahead.is_empty() {
@@ -188,6 +190,7 @@ pub async fn merge(root: &Path, tab_id: &str, agent: &str, title: &str, push: bo
         return Err(error);
     }
     let commit = git_value(root, &["rev-parse", "--short", "HEAD"]).await.unwrap_or_default();
+    let _ = git::remember_starting_point(root, tab_id).await; // The merge is done whatever happens here.
 
     let mut push_error = None;
     let mut pushed = false;
@@ -229,13 +232,14 @@ pub async fn open_on_github(root: &Path, tab_id: &str, agent: &str, title: &str,
     let title = short_title(title);
     let branch = git::branch_name(tab_id);
     let worktree = git::worktree_path(root, tab_id);
-    let (committed, files) = commit_agent_changes(&worktree, &title, agent).await?;
+    let (committed, files) = commit_agent_changes(root, tab_id, &title, agent).await?;
 
     let pushed = run("git", &["push", "-u", "origin", &branch], root).await?;
     if !pushed.success {
         undo_commit(&worktree, committed).await;
         return Err(format!("git could not push {branch}: {}", pushed.stderr.trim()));
     }
+    git::remember_starting_point(root, tab_id).await?;
     let url = match crate::toolchain::find_tool("gh") {
         Some(gh) => {
             let body = if body.trim().is_empty() { format!("Made by the agent {agent} in AGENTCode.") } else { body.to_string() };
@@ -317,6 +321,33 @@ mod tests {
         assert!(git::changed_files(&worktree).await.unwrap().is_empty());
         assert_eq!(history(&root).len(), 1);
         assert!(merge(&root, "optimizer-1", "Optimizer", "Again", false).await.unwrap_err().contains("nothing"));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    /// Only what the user saw is merged: an agent's own commits are part of its pull request, and
+    /// what was undone in them (outside its files) does not come back through the branch.
+    #[tokio::test]
+    async fn commits_made_by_the_agent_do_not_bypass_the_pull_request() {
+        let root = repository("own_commits").await;
+        let worktree = agent_edits(&root, "committer-1").await;
+        tokio::fs::write(worktree.join("README.md"), "not asked for\n").await.unwrap();
+        run_checked("git", &["add", "-A"], &worktree).await.unwrap();
+        run_checked("git", &["commit", "-q", "-m", "the agent's own commit"], &worktree).await.unwrap();
+
+        git::gather_commits(&root, "committer-1").await.unwrap();
+        assert_eq!(git::undo_outside_scope(&worktree, &["src".to_string()]).await.unwrap(), vec!["README.md".to_string()]);
+        // It commits once more before the user merges.
+        run_checked("git", &["commit", "-q", "-am", "another one"], &worktree).await.unwrap();
+
+        let merged = merge(&root, "committer-1", "Committer", "Return the depth", false).await.unwrap();
+        let mut files = merged.record.files.clone();
+        files.sort();
+        assert_eq!(files, vec!["src/book.cpp".to_string(), "src/level.hpp".to_string()]);
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "book\n");
+        let log = run_checked("git", &["log", "--topo-order", "--format=%s"], &root).await.unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), vec!["Merge Return the depth (agentic/committer-1)", "Return the depth", "initial"]);
+        git::gather_commits(&root, "committer-1").await.unwrap();
+        assert!(git::changed_files(&worktree).await.unwrap().is_empty(), "merged work is not offered again");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

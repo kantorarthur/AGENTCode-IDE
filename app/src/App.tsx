@@ -19,7 +19,7 @@ import { StatusBar } from "./components/StatusBar";
 import { QuickOpen } from "./components/QuickOpen";
 import { AgentDialog } from "./components/AgentDialog";
 import { SkillDialog } from "./components/SkillDialog";
-import { MissingToolsDialog } from "./components/LanguageServers";
+import { CmakeDialog, MissingToolsDialog } from "./components/LanguageServers";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { Explorer } from "./components/Explorer";
 import { AgentWorkspace } from "./components/AgentWorkspace";
@@ -217,6 +217,7 @@ function AppShell() {
       {newSkillOpen && <SkillDialog onClose={() => setNewSkillOpen(false)} />}
       <UpdateNotice />
       <MissingToolsDialog />
+      <CmakeDialog />
       <Alert />
     </div>
   );
