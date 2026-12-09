@@ -1,3 +1,4 @@
+import json
 import os
 from playwright.sync_api import sync_playwright
 
@@ -5,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SHOTS = os.environ.get("UI_SCREENSHOTS", os.path.join(HERE, "screenshots"))
 os.makedirs(SHOTS, exist_ok=True)
 mock = open(os.path.join(HERE, "mock_agents.js")).read()
+VERSION = json.load(open(os.path.join(HERE, "..", "..", "package.json")))["version"]
 extra = r"""
 const original = window.__TAURI_INTERNALS__.invoke;
 window.__calls = [];
@@ -29,7 +31,7 @@ with sync_playwright() as p:
     check("no check in the first seconds", notice.count() == 0)
     page.wait_for_timeout(5000)
     check("checked once after start", sum(1 for c in page.evaluate("window.__calls") if c[0] == "plugin:updater|check") == 1)
-    check("notice: version, yours, notes", notice.count() == 1 and "AGENTCode 0.2.0 is available" in notice.inner_text() and "you have 0.1.0" in notice.inner_text() and "Agents can be paused" in notice.inner_text() and "Changes" not in notice.inner_text() and "Fixes for Windows paths" in notice.inner_text() and "More" not in notice.inner_text())
+    check("notice: version, yours, notes", notice.count() == 1 and "AGENTCode 0.2.0 is available" in notice.inner_text() and f"you have {VERSION}" in notice.inner_text() and "Agents can be paused" in notice.inner_text() and "Changes" not in notice.inner_text() and "Fixes for Windows paths" in notice.inner_text() and "More" not in notice.inner_text())
     page.screenshot(path=f"{SHOTS}/update_notice.png")
     notice.get_by_role("button", name="Install and restart").click(); page.wait_for_timeout(100)
     check("downloading shown", "Downloading" in notice.inner_text())
@@ -47,7 +49,7 @@ with sync_playwright() as p:
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("tab", name="About").click(); page.wait_for_timeout(300)
     text = dialog.inner_text()
-    check("about: version and license", "0.1.0" in text and "MIT License" in text)
+    check("about: version and license", VERSION in text and "MIT License" in text)
     check("about: update still offered there", "AGENTCode 0.2.0 is available." in text and dialog.get_by_role("button", name="Install and restart").count() == 1)
     page.screenshot(path=f"{SHOTS}/settings_about.png")
     dialog.get_by_role("button", name="Open log folder").click(); page.wait_for_timeout(200)
