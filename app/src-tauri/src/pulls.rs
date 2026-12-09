@@ -150,6 +150,11 @@ fn short_title(title: &str) -> String {
 pub async fn merge(root: &Path, tab_id: &str, agent: &str, title: &str, push: bool) -> Result<Merged, String> {
     git::validate_tab_id(tab_id)?;
     let target = branch_of(root).await.ok_or("The project is not on a branch (detached HEAD): check out the branch to merge into first")?;
+    // The `merge --abort` below is for the merge started here. With one of the user's own still
+    // open, it would throw away the conflicts they already resolved.
+    if git_value(root, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).await.is_some() {
+        return Err(format!("You have a merge into {target} that is not finished. Commit it, or cancel it with git merge --abort, then merge again. Nothing was changed."));
+    }
     require_identity(root).await?;
     let title = short_title(title);
     let branch = git::branch_name(tab_id);
@@ -344,6 +349,34 @@ mod tests {
         let error = merge(&root, "sanitizer-1", "Sanitizer", "Check depth", false).await.unwrap_err();
         assert!(error.contains("src/book.cpp") && error.contains("Commit or stash"), "{error}");
         assert_eq!(tokio::fs::read_to_string(root.join("src/book.cpp")).await.unwrap(), "// my work in progress\n");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_merge_the_user_has_not_finished_is_left_alone() {
+        let root = repository("unfinished").await;
+        let worktree = agent_edits(&root, "latency-2").await;
+        // The user merges a branch of their own, gets a conflict and resolves it by hand.
+        run_checked("git", &["switch", "-q", "-c", "feature"], &root).await.unwrap();
+        tokio::fs::write(root.join("README.md"), "feature\n").await.unwrap();
+        run_checked("git", &["commit", "-q", "-am", "feature"], &root).await.unwrap();
+        run_checked("git", &["switch", "-q", "main"], &root).await.unwrap();
+        tokio::fs::write(root.join("README.md"), "main\n").await.unwrap();
+        run_checked("git", &["commit", "-q", "-am", "main"], &root).await.unwrap();
+        assert!(!run("git", &["merge", "feature"], &root).await.unwrap().success);
+        tokio::fs::write(root.join("README.md"), "resolved by hand\n").await.unwrap();
+        run_checked("git", &["add", "README.md"], &root).await.unwrap();
+
+        let error = merge(&root, "latency-2", "Latency", "Faster depth", false).await.unwrap_err();
+        assert!(error.contains("not finished") && error.contains("Nothing was changed"), "{error}");
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "resolved by hand\n");
+        assert!(root.join(".git/MERGE_HEAD").is_file(), "the user's merge is still open");
+        assert_eq!(git::changed_files(&worktree).await.unwrap().len(), 2, "the agent's changes are not committed");
+
+        // Once it is finished, the agent's changes merge as usual.
+        run_checked("git", &["commit", "-q", "--no-edit"], &root).await.unwrap();
+        merge(&root, "latency-2", "Latency", "Faster depth", false).await.unwrap();
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "resolved by hand\n");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

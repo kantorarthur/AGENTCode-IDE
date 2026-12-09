@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { askFirst } from "../lib/confirm";
 import { CHATGPT_PROVIDER, formatTokens, formatUsd, LOCAL_PROVIDER, OPENCODE_PROVIDER, providerLabel } from "../lib/models";
 import { foldersOf, scopeLabel } from "../lib/scope";
 import { modelLabel, useStore, type AgentTab } from "../store";
@@ -8,9 +9,9 @@ import { Icon } from "./icons";
 import { MenuItem, MenuRule } from "./ui";
 
 /** Asks first, then deletes the agent: its chat, worktree and changes not accepted. */
-export function confirmDeleteAgent(tab: AgentTab, removeAgent: (tabId: string) => Promise<void>): boolean {
+export async function confirmDeleteAgent(tab: AgentTab, removeAgent: (tabId: string) => Promise<void>): Promise<boolean> {
   const pending = tab.changes.length > 0 ? ` Its ${tab.changes.length} changed file${tab.changes.length === 1 ? "" : "s"} you have not accepted ${tab.changes.length === 1 ? "is" : "are"} lost.` : "";
-  if (!window.confirm(`Delete ${tab.name} from this project? Its chat and its worktree are deleted.${pending} This cannot be undone.`)) {
+  if (!(await askFirst(`Delete ${tab.name} from this project? Its chat and its worktree are deleted.${pending} This cannot be undone.`))) {
     return false;
   }
   void removeAgent(tab.id);
@@ -149,8 +150,8 @@ export function AgentDetails({ tab, onClose }: { tab: AgentTab; onClose: () => v
           <button
             type="button"
             className="label !text-[11.5px] !text-signal hover:underline"
-            onClick={() => {
-              if (confirmDeleteAgent(tab, removeAgent)) {
+            onClick={async () => {
+              if (await confirmDeleteAgent(tab, removeAgent)) {
                 onClose();
               }
             }}
@@ -229,7 +230,7 @@ export function AgentContextMenu({ tab, at, onDetails, onClose }: { tab: AgentTa
         danger
         onClick={() => {
           onClose();
-          confirmDeleteAgent(tab, removeAgent);
+          void confirmDeleteAgent(tab, removeAgent);
         }}
       >
         Delete agent from project

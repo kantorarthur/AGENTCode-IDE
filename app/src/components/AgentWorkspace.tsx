@@ -180,7 +180,7 @@ function TabStrip({ group, focused, onDrop }: { group: EditorGroup; focused: boo
   const close = (key: PaneKey) => {
     const item = parseKey(key);
     if (item.kind === "file") {
-      closeFile(item.path);
+      void closeFile(item.path);
     } else {
       closeAgentTab(item.id);
     }

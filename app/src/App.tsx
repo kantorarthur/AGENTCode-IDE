@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { watchSystemTheme } from "./lib/theme";
 import type { AgentEvent, VerifyPlanEvent, VerifyProgressEvent } from "./lib/api";
 import { useStore } from "./store";
@@ -8,6 +9,7 @@ import { startLanguageClient } from "./lib/lsp";
 import { startInlineSuggestions } from "./lib/inline";
 import { startDebugger, useDebugStore } from "./lib/debug";
 import { useReviewStore } from "./lib/reviews";
+import { mayLoseUnsaved } from "./lib/confirm";
 import { chooseProject } from "./lib/project";
 import { activeEditor, defaultWidths, RAIL_MAXIMUM, RAIL_WIDTH, useUiStore } from "./uiStore";
 import { matches, useShortcuts } from "./lib/shortcuts";
@@ -73,6 +75,12 @@ function AppShell() {
       ),
       ...["debug-event", "debug-status"].map((name) => listen<Record<string, unknown>>(name, (event) => useDebugStore.getState().handleEvent(name, event.payload))),
       listen<{ tabId: string; kind: string; payload: unknown }>("review-event", (event) => useReviewStore.getState().handleEvent(event.payload)),
+      // The close button, Alt+F4 and the taskbar: files that are not saved are asked about first.
+      getCurrentWindow().onCloseRequested(async (event) => {
+        if (!(await mayLoseUnsaved(useStore.getState().openFiles, "Close AGENTCode and lose them?"))) {
+          event.preventDefault();
+        }
+      }),
     ];
     // Notices and errors stay listed under the bell after they leave the screen.
     const stopLogging = useStore.subscribe((state, previous) => {

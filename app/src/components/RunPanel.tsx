@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { SkillInfo } from "../lib/api";
+import { askFirst } from "../lib/confirm";
 import { CHATGPT_PROVIDER, formatUsd, LOCAL_PROVIDER } from "../lib/models";
 import { modelLabel, skillFitsProject, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
@@ -183,12 +184,12 @@ function AgentSkills({ agent }: { agent: AgentTab }) {
   const [viewing, setViewing] = useState<SkillInfo | "new" | null>(null);
   const shown = catalog.filter((skill) => !agent.hiddenSkills.includes(skill.id));
   const removed = catalog.filter((skill) => agent.hiddenSkills.includes(skill.id));
-  const deleteEverywhere = (skill: SkillInfo) => {
+  const deleteEverywhere = async (skill: SkillInfo) => {
     const builtin = builtinSkills.some((candidate) => candidate.id === skill.id);
     const question = builtin
       ? `Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back in Settings, Skills.`
       : `Delete your skill ${skill.name}? Every agent loses it. This cannot be undone.`;
-    if (window.confirm(question)) {
+    if (await askFirst(question)) {
       void deleteSkill(skill.id);
     }
   };

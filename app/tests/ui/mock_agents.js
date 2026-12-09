@@ -46,6 +46,11 @@
   };
   const emit = (event, payload) => { const cb = callbacks[handlers[event]]; if (cb) cb({ event, id: 1, payload }); };
   let verifications = 0;
+  // As in the app, where the dialog plugin replaces window.confirm: it returns a promise, so code
+  // that uses it as a yes or no goes on without an answer. Questions go through plugin:dialog|message,
+  // shown here as the browser's own dialog (Playwright's "dialog" event).
+  const browserConfirm = window.confirm.bind(window);
+  window.confirm = async () => { throw new Error("window.confirm does not wait in the app: use askFirst from lib/confirm"); };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (cb) => { const id = next++; callbacks[id] = cb; return id; },
@@ -65,6 +70,7 @@
           { tool: "npm", found: false, path: null, version: null, hint: "winget install OpenJS.NodeJS.LTS", neededBy: ["JavaScript / TypeScript · Build", "JavaScript / TypeScript · Tests"], optional: false },
           { tool: "npx", found: false, path: null, version: null, hint: "winget install OpenJS.NodeJS.LTS", neededBy: ["JavaScript / TypeScript · Types"], optional: false }];
         case "plugin:event|listen": handlers[args.event] = args.handler; return next++;
+        case "plugin:dialog|message": return browserConfirm(args.message) ? "Ok" : "Cancel";
         case "plugin:dialog|open": return window.__root || "/tmp/lspdemo";
         case "read_project_file": return { readOnly: false, note: null, path: args.path, content: (await bridge("/file?path=" + encodeURIComponent(args.path))).content, modifiedMs: 1000 };
         case "read_external_file": return (await bridge("/external?path=" + encodeURIComponent(args.path))).content;

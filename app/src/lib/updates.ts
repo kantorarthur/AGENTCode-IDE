@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { useStore } from "../store";
 import { errorText } from "./api";
+import { mayLoseUnsaved } from "./confirm";
 
 /** The version of this build, from app/package.json. */
 export const APP_VERSION: string = __APP_VERSION__;
@@ -60,7 +62,8 @@ export const useUpdates = create<UpdateState>((set, get) => ({
   },
 
   install: async () => {
-    if (!pending) {
+    // Installing ends with a restart.
+    if (!pending || !(await mayLoseUnsaved(useStore.getState().openFiles, "Install the update, which restarts AGENTCode, and lose them?"))) {
       return;
     }
     set({ status: "downloading", downloaded: 0, total: 0, error: null });

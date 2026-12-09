@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import type { ChangedFile } from "../lib/api";
+import { askFirst } from "../lib/confirm";
 import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
 import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, providerLabel, smallModel, stuckReason } from "../lib/models";
@@ -57,10 +58,10 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
   const removed = [...diffs.values()].reduce((total, diff) => total + diff.removed, 0);
   const showingDiff = diffView?.tabId === tab.id && tab.changes.length > 0;
 
-  const startNewChat = () => window.confirm(`Start a new chat with ${tab.name}? It forgets this conversation; its changes stay.`) && newChat(tab.id);
-  const remove = () => window.confirm(`Remove ${tab.name}? Its chat and the changes you have not accepted are deleted.`) && void removeAgent(tab.id);
+  const startNewChat = async () => (await askFirst(`Start a new chat with ${tab.name}? It forgets this conversation; its changes stay.`)) && newChat(tab.id);
+  const remove = async () => (await askFirst(`Remove ${tab.name}? Its chat and the changes you have not accepted are deleted.`)) && void removeAgent(tab.id);
   const stop = () => void (tab.status === "verifying" ? cancelVerification(tab.id) : stopAgent(tab.id));
-  const discard = () => window.confirm(`Discard the changes ${tab.name} made since you last accepted?`) && void resetChanges(tab.id);
+  const discard = async () => (await askFirst(`Discard the changes ${tab.name} made since you last accepted?`)) && void resetChanges(tab.id);
 
   const accept = async (force: boolean) => {
     setAccepting(true);
@@ -87,10 +88,10 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
             <span className="text-ok">+{added}</span> <span className="text-signal">−{removed}</span>
           </span>
         )}
-        <button className="text-action hidden @min-[600px]:block" disabled={busy || tab.messages.length === 0} title="Start a new conversation; the agent's changes stay" onClick={startNewChat}>
+        <button className="text-action hidden @min-[600px]:block" disabled={busy || tab.messages.length === 0} title="Start a new conversation; the agent's changes stay" onClick={() => void startNewChat()}>
           New chat
         </button>
-        <button className="text-action hidden hover:!text-signal @min-[600px]:block" title="Remove the agent, its chat and the changes you have not accepted" onClick={remove}>
+        <button className="text-action hidden hover:!text-signal @min-[600px]:block" title="Remove the agent, its chat and the changes you have not accepted" onClick={() => void remove()}>
           Remove
         </button>
         <span className="vertical-rule !mx-0 hidden @min-[600px]:block" />
@@ -101,7 +102,7 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
           className="ghost-button hidden @min-[460px]:flex"
           disabled={busy || accepting || tab.changes.length === 0}
           title="Throws away what the agent changed since you last accepted; the agent and its chat stay"
-          onClick={discard}
+          onClick={() => void discard()}
         >
           Discard
         </button>
@@ -118,16 +119,16 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
           >
             {(close) => (
               <>
-                <MenuItem disabled={busy || tab.messages.length === 0} onClick={() => (close(), startNewChat())}>
+                <MenuItem disabled={busy || tab.messages.length === 0} onClick={() => (close(), void startNewChat())}>
                   New chat
                 </MenuItem>
-                <MenuItem danger onClick={() => (close(), remove())}>
+                <MenuItem danger onClick={() => (close(), void remove())}>
                   Remove agent
                 </MenuItem>
                 <MenuItem disabled={!busy} onClick={() => (close(), stop())}>
                   Stop
                 </MenuItem>
-                <MenuItem disabled={busy || accepting || tab.changes.length === 0} onClick={() => (close(), discard())}>
+                <MenuItem disabled={busy || accepting || tab.changes.length === 0} onClick={() => (close(), void discard())}>
                   Discard changes
                 </MenuItem>
               </>

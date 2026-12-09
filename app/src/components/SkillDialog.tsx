@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
+import { askFirst } from "../lib/confirm";
 import { useStore } from "../store";
 import { PrimaryButton } from "./ui";
 
@@ -20,15 +21,15 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
   const [content, setContent] = useState(skill?.content ?? "");
   const [copied, setCopied] = useState(false);
   const changed = name !== (skill?.name ?? "") || summary !== (skill?.summary ?? "") || content !== (skill?.content ?? "");
-  const close = () => {
-    if (!changed || window.confirm("Close without saving the changes?")) {
+  const close = async () => {
+    if (!changed || (await askFirst("Close without saving the changes?"))) {
       onClose();
     }
   };
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && (!changed || window.confirm("Close without saving the changes?"))) {
+    const onKeyDown = async (event: KeyboardEvent) => {
+      if (event.key === "Escape" && (!changed || (await askFirst("Close without saving the changes?")))) {
         onClose();
       }
     };
@@ -51,7 +52,7 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
   };
 
   const deleteEverywhere = async () => {
-    if (skill && window.confirm(`Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back in Settings, Skills.`)) {
+    if (skill && (await askFirst(`Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back in Settings, Skills.`))) {
       await deleteSkill(skill.id);
       onClose();
     }
@@ -61,7 +62,7 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
     const question = builtin
       ? `Go back to the built-in text of ${builtin.name}? Your changes are lost.`
       : `Delete the skill ${skill?.name}? Agents that have it lose it.`;
-    if (skill && window.confirm(question)) {
+    if (skill && (await askFirst(question))) {
       await resetOrDeleteSkill(skill.id);
       onClose();
     }
@@ -69,7 +70,7 @@ export function SkillDialog({ skill, onClose }: { skill?: SkillInfo; onClose: ()
 
   // Rendered into <body>, so no panel's stacking (the run toolbar, the editor) can cover it.
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onMouseDown={(event) => event.target === event.currentTarget && close()}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-6" onMouseDown={(event) => event.target === event.currentTarget && void close()}>
       <form
         role="dialog"
         aria-modal="true"

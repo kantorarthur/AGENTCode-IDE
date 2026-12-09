@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, errorText, type BacklogTask, type PullPlan, type PullRecord, type Review, type ReviewNote } from "../lib/api";
+import { askFirst } from "../lib/confirm";
 import { openTasks, useTaskStore, type Assignee } from "../lib/tasks";
 import { allModels, useStore, type AgentTab } from "../store";
 import { reviewStage, taskOf, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
@@ -887,7 +888,7 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
   const target = plan?.target ?? "main";
   const summary = pullSummary(tab);
   const discard = async () => {
-    if (window.confirm(`Throw away what ${tab.name} changed? The agent and its chat stay.`)) {
+    if (await askFirst(`Throw away what ${tab.name} changed? The agent and its chat stay.`)) {
       await resetChanges(tab.id);
       await useTaskStore.getState().released(tab.id);
       setPulls({ pull: null });

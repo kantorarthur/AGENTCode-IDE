@@ -24,6 +24,7 @@ import {
   type VerifyProgressEvent,
 } from "./lib/api";
 import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./lib/theme";
+import { mayLoseUnsaved } from "./lib/confirm";
 import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
@@ -254,7 +255,8 @@ interface State {
   openExternalFile: (path: string, external: ExternalSource) => Promise<void>;
   openProfile: (id: string) => Promise<void>;
   resetProfile: (id: string) => Promise<void>;
-  closeFile: (path: string) => void;
+  /** Asks first when the file has unsaved changes. */
+  closeFile: (path: string) => Promise<void>;
   /** Switches the project to another branch (or a new one); throws git's reason. Open files
    *  follow: reloaded from the new branch, closed when it does not have them. */
   switchBranch: (name: string, create: boolean) => Promise<string>;
@@ -485,8 +487,27 @@ export function skillFitsProject(skill: SkillInfo, detection: Detection | null):
 }
 
 export const useStore = create<State>((set, get) => {
-  const updateTab = (tabId: string, change: (tab: AgentTab) => Partial<AgentTab>) =>
-    set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, ...change(tab) } : tab)) }));
+  // The project whose agents.json was read into `tabs`. Null while a project opens: until then
+  // `tabs` is not the project's list, and saving it would delete the agents in the file.
+  let agentsRoot: string | null = null;
+  // The agents of projects that were left while one of them was working, by project. Their
+  // events still arrive and are kept here and in their own agents.json until the project is back.
+  const leftWorking = new Map<string, AgentTab[]>();
+  const leftRootOf = (tabId: string) => [...leftWorking.keys()].find((root) => leftWorking.get(root)?.some((tab) => tab.id === tabId)) ?? null;
+
+  const findTab = (tabId: string) => [...get().tabs, ...[...leftWorking.values()].flat()].find((tab) => tab.id === tabId);
+  /** The project an agent belongs to, which may not be the one on screen; null when it is gone. */
+  const rootOf = (tabId: string) => leftRootOf(tabId) ?? (get().tabs.some((tab) => tab.id === tabId) ? get().projectRoot : null);
+
+  const updateTab = (tabId: string, change: (tab: AgentTab) => Partial<AgentTab>) => {
+    const changed = (tabs: AgentTab[]) => tabs.map((tab) => (tab.id === tabId ? { ...tab, ...change(tab) } : tab));
+    const left = leftRootOf(tabId);
+    if (left) {
+      leftWorking.set(left, changed(leftWorking.get(left) ?? []));
+    } else {
+      set((state) => ({ tabs: changed(state.tabs) }));
+    }
+  };
 
   const knownFiles = () => get().scan?.files.map((file) => file.path) ?? [];
 
@@ -522,7 +543,7 @@ export const useStore = create<State>((set, get) => {
 
   // Without verification on finish, the changes are still listed for review.
   const refreshChanges = async (tabId: string) => {
-    const root = get().projectRoot;
+    const root = rootOf(tabId);
     if (!root) {
       return;
     }
@@ -536,8 +557,8 @@ export const useStore = create<State>((set, get) => {
 
   // When a turn ends, files the agent changed outside its scope are put back and listed in its chat.
   const enforceScope = async (tabId: string) => {
-    const root = get().projectRoot;
-    const tab = get().tabs.find((candidate) => candidate.id === tabId);
+    const root = rootOf(tabId);
+    const tab = findTab(tabId);
     if (!root || !tab || tab.scope.length === 0) {
       return;
     }
@@ -548,7 +569,7 @@ export const useStore = create<State>((set, get) => {
           undoneOutside: [...new Set([...current.undoneOutside, ...undone])],
           messages: [...current.messages, { role: "note", text: `Undid changes outside ${current.name}'s files: ${undone.join(", ")}`, at: Date.now() }],
         }));
-        saveAgents();
+        saveAgents(tabId);
       }
     } catch (error) {
       set({ alert: errorText(error) });
@@ -556,15 +577,38 @@ export const useStore = create<State>((set, get) => {
   };
 
   // Agents and their chats are kept in .agentic_ide/agents.json; writes are batched.
-  let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  const saveAgents = () => {
-    clearTimeout(saveTimer);
-    const root = get().projectRoot;
-    saveTimer = setTimeout(() => {
-      if (root && root === get().projectRoot) {
-        api.agentsSave(root, get().tabs.map(savedAgent)).catch((error: unknown) => set({ alert: errorText(error) }));
-      }
-    }, 300);
+  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const writeAgents = (root: string) => {
+    clearTimeout(saveTimers.get(root));
+    saveTimers.delete(root);
+    const tabs = root === agentsRoot ? get().tabs : leftWorking.get(root);
+    if (tabs) {
+      api.agentsSave(root, tabs.map(savedAgent)).catch((error: unknown) => set({ alert: errorText(error) }));
+    }
+  };
+  /** Saves the open project's agents, or those of the project `tabId` belongs to. */
+  const saveAgents = (tabId?: string) => {
+    const root = (tabId && leftRootOf(tabId)) || agentsRoot;
+    if (root) {
+      clearTimeout(saveTimers.get(root));
+      saveTimers.set(root, setTimeout(() => writeAgents(root), 300));
+    }
+  };
+
+  /** Before another project opens: what is not saved yet is, and agents still working are kept. */
+  const leaveAgents = () => {
+    const root = agentsRoot;
+    if (!root) {
+      return;
+    }
+    if (saveTimers.has(root)) {
+      writeAgents(root);
+    }
+    const { tabs } = get();
+    if (tabs.some((tab) => tab.status === "starting" || tab.status === "running" || tab.status === "verifying")) {
+      leftWorking.set(root, tabs);
+    }
+    agentsRoot = null;
   };
 
   const loadAgents = async (root: string) => {
@@ -573,9 +617,18 @@ export const useStore = create<State>((set, get) => {
       if (get().projectRoot !== root) {
         return;
       }
-      const tabs = saved.filter((agent) => agent && typeof agent.id === "string").map((agent) => newTab({ ...agent, messages: agent.messages ?? [], skills: agent.skills ?? [] }));
-      set({ tabs });
-      if (tabs[0]) {
+      // Agents that kept working are further along than the file.
+      const tabs =
+        leftWorking.get(root) ??
+        saved.filter((agent) => agent && typeof agent.id === "string").map((agent) => newTab({ ...agent, messages: agent.messages ?? [], skills: agent.skills ?? [] }));
+      leftWorking.delete(root);
+      // One deployed while the project was still opening is added to the list, not replaced by it.
+      const deployed = get().tabs;
+      agentsRoot = root;
+      set({ tabs: [...tabs, ...deployed] });
+      if (deployed.length > 0) {
+        saveAgents();
+      } else if (tabs[0]) {
         commit(groups.show(get().layout, agentKey(tabs[0].id)), { activeTabId: tabs[0].id });
       }
       // Changes an agent made before the app closed are still in its worktree.
@@ -586,7 +639,8 @@ export const useStore = create<State>((set, get) => {
           .catch(() => undefined);
       }
     } catch (error) {
-      set({ alert: errorText(error) });
+      // The file stays as it is, so the chats in it can still be recovered.
+      set({ alert: `${errorText(error)}\nAgents are not saved until that file is repaired or deleted and the project is opened again.` });
     }
   };
 
@@ -610,7 +664,7 @@ export const useStore = create<State>((set, get) => {
       messages: [...tab.messages, { role: "agent", text: text || (failed ? "The agent stopped without an answer." : "Done."), at: Date.now(), costUsd, failed }],
       costUsd: costUsd === null ? tab.costUsd : (tab.costUsd ?? 0) + costUsd,
     }));
-    saveAgents();
+    saveAgents(tabId);
   };
 
   const loadChatGPTModels = async () => {
@@ -709,6 +763,12 @@ export const useStore = create<State>((set, get) => {
 
     openProject: async (root) => {
       const reopening = get().projectRoot === root;
+      if (!reopening) {
+        if (!(await mayLoseUnsaved(get().openFiles, "Open the other project and lose them?"))) {
+          return;
+        }
+        leaveAgents();
+      }
       // One update: nothing may see the new project with the old project's files still open.
       set({
         projectRoot: root,
@@ -719,6 +779,9 @@ export const useStore = create<State>((set, get) => {
       });
       try {
         const [scan, detection] = await Promise.all([api.scanProject(root, get().profilesDir), api.detectProject(root)]);
+        if (get().projectRoot !== root) {
+          return; // Another project was opened meanwhile.
+        }
         set({ scan, detection });
         if (!reopening) {
           rememberProject(root);
@@ -732,13 +795,15 @@ export const useStore = create<State>((set, get) => {
         void get().refreshForecast();
       } catch (error) {
         set({ alert: errorText(error) });
-        if (!reopening) {
+        if (!reopening && get().projectRoot === root) {
           // A folder that cannot be read (moved, deleted) leaves the start page up.
           forgetProject(root);
           set({ projectRoot: null });
         }
       } finally {
-        set({ scanning: false });
+        if (get().projectRoot === root || get().projectRoot === null) {
+          set({ scanning: false });
+        }
       }
     },
 
@@ -906,7 +971,7 @@ export const useStore = create<State>((set, get) => {
           localServer: settings.localServer || null,
         });
         updateTab(tabId, () => ({ status: "running", started: true }));
-        saveAgents();
+        saveAgents(tabId);
       } catch (error) {
         agentReply(tabId, errorText(error), null, true);
         updateTab(tabId, () => ({ status: "failed", error: errorText(error) }));
@@ -1149,15 +1214,15 @@ export const useStore = create<State>((set, get) => {
           }));
         } catch {
           // Not on this branch.
-          get().closeFile(file.path);
+          void get().closeFile(file.path);
         }
       }
       return branch;
     },
 
-    closeFile: (path) => {
+    closeFile: async (path) => {
       const file = get().openFiles.find((candidate) => candidate.path === path);
-      if (file && file.content !== file.savedContent && !window.confirm(`${path} has unsaved changes. Close it anyway?`)) {
+      if (file && !(await mayLoseUnsaved([file], "Close it anyway?"))) {
         return;
       }
       commit(groups.remove(get().layout, fileKey(path)), { openFiles: get().openFiles.filter((candidate) => candidate.path !== path) });
@@ -1236,7 +1301,7 @@ export const useStore = create<State>((set, get) => {
     selectFile: (tabId, path) => updateTab(tabId, () => ({ selectedFile: path })),
 
     verifyTab: async (tabId, ignoreProjectConfig = false) => {
-      const { projectRoot } = get();
+      const projectRoot = rootOf(tabId);
       if (!projectRoot) {
         return;
       }
@@ -1399,7 +1464,7 @@ export const useStore = create<State>((set, get) => {
       if (event.kind === "session") {
         const threadId = (event.payload as { threadId?: string }).threadId ?? null;
         updateTab(event.tabId, () => ({ threadId }));
-        saveAgents();
+        saveAgents(event.tabId);
         return;
       }
       if (event.kind === "result") {
@@ -1437,7 +1502,7 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       if (event.kind === "exited") {
-        const tab = get().tabs.find((candidate) => candidate.id === event.tabId);
+        const tab = findTab(event.tabId);
         if (tab && tab.status === "running") {
           const reason = tab.activity.at(-1) ?? "";
           agentReply(event.tabId, `The agent exited before finishing.${reason ? ` ${reason}` : ""}`, null, true);

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, errorText, type ProfileSummary, type ToolStatus, type ToolUpdate } from "../lib/api";
+import { askFirst } from "../lib/confirm";
 import { restartServersOf, useLspStore } from "../lib/lsp";
 import { useInlineStore } from "../lib/inline";
 import { formatUsd, LOCAL_SERVERS } from "../lib/models";
@@ -124,8 +125,8 @@ function ManagedActions({ tool, update, onChanged }: { tool: ToolStatus; update:
       <button
         className="label shrink-0 !text-[11px] hover:!text-ink"
         title="Deletes the copy AGENTCode installed"
-        onClick={() =>
-          window.confirm(`Remove ${name} ${tool.managedVersion} that AGENTCode installed? Its editor features stop until you install it again.`) &&
+        onClick={async () =>
+          (await askFirst(`Remove ${name} ${tool.managedVersion} that AGENTCode installed? Its editor features stop until you install it again.`)) &&
           void run(() => api.removeTool(tool.tool), `${name} was removed.`)
         }
       >
@@ -284,7 +285,7 @@ function ProfilesSection() {
               <button
                 className="label shrink-0 !text-[11px] hover:!text-ink"
                 title="Delete your copy and use the built-in profile again"
-                onClick={() => window.confirm(`Go back to the built-in ${profile.name} profile? Your copy is deleted.`) && void resetProfile(profile.id)}
+                onClick={async () => (await askFirst(`Go back to the built-in ${profile.name} profile? Your copy is deleted.`)) && void resetProfile(profile.id)}
               >
                 Reset
               </button>
@@ -309,11 +310,11 @@ function SkillsSection() {
   const isBuiltin = (id: string) => builtinSkills.some((skill) => skill.id === id);
   const deleted = builtinSkills.filter((skill) => (userSkills.hidden ?? []).includes(skill.id));
 
-  const remove = (skill: SkillInfo) => {
+  const remove = async (skill: SkillInfo) => {
     const question = isBuiltin(skill.id)
       ? `Delete ${skill.name} everywhere? Every agent loses it and it is no longer shown. You can bring it back here.`
       : `Delete your skill ${skill.name}? Every agent loses it. This cannot be undone.`;
-    if (window.confirm(question)) {
+    if (await askFirst(question)) {
       void deleteSkill(skill.id);
     }
   };
@@ -859,7 +860,7 @@ function ShortcutsSection() {
         tone="ink"
         right={
           changedCount > 0 && (
-            <button className="label ml-auto !text-[11px] hover:!text-signal" onClick={() => window.confirm("Put every shortcut back to its default?") && (resetAll(), setMessage("All shortcuts are back to their defaults."))}>
+            <button className="label ml-auto !text-[11px] hover:!text-signal" onClick={async () => (await askFirst("Put every shortcut back to its default?")) && (resetAll(), setMessage("All shortcuts are back to their defaults."))}>
               Reset all ({changedCount})
             </button>
           )
