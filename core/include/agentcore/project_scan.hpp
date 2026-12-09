@@ -12,6 +12,11 @@
 namespace agentcore
 {
 
+// Paths in requests and answers are UTF-8. On Windows std::filesystem converts them with the system's
+// old code page instead, where a folder named "ședințe" is an error or another name: call this once
+// at the start, before any path is used. Elsewhere it does nothing.
+void useUtf8Paths();
+
 struct ProjectFile
 {
     std::string relativePath;

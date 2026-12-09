@@ -13,7 +13,7 @@
 //! may neither edit nor run commands.
 
 use crate::codex_agent::Event;
-use crate::secrets;
+use crate::{process, secrets};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -254,7 +254,10 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
 }
 
 async fn turn(mut command: Command, job: &Run, stop: &mut oneshot::Receiver<()>, report: &mut impl FnMut(Event)) -> Result<(), String> {
+    process::own_tree(&mut command);
     let mut child = command.spawn().map_err(|error| format!("Cannot start OpenCode: {error}"))?;
+    // Returning before `finished` stops it with everything it started.
+    let tree = process::Tree::of(&child);
     let mut stdin = child.stdin.take().ok_or("OpenCode has no stdin")?;
     stdin.write_all(job.prompt.as_bytes()).await.map_err(|error| error.to_string())?;
     drop(stdin);
@@ -264,10 +267,7 @@ async fn turn(mut command: Command, job: &Run, stop: &mut oneshot::Receiver<()>,
     let mut state = TurnState { directory: job.directory.clone(), ..TurnState::default() };
     loop {
         tokio::select! {
-            _ = &mut *stop => {
-                let _ = child.kill().await;
-                return Err("stopped".to_string());
-            }
+            _ = &mut *stop => return Err("stopped".to_string()),
             line = lines.next_line() => match line.map_err(|error| error.to_string())? {
                 Some(line) => state.read(&line, report),
                 None => break,
@@ -275,6 +275,7 @@ async fn turn(mut command: Command, job: &Run, stop: &mut oneshot::Receiver<()>,
         }
     }
     let status = child.wait().await.map_err(|error| error.to_string())?;
+    tree.finished();
     let success = status.success() && state.error.is_none();
     let text = match (&state.error, state.text.is_empty()) {
         (Some(error), _) => error.clone(),

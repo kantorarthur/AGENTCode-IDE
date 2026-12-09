@@ -46,9 +46,9 @@ interface LspViewState {
   missing: Record<string, LspMissing>;
   /** Tool -> its download, while the IDE installs it. */
   installing: Record<string, ToolInstall>;
-  /** The open project has a CMakeLists.txt, which clangd's include paths need run: the user is asked. */
-  cmakeQuestion: boolean;
-  answerCmake: (allow: boolean) => Promise<void>;
+  /** Tools that would run the open project's code ("cmake", "rust-analyzer"): the user is asked, one at a time. */
+  trustQuestions: string[];
+  answerTrust: (tool: string, allow: boolean) => Promise<void>;
   restart: (server: string) => Promise<void>;
   install: (language: string) => Promise<void>;
   retry: (language: string) => void;
@@ -58,19 +58,24 @@ export const useLspStore = create<LspViewState>(() => ({
   servers: {},
   missing: {},
   installing: {},
-  cmakeQuestion: false,
-  answerCmake: async (allow) => {
+  trustQuestions: [],
+  answerTrust: async (tool, allow) => {
     const root = projectRoot;
-    useLspStore.setState({ cmakeQuestion: false });
+    useLspStore.setState((state) => ({ trustQuestions: state.trustQuestions.filter((asked) => asked !== tool) }));
     if (!root) {
       return;
     }
     if (!allow) {
-      cmakeDeclined.add(root);
+      trustDeclined.add(`${tool}:${root}`);
       return;
     }
     try {
-      await api.lspAllowCmake(root);
+      await api.lspAllow(root, tool);
+      for (const language of waitingForTrust.get(tool) ?? []) {
+        unavailable.delete(language);
+      }
+      waitingForTrust.delete(tool);
+      await syncOpenFiles();
     } catch (error) {
       useStore.getState().setAlert(errorText(error));
     }
@@ -148,8 +153,17 @@ interface ExternalModel {
 }
 
 let projectRoot: string | null = null;
-/** Projects where the user said no to CMake: not asked again until the app starts again. */
-const cmakeDeclined = new Set<string>();
+/** "tool:project" the user said no to: not asked again until the app starts again. */
+const trustDeclined = new Set<string>();
+/** Tool -> the editor languages whose server waits for the user's answer. */
+const waitingForTrust = new Map<string, Set<string>>();
+
+/** Asks whether `tool` may run the open project's code, unless the user said no before. */
+function askForTrust(tool: string) {
+  if (projectRoot && !trustDeclined.has(`${tool}:${projectRoot}`)) {
+    useLspStore.setState((state) => ({ trustQuestions: [...state.trustQuestions.filter((asked) => asked !== tool), tool] }));
+  }
+}
 let projectUri: string | null = null;
 const servers = new Map<string, ServerInfo>();
 const documents = new Map<string, LspDocument>();
@@ -329,6 +343,12 @@ async function openDocument(file: OpenFile) {
         useLspStore.setState((state) => ({ missing: { ...state.missing, [language]: outcome } }));
         return;
       }
+      if (outcome.kind === "untrusted") {
+        unavailable.add(language);
+        waitingForTrust.set(outcome.tool, (waitingForTrust.get(outcome.tool) ?? new Set()).add(language));
+        askForTrust(outcome.tool);
+        return;
+      }
       projectUri = outcome.projectUri;
       server = outcome.server;
       uri = outcome.uri;
@@ -430,6 +450,7 @@ function resetForProject(root: string | null) {
   documentsByModel.clear();
   servers.clear();
   unavailable.clear();
+  waitingForTrust.clear();
   diagnosticsByUri.clear();
   progress.clear();
   for (const model of monaco.editor.getModels()) {
@@ -441,7 +462,7 @@ function resetForProject(root: string | null) {
   externalModels.clear();
   projectRoot = root;
   projectUri = null;
-  useLspStore.setState({ servers: {}, missing: {}, cmakeQuestion: false }); // A download keeps going.
+  useLspStore.setState({ servers: {}, missing: {}, trustQuestions: [] }); // A download keeps going.
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1095,9 +1116,9 @@ export function startLanguageClient() {
 
   void listen<{ server: string; method: string; params: any }>("lsp-notification", (event) => handleNotification(event.payload.server, event.payload.method, event.payload.params));
   void listen<{ server: string; name?: string; status: string; message: string }>("lsp-status", (event) => handleStatus(event.payload));
-  void listen<{ projectRoot: string }>("lsp-cmake", (event) => {
-    if (event.payload.projectRoot === projectRoot && !cmakeDeclined.has(projectRoot)) {
-      useLspStore.setState({ cmakeQuestion: true });
+  void listen<{ projectRoot: string; tool: string }>("lsp-trust", (event) => {
+    if (event.payload.projectRoot === projectRoot) {
+      askForTrust(event.payload.tool);
     }
   });
   void listen<{ tool: string } & ToolInstall>("tool-install", (event) => {

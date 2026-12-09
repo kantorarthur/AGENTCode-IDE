@@ -1,7 +1,7 @@
 //! Every agent tab works in its own git worktree, so agents never edit the same files
 //! and the user's working tree stays untouched until they accept a result.
 
-use crate::process::{run, run_checked};
+use crate::process::{self, run, run_checked};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -280,8 +280,13 @@ pub async fn baseline_worktree(root: &Path) -> Result<PathBuf, String> {
 
 pub async fn remove_worktree(root: &Path, tab_id: &str) -> Result<(), String> {
     validate_tab_id(tab_id)?;
-    let path_text = worktree_path(root, tab_id).to_string_lossy().into_owned();
-    run_checked("git", &["worktree", "remove", "--force", &path_text], root).await?;
+    let path = worktree_path(root, tab_id);
+    if path.exists() {
+        run_checked("git", &["worktree", "remove", "--force", &path.to_string_lossy()], root).await?;
+    } else {
+        // An agent that was never sent a message has none; one deleted by hand is forgotten.
+        let _ = run("git", &["worktree", "prune"], root).await;
+    }
     // The branch only exists for edit runs; a missing branch is fine.
     let _ = run("git", &["branch", "-D", &branch_name(tab_id)], root).await;
     let _ = tokio::fs::remove_file(starting_point_file(root, tab_id)).await;
@@ -365,31 +370,74 @@ pub struct ApplyResult {
     pub conflicts: Vec<String>,
 }
 
-/// Copies an agent's changes into the user's working tree. A file the user changed
-/// since HEAD is a conflict and is left alone unless force is set.
+/// Text with Windows line endings is the same as without them: which ones a file has on disk is up
+/// to git (core.autocrlf, the default of Git for Windows). Anything with a NUL byte is compared as it is.
+fn same_content(left: &[u8], right: &[u8]) -> bool {
+    fn without_returns(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
+        bytes.iter().enumerate().filter(|(index, byte)| **byte != b'\r' || bytes.get(index + 1) != Some(&b'\n')).map(|(_, byte)| *byte)
+    }
+    left == right || (!left.contains(&0) && !right.contains(&0) && without_returns(left).eq(without_returns(right)))
+}
+
+/// The bytes of a file in the worktree's last commit: as stored, or (`filters`) as a checkout writes it.
+async fn committed_bytes(worktree: &Path, path: &str, filters: bool) -> Option<Vec<u8>> {
+    let how = if filters { "--filters" } else { "blob" };
+    let output = process::command("git", worktree).args(["cat-file", how, &format!("HEAD:{path}")]).output().await.ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Whether accepting this file would overwrite something of the user's: their copy is neither what
+/// the agent started from nor already what the agent made of it.
+async fn is_conflict(root: &Path, worktree: &Path, file: &ChangedFile) -> bool {
+    let current = tokio::fs::read(root.join(&file.path)).await.ok();
+    let Some(current) = current else {
+        // Gone: fine when it was to be deleted or is new; a conflict when the agent changed it.
+        return file.status == "modified" || root.join(&file.path).exists();
+    };
+    if file.status != "deleted" {
+        if let Ok(new) = tokio::fs::read(worktree.join(&file.path)).await {
+            if same_content(&current, &new) {
+                return false;
+            }
+        }
+    }
+    if file.status == "added" {
+        return true;
+    }
+    for filters in [false, true] {
+        if committed_bytes(worktree, &file.path, filters).await.is_some_and(|original| same_content(&current, &original)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Copies an agent's changes into the user's working tree: all of them, or none when the user changed
+/// one of these files since HEAD and force is not set (the result then names those files).
 pub async fn apply_to_root(root: &Path, worktree: &Path, force: bool) -> Result<ApplyResult, String> {
     let files = changed_files(worktree).await?;
     let mut result = ApplyResult {
         applied: Vec::new(),
         conflicts: Vec::new(),
     };
+    if !force {
+        for file in &files {
+            if is_conflict(root, worktree, file).await {
+                result.conflicts.push(file.path.clone());
+            }
+        }
+        if !result.conflicts.is_empty() {
+            return Ok(result);
+        }
+    }
 
     for file in files {
         let target = root.join(&file.path);
-        let target_exists = target.exists();
-        let conflict = if file.status == "added" {
-            target_exists
-        } else {
-            let (current, _) = read_text(&target).await;
-            !target_exists || current != file.original
-        };
-        if conflict && !force {
-            result.conflicts.push(file.path);
-            continue;
-        }
-
         if file.status == "deleted" {
-            let _ = tokio::fs::remove_file(&target).await;
+            match tokio::fs::remove_file(&target).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("Cannot delete {}: {error}", file.path)),
+                _ => {}
+            }
         } else {
             if let Some(parent) = target.parent() {
                 tokio::fs::create_dir_all(parent)
@@ -599,6 +647,70 @@ mod tests {
         let forced = apply_to_root(&root, &worktree, true).await.unwrap();
         assert!(forced.conflicts.is_empty());
         assert_eq!(tokio::fs::read_to_string(root.join("src/main.cpp")).await.unwrap(), "agent version\n");
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn one_conflict_leaves_the_whole_project_as_it_was() {
+        let root = temporary_repository("all_or_nothing").await;
+        let worktree = create_worktree(&root, "partial-1").await.unwrap();
+        tokio::fs::write(worktree.join("README.md"), "agent\n").await.unwrap();
+        tokio::fs::write(worktree.join("a_new_file.txt"), "agent\n").await.unwrap();
+        tokio::fs::write(worktree.join("src/main.cpp"), "agent\n").await.unwrap();
+        tokio::fs::write(root.join("src/main.cpp"), "mine\n").await.unwrap();
+
+        let result = apply_to_root(&root, &worktree, false).await.unwrap();
+        assert_eq!(result.conflicts, vec!["src/main.cpp".to_string()]);
+        assert!(result.applied.is_empty());
+        assert_eq!(tokio::fs::read_to_string(root.join("README.md")).await.unwrap(), "demo\n");
+        assert!(!root.join("a_new_file.txt").exists());
+
+        // What the user already took over by hand is not a conflict.
+        tokio::fs::write(root.join("src/main.cpp"), "agent\n").await.unwrap();
+        tokio::fs::write(root.join("a_new_file.txt"), "agent\n").await.unwrap();
+        let result = apply_to_root(&root, &worktree, false).await.unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+        assert_eq!(result.applied.len(), 3);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn line_endings_and_large_files_are_not_conflicts() {
+        let root = temporary_repository("crlf").await;
+        // A file over the size shown in the diff, and one committed with Windows line endings.
+        let large = "0123456789abcde\n".repeat(80_000);
+        tokio::fs::write(root.join("large.txt"), &large).await.unwrap();
+        tokio::fs::write(root.join("committed_crlf.txt"), "one\r\ntwo\r\n").await.unwrap();
+        commit_all(&root, "more files").await;
+        // As Git for Windows is set up: files are checked out with \r\n.
+        run_checked("git", &["config", "core.autocrlf", "true"], &root).await.unwrap();
+        tokio::fs::write(root.join("src/main.cpp"), "int main()\r\n{\r\n    return 0;\r\n}\r\n").await.unwrap();
+        let worktree = create_worktree(&root, "windows-1").await.unwrap();
+        assert!(tokio::fs::read_to_string(worktree.join("src/main.cpp")).await.unwrap().contains("\r\n"));
+        for (path, text) in [("src/main.cpp", "int main()\r\n{\r\n    return 1;\r\n}\r\n"), ("committed_crlf.txt", "one\r\nthree\r\n"), ("large.txt", &format!("{large}more\n"))] {
+            tokio::fs::write(worktree.join(path), text).await.unwrap();
+        }
+
+        let result = apply_to_root(&root, &worktree, false).await.unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+        assert_eq!(result.applied.len(), 3);
+        assert!(tokio::fs::read_to_string(root.join("src/main.cpp")).await.unwrap().contains("return 1"));
+        assert!(tokio::fs::read_to_string(root.join("large.txt")).await.unwrap().ends_with("more\n"));
+
+        // A change of the user's to the large file is still one.
+        tokio::fs::write(root.join("large.txt"), "mine\n").await.unwrap();
+        assert_eq!(apply_to_root(&root, &worktree, false).await.unwrap().conflicts, vec!["large.txt".to_string()]);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_worktree_is_removed_quietly() {
+        let root = temporary_repository("never_started").await;
+        remove_worktree(&root, "idle-1").await.unwrap();
+        create_worktree(&root, "idle-2").await.unwrap();
+        tokio::fs::remove_dir_all(worktree_path(&root, "idle-2")).await.unwrap();
+        remove_worktree(&root, "idle-2").await.unwrap();
+        assert!(!run_checked("git", &["branch", "--list"], &root).await.unwrap().contains("idle-2"));
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
 

@@ -457,19 +457,7 @@ fn project_path(file: &str, working_directory: &Path, project_root: &Path) -> St
 /// Stops a process and everything it started (cmake -> compiler, cargo run -> program).
 pub(crate) fn kill_tree(child: &mut tokio::process::Child) {
     let Some(pid) = child.id() else { return };
-    #[cfg(windows)]
-    {
-        let mut command = std::process::Command::new("taskkill");
-        command.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-        let _ = command.status();
-    }
-    #[cfg(unix)]
-    {
-        // The child leads its own process group (process_group(0)), so -pid reaches all of it.
-        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
-    }
+    process::kill_tree(pid);
     let _ = child.start_kill();
 }
 
@@ -526,9 +514,9 @@ impl Runner {
 
         let mut command = process::command(&resolved.to_string_lossy(), directory);
         command.args(&arguments[1..]).envs(env).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-        #[cfg(unix)]
-        command.process_group(0);
+        process::own_tree(&mut command);
         let mut child = command.spawn().map_err(|error| format!("Cannot start {program}: {error}"))?;
+        let tree = process::Tree::of(&child);
 
         let mut stdin = child.stdin.take();
         let (sender, mut chunks) = mpsc::unbounded_channel::<(bool, Vec<u8>)>();
@@ -609,6 +597,7 @@ impl Runner {
                 }
             }
         };
+        tree.finished();
         for (index, rest) in pending.iter().enumerate() {
             if !rest.is_empty() {
                 let text = String::from_utf8_lossy(rest).into_owned();

@@ -92,9 +92,16 @@ pub async fn write(root: &Path, relative: &str, content: &str, expected_modified
         }
     }
 
+    // A link stays a link: the file it points to is saved (resolve checked that it is in the project).
+    let path = path.canonicalize().unwrap_or(path);
     // Temporary file + rename: a crash never leaves a half-written source file.
     let temporary = path.with_extension(format!("{}.agentic-save", path.extension().and_then(|extension| extension.to_str()).unwrap_or("tmp")));
     tokio::fs::write(&temporary, content.as_bytes()).await.map_err(|error| format!("Cannot save {relative}: {error}"))?;
+    // A script stays executable.
+    #[cfg(unix)]
+    if let Ok(metadata) = tokio::fs::metadata(&path).await {
+        let _ = tokio::fs::set_permissions(&temporary, metadata.permissions()).await;
+    }
     if let Err(error) = tokio::fs::rename(&temporary, &path).await {
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(format!("Cannot save {relative}: {error}"));
@@ -124,6 +131,23 @@ mod tests {
         assert!(saved >= opened.modified_ms);
         assert!(read(&root, "src/main.cpp").await.unwrap().content.contains("return 0"));
         assert!(!root.join("src/main.cpp.agentic-save").exists());
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn saving_keeps_the_mode_and_the_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = project("mode").await;
+        std::fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("run.sh", root.join("link.sh")).unwrap();
+
+        write(&root, "run.sh", "#!/bin/sh\necho 1\n", None).await.unwrap();
+        assert_eq!(std::fs::metadata(root.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+        write(&root, "link.sh", "#!/bin/sh\necho 2\n", None).await.unwrap();
+        assert!(std::fs::symlink_metadata(root.join("link.sh")).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(root.join("run.sh")).unwrap(), "#!/bin/sh\necho 2\n");
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
 

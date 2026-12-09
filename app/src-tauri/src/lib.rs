@@ -372,13 +372,16 @@ async fn lsp_refresh_compile_commands(app: AppHandle, state: State<'_, AppState>
     Ok(())
 }
 
-/// The user's answer to "lsp-cmake": CMake may configure this project for clangd, now and later.
+/// The user lets a tool run this project's code when a file is opened, now and later: CMake (for
+/// clangd's include paths) or a language server that builds the project.
 #[tauri::command]
-async fn lsp_allow_cmake(app: AppHandle, state: State<'_, AppState>, project_root: String) -> Result<(), String> {
+async fn lsp_allow(app: AppHandle, state: State<'_, AppState>, project_root: String, tool: String) -> Result<(), String> {
     let context = lsp_context(&app, &state)?;
     let root = PathBuf::from(project_root);
-    state.trust.allow_cmake(&root).await?;
-    state.lsp.refresh_compile_commands(&context, &root).await;
+    state.trust.allow(&tool, &root).await?;
+    if tool == "cmake" {
+        state.lsp.refresh_compile_commands(&context, &root).await;
+    }
     Ok(())
 }
 
@@ -840,7 +843,7 @@ pub fn run() {
             lsp_stop,
             lsp_stop_all,
             lsp_refresh_compile_commands,
-            lsp_allow_cmake,
+            lsp_allow,
             read_external_file,
             changed_files,
             git_branch,
@@ -899,6 +902,8 @@ pub fn run() {
                 tauri::async_runtime::block_on(state.lsp.kill_all());
                 tauri::async_runtime::block_on(state.debugger.stop());
                 state.terminals.close_all();
+                // Agents, verifications and the program started with Run.
+                process::kill_all_trees();
             }
         });
 }

@@ -539,6 +539,14 @@
           "description": "Sent as initializationOptions in the LSP initialize request.",
           "type": "object"
         },
+        "runs_project_code": {
+          "description": "Files and folders that make this server run code of the project as soon as it starts (a build script, a Gradle build). When one of them is there, the IDE asks before it starts the server, once per project.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "settings": {
           "description": "Answers to the server's workspace/configuration requests, by section (\"python.analysis\": {...}).",
           "type": "object"

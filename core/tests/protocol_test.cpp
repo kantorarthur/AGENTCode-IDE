@@ -1,8 +1,11 @@
+#include "agentcore/project_scan.hpp"
 #include "agentcore/protocol.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 
 namespace agentcore
 {
@@ -17,6 +20,28 @@ TEST(Protocol, AnswersWithMatchingId)
     const json response = service.handle({{"id", 7}, {"method", "core.info"}});
     EXPECT_EQ(response["id"], 7);
     EXPECT_EQ(response["result"]["version"].get<std::string>(), coreVersion);
+}
+
+TEST(Protocol, ProjectPathsAreUtf8)
+{
+    // As the sidecar does: without it, Windows reads these names in its old code page.
+    useUtf8Paths();
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / std::filesystem::path(u8"agentcore_ședințe_计划");
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / std::filesystem::path(u8"țintă"));
+    std::ofstream(root / "CMakeLists.txt") << "set(CMAKE_CXX_STANDARD 23)\n";
+    std::ofstream(root / std::filesystem::path(u8"țintă") / std::filesystem::path(u8"mână.cpp")) << "int main()\n{\n}\n";
+
+    const std::u8string utf8 = root.u8string();
+    const std::string rootText(utf8.begin(), utf8.end());
+    CoreService service;
+    const json scan = service.call("project.scan", {{"root", rootText}});
+    std::vector<std::string> paths;
+    for(const json& file : scan["files"])
+        paths.push_back(file["path"].get<std::string>());
+    EXPECT_NE(std::ranges::find(paths, "țintă/mână.cpp"), paths.end()) << scan.dump();
+    EXPECT_EQ(service.call("project.detect", {{"root", rootText}})["languages"][0]["version"], "C++23");
+    std::filesystem::remove_all(root);
 }
 
 TEST(Protocol, ReportsErrors)

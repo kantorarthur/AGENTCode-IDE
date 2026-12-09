@@ -469,7 +469,8 @@ export interface LspMissing {
   language: string;
 }
 
-export type LspOpenOutcome = LspOpened | LspMissing | { kind: "none" };
+/** "untrusted": starting `tool` would run the project's code, which the user has not allowed. */
+export type LspOpenOutcome = LspOpened | LspMissing | { kind: "none" } | { kind: "untrusted"; tool: string };
 
 export interface ChatGPTStatus {
   connected: boolean;
@@ -614,7 +615,7 @@ export const api = {
   lspStop: (server: string) => invoke<void>("lsp_stop", { server }),
   lspStopAll: () => invoke<void>("lsp_stop_all"),
   lspRefreshCompileCommands: (projectRoot: string) => invoke<void>("lsp_refresh_compile_commands", { projectRoot }),
-  lspAllowCmake: (projectRoot: string) => invoke<void>("lsp_allow_cmake", { projectRoot }),
+  lspAllow: (projectRoot: string, tool: string) => invoke<void>("lsp_allow", { projectRoot, tool }),
   readExternalFile: (path: string) => invoke<string>("read_external_file", { path }),
   resetAgentChanges: (projectRoot: string, tabId: string) => invoke<void>("reset_agent_changes", { projectRoot, tabId }),
   /** Puts back what an agent changed outside its files and folders; returns those files. */

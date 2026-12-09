@@ -656,7 +656,13 @@ impl DebugManager {
     /// A DAP request of the frontend (threads, stackTrace, variables, next...); returns its body.
     pub async fn request(&self, command: &str, arguments: Value) -> Result<Value, String> {
         let session = self.current().await.ok_or("Nothing is being debugged")?;
-        session.request(command, arguments, REQUEST_TIMEOUT).await
+        let result = session.request(command, arguments, REQUEST_TIMEOUT).await;
+        // The program went on and ended before the debugger answered: that is what was asked for.
+        let goes_on = matches!(command, "continue" | "next" | "stepIn" | "stepOut");
+        if result.is_err() && goes_on && session.ended.load(Ordering::SeqCst) {
+            return Ok(Value::Null);
+        }
+        result
     }
 
     /// Breakpoints of one file changed while debugging.

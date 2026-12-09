@@ -2,6 +2,7 @@
 // one JSON response per line to stdout. Requests are served on a thread pool,
 // so a slow project scan does not block prompt linting while the user types.
 
+#include "agentcore/project_scan.hpp"
 #include "agentcore/protocol.hpp"
 
 #include <algorithm>
@@ -61,6 +62,7 @@ private:
 
 int main()
 {
+    agentcore::useUtf8Paths();
     std::ios::sync_with_stdio(false);
 
     agentcore::CoreService service;

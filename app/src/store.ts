@@ -740,12 +740,18 @@ export const useStore = create<State>((set, get) => {
     userSkills: { custom: [], overrides: {} },
 
     initialize: async () => {
+      // Without a credential store (a Linux desktop with no keyring) there are no saved keys or
+      // sign-ins; everything that needs none, local models too, works all the same.
+      const withoutKeys = <T,>(none: T) => (error: unknown) => {
+        set({ alert: `Your saved keys and sign-ins cannot be read: ${errorText(error)}` });
+        return none;
+      };
       try {
         const [info, catalog, keySet, chatgpt, profilesDir, userSkills] = await Promise.all([
           api.coreInfo(),
           api.skillsCatalog(),
-          api.apiKeyStatus(ANTHROPIC_PROVIDER),
-          api.chatgptStatus(),
+          api.apiKeyStatus(ANTHROPIC_PROVIDER).catch(withoutKeys(false)),
+          api.chatgptStatus().catch(withoutKeys<ChatGPTStatus>({ connected: false, email: null, planUsage: false })),
           api.profilesDirectory(),
           api.userSkillsLoad().catch(() => ({ custom: [], overrides: {} }) as UserSkills),
         ]);
@@ -971,7 +977,8 @@ export const useStore = create<State>((set, get) => {
           instructions: [skillInstructions(tab.skills, skillCatalog), scopeInstructions(tab.scope, folders)].filter(Boolean).join("\n"),
           localServer: settings.localServer || null,
         });
-        updateTab(tabId, () => ({ status: "running", started: true }));
+        // An agent that ended at once (its program is not there) said so before this answer came.
+        updateTab(tabId, (current) => ({ status: current.status === "starting" ? "running" : current.status, started: true }));
         saveAgents(tabId);
       } catch (error) {
         agentReply(tabId, errorText(error), null, true);
@@ -1067,7 +1074,13 @@ export const useStore = create<State>((set, get) => {
     },
 
     stopAgent: async (tabId) => {
-      await api.stopAgent(tabId);
+      const stopped = await api.stopAgent(tabId);
+      const status = findTab(tabId)?.status;
+      if (!stopped && (status === "starting" || status === "running")) {
+        // Nothing runs for it any more, so no event will say that it ended.
+        updateTab(tabId, () => ({ status: "stopped" }));
+        saveAgents(tabId);
+      }
     },
 
     selectTab: (tabId) => {
@@ -1113,6 +1126,9 @@ export const useStore = create<State>((set, get) => {
       }
       try {
         const opened = await api.readFile(projectRoot, path);
+        if (get().projectRoot !== projectRoot || get().openFiles.some((file) => file.path === path)) {
+          return; // Another project, or a second click on the same file, came first.
+        }
         commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
             ...get().openFiles,
@@ -1131,6 +1147,9 @@ export const useStore = create<State>((set, get) => {
       }
       try {
         const content = await api.readExternalFile(path);
+        if (get().openFiles.some((file) => file.path === path)) {
+          return;
+        }
         commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
             ...get().openFiles,
@@ -1150,6 +1169,9 @@ export const useStore = create<State>((set, get) => {
       }
       try {
         const opened = await api.profileOpen(id);
+        if (get().openFiles.some((file) => file.path === path)) {
+          return;
+        }
         commit(groups.show(get().layout, fileKey(path)), {
           openFiles: [
             ...get().openFiles,
@@ -1470,7 +1492,9 @@ export const useStore = create<State>((set, get) => {
       }
       if (event.kind === "result") {
         const result = event.payload as RunResult;
-        agentReply(event.tabId, result.text, null, !result.success);
+        // OpenCode's models are billed; the ChatGPT plan and the user's own server are not.
+        const billed = findTab(event.tabId)?.provider === OPENCODE_PROVIDER;
+        agentReply(event.tabId, result.text, billed ? result.costUsd : null, !result.success);
         const verify = result.success && get().settings.verifyOnFinish;
         updateTab(event.tabId, (tab) => ({
           inputTokens: result.inputTokens,
@@ -1504,10 +1528,11 @@ export const useStore = create<State>((set, get) => {
       }
       if (event.kind === "exited") {
         const tab = findTab(event.tabId);
-        if (tab && tab.status === "running") {
+        if (tab && (tab.status === "running" || tab.status === "starting")) {
           const reason = tab.activity.at(-1) ?? "";
           agentReply(event.tabId, `The agent exited before finishing.${reason ? ` ${reason}` : ""}`, null, true);
           updateTab(event.tabId, () => ({ status: "failed", error: "The agent exited before finishing." }));
+          void enforceScope(event.tabId).then(() => refreshChanges(event.tabId));
         }
         return;
       }

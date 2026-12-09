@@ -287,6 +287,7 @@ files, formatting and the outline (Ctrl+Shift+O) from a language server. The pro
 | `languages` | Editor languages it serves (Monaco ids: `cpp`, `c`, `python`, `rust`, `go`, `java`). |
 | `tools` | Programs that must be installed; defaults to the command's program. Missing ones show "not installed · Install…" in the top bar and appear in Settings > Toolchain. |
 | `compile_commands` | C and C++ only: the IDE writes a `compile_commands.json` for clangd (see below). |
+| `runs_project_code` | Files that make the server run the project's own code as soon as it starts; with one of them there, the IDE asks first (see below). |
 | `initialization_options` | Sent as `initializationOptions` in `initialize`. |
 | `settings` | Answers to the server's `workspace/configuration` requests, by section: `{"python.analysis": {"typeCheckingMode": "standard"}}`. |
 
@@ -309,6 +310,12 @@ macOS, `~/.local/share/agentic-ide/tools` on Linux), never in the project or the
 | basedpyright | PyPI, into its own Python environment (needs Python 3.10+, not Node) | pip checks every file against PyPI's SHA-256 |
 | gopls | built by your Go with `go install` | Go's checksum database |
 | jdtls | Eclipse's snapshot (needs Java 21+, found through `JAVA_HOME`, `PATH` or the usual JDK folders, IntelliJ's `~/.jdks` included) | HTTPS only |
+
+Some servers run the project's own code as soon as they load it: rust-analyzer builds and runs
+`build.rs` and procedural macros, jdtls a Gradle or Maven build. `runs_project_code` in the profile
+lists the files that make this happen (`Cargo.toml`, `build.gradle`). When one of them is there, the
+IDE asks before it starts the server, once per project; until you allow it, the editor only colors
+these files.
 
 A server you installed yourself (on `PATH`, or where the LLVM installer puts clangd) is always used
 first. Each install goes to a new folder and replaces the old one only once it is complete, so a

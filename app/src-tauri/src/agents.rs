@@ -12,7 +12,7 @@
 
 use crate::codex_agent;
 use crate::core_bridge::CoreBridge;
-use crate::{chatgpt, git, local_models, opencode_agent, secrets};
+use crate::{chatgpt, git, local_models, opencode_agent, process, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -204,6 +204,18 @@ impl AgentManager {
         }
     }
 
+    /// Takes the tab for a run, before anything slow (a worktree, a sign-in): from here on Stop works,
+    /// and reaches the agent as soon as it runs.
+    async fn reserve(&self, tab_id: &str) -> Result<oneshot::Receiver<()>, String> {
+        let mut running = self.running.lock().await;
+        if running.contains_key(tab_id) {
+            return Err("This tab already has a running agent".to_string());
+        }
+        let (stop_sender, stop_receiver) = oneshot::channel();
+        running.insert(tab_id.to_string(), stop_sender);
+        Ok(stop_receiver)
+    }
+
     pub async fn start(
         self: Arc<Self>,
         app: AppHandle,
@@ -212,21 +224,35 @@ impl AgentManager {
         args: StartAgentArgs,
     ) -> Result<StartedAgent, String> {
         git::validate_tab_id(&args.tab_id)?;
-        if self.running.lock().await.contains_key(&args.tab_id) {
-            return Err("This tab already has a running agent".to_string());
+        let tab_id = args.tab_id.clone();
+        let stop_receiver = self.reserve(&tab_id).await?;
+        let started = self.clone().launch(app, core, chatgpt_store, args, stop_receiver).await;
+        if started.is_err() {
+            self.running.lock().await.remove(&tab_id);
         }
+        started
+    }
+
+    async fn launch(
+        self: Arc<Self>,
+        app: AppHandle,
+        core: Arc<CoreBridge>,
+        chatgpt_store: Arc<chatgpt::Store>,
+        args: StartAgentArgs,
+        mut stop_receiver: oneshot::Receiver<()>,
+    ) -> Result<StartedAgent, String> {
         match args.provider.as_str() {
             ANTHROPIC_PROVIDER => {}
             chatgpt::PROVIDER => {
                 let access_token = chatgpt::access_token(&chatgpt_store).await?;
-                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::ChatGpt { access_token }), args).await;
+                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::ChatGpt { access_token }), args, stop_receiver).await;
             }
             local_models::PROVIDER => {
                 let server = args.local_server.as_deref().filter(|server| !server.trim().is_empty()).ok_or("Set the server for open-source models in Settings first")?;
                 let base_url = local_models::server_url(server)?;
-                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::Local { base_url }), args).await;
+                return self.start_runner(app, core, Engine::Codex(codex_agent::Provider::Local { base_url }), args, stop_receiver).await;
             }
-            opencode_agent::PROVIDER => return self.start_runner(app, core, Engine::OpenCode, args).await,
+            opencode_agent::PROVIDER => return self.start_runner(app, core, Engine::OpenCode, args, stop_receiver).await,
             other => return Err(format!("Provider '{other}' is not available yet")),
         }
 
@@ -256,9 +282,10 @@ impl AgentManager {
             Some(file)
         };
         let tools = allowed_tools(&agent_commands(&core, &root, &self.profiles_directory).await);
-        let mut child = build_command(&cli, &args, &directory, &api_key, &tools, instructions.as_deref())
-            .spawn()
-            .map_err(|error| format!("Cannot start the agent: {error}"))?;
+        let mut command = build_command(&cli, &args, &directory, &api_key, &tools, instructions.as_deref());
+        process::own_tree(&mut command);
+        let mut child = command.spawn().map_err(|error| format!("Cannot start the agent: {error}"))?;
+        let tree = process::Tree::of(&child);
 
         // The prompt goes through stdin: no quoting problems with batch shims on Windows.
         if let Some(mut stdin) = child.stdin.take() {
@@ -269,9 +296,6 @@ impl AgentManager {
         }
         let stdout = child.stdout.take().ok_or("The agent has no stdout")?;
         let stderr = child.stderr.take().ok_or("The agent has no stderr")?;
-
-        let (stop_sender, mut stop_receiver) = oneshot::channel();
-        self.running.lock().await.insert(args.tab_id.clone(), stop_sender);
 
         let stderr_app = app.clone();
         let stderr_tab = args.tab_id.clone();
@@ -303,11 +327,16 @@ impl AgentManager {
                         emit(&app, &args.tab_id, "message", message);
                     }
                     _ = &mut stop_receiver => {
-                        let _ = child.kill().await;
                         stopped = true;
                         break;
                     }
                 }
+            }
+            if stopped {
+                drop(tree); // With the commands it was running, and node behind claude.cmd.
+                let _ = child.kill().await;
+            } else {
+                tree.finished();
             }
 
             let code = child.wait().await.ok().and_then(|status| status.code());
@@ -329,6 +358,7 @@ impl AgentManager {
         core: Arc<CoreBridge>,
         engine: Engine,
         args: StartAgentArgs,
+        stop_receiver: oneshot::Receiver<()>,
     ) -> Result<StartedAgent, String> {
         let cli = match &engine {
             Engine::Codex(_) => codex_agent::resolve_cli(args.codex_path.as_deref())?,
@@ -341,9 +371,6 @@ impl AgentManager {
             let path = git::create_worktree(&root, &args.tab_id).await?;
             (path.clone(), Some(path.to_string_lossy().into_owned()))
         };
-
-        let (stop_sender, stop_receiver) = oneshot::channel();
-        self.running.lock().await.insert(args.tab_id.clone(), stop_sender);
 
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -478,6 +505,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn stop_counts_from_the_moment_an_agent_is_started() {
+        let manager = AgentManager::new(PathBuf::from("/nowhere"));
+        let mut stop = manager.reserve("optimizer-1").await.unwrap();
+        assert!(manager.reserve("optimizer-1").await.is_err(), "one run at a time");
+        assert!(stop.try_recv().is_err());
+        assert!(manager.stop("optimizer-1").await, "its worktree is still being made");
+        assert!(stop.try_recv().is_ok(), "the run hears of it");
+        assert!(!manager.stop("optimizer-1").await);
+    }
 
     #[test]
     fn agent_commands_become_bash_permissions() {

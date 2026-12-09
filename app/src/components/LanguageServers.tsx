@@ -222,38 +222,56 @@ export function MissingToolsDialog() {
   );
 }
 
-/** Before CMake runs because a C++ file was opened: a CMakeLists.txt can run any command. */
-export function CmakeDialog() {
-  const asked = useLspStore((state) => state.cmakeQuestion);
-  const answer = useLspStore((state) => state.answerCmake);
-  if (!asked) {
+/** What a tool does with the project's code, in the question before it starts. */
+function trustText(tool: string): { title: string; why: string; without: string; run: string; note: string } {
+  if (tool === "cmake") {
+    return {
+      title: "Run this project's CMakeLists.txt?",
+      why: "CMake knows the project's real include paths and flags, so the editor finds every header. To get them it runs the project's CMakeLists.txt, which can run any command on your computer.",
+      without: "Without it the editor guesses the include paths from the folders.",
+      run: "Run CMake",
+      note: "Your yes is remembered for this project, also when its CMakeLists.txt changes.",
+    };
+  }
+  return {
+    title: `Start ${tool} for this project?`,
+    why: `${tool} loads the project to give autocomplete, live errors and go to definition. To do that it runs the project's own build scripts, which can run any command on your computer.`,
+    without: "Without it the editor only colors these files.",
+    run: `Start ${tool}`,
+    note: "Your yes is remembered for this project, also when its build scripts change.",
+  };
+}
+
+/** Before a tool runs the project's code because a file was opened. */
+export function TrustDialog() {
+  const tool = useLspStore((state) => state.trustQuestions[0]);
+  const answer = useLspStore((state) => state.answerTrust);
+  if (!tool) {
     return null;
   }
+  const text = trustText(tool);
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-6">
-      <div role="alertdialog" aria-modal="true" aria-labelledby="cmake-title" className="panel flex w-full max-w-[620px] flex-col !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.3)]">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="trust-title" className="panel flex w-full max-w-[620px] flex-col !bg-raised shadow-[0_20px_60px_rgba(0,0,0,0.3)]">
         <div className="flex flex-col gap-1 border-b border-rule px-6 py-4">
           <span className="label !text-[11px] !text-signal">Warning</span>
-          <h2 id="cmake-title" className="text-[20px] leading-tight font-semibold text-ink">
-            Run this project's CMakeLists.txt?
+          <h2 id="trust-title" className="text-[20px] leading-tight font-semibold text-ink">
+            {text.title}
           </h2>
         </div>
         <div className="flex flex-col gap-3 px-6 py-5">
-          <p className="text-[13.5px] leading-[1.7] text-soft">
-            CMake knows the project's real include paths and flags, so the editor finds every header. To get them it runs the project's CMakeLists.txt, which can run any command on your
-            computer. Allow it only if you know where this project comes from.
-          </p>
-          <p className="text-[13.5px] leading-[1.7] text-soft">Without it the editor guesses the include paths from the folders.</p>
+          <p className="text-[13.5px] leading-[1.7] text-soft">{text.why} Allow it only if you know where this project comes from.</p>
+          <p className="text-[13.5px] leading-[1.7] text-soft">{text.without}</p>
           <div className="flex items-center justify-end gap-4">
-            <button className="label !text-[11.5px] hover:!text-ink" onClick={() => void answer(false)}>
+            <button className="label !text-[11.5px] hover:!text-ink" onClick={() => void answer(tool, false)}>
               Don't run it
             </button>
-            <PrimaryButton className="min-w-40" onClick={() => void answer(true)}>
-              Run CMake
+            <PrimaryButton className="min-w-40" onClick={() => void answer(tool, true)}>
+              {text.run}
             </PrimaryButton>
           </div>
         </div>
-        <p className="border-t border-rule px-6 py-3 text-[12.5px] leading-[1.6] text-faint">Your yes is remembered for this project, also when its CMakeLists.txt changes.</p>
+        <p className="border-t border-rule px-6 py-3 text-[12.5px] leading-[1.6] text-faint">{text.note}</p>
       </div>
     </div>
   );

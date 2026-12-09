@@ -3,12 +3,21 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <clocale>
 #include <fstream>
 #include <system_error>
 #include <thread>
 
 namespace agentcore
 {
+
+void useUtf8Paths()
+{
+#ifdef _WIN32
+    // Only the characters: numbers keep their decimal point.
+    std::setlocale(LC_CTYPE, ".UTF8");
+#endif
+}
 
 namespace
 {

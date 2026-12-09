@@ -142,6 +142,16 @@ fn body(request: &InlineRequest) -> Value {
     })
 }
 
+/// How many brackets the text opens and does not close. A bracket that closes one from before the text
+/// does not count.
+fn left_open(text: &str) -> usize {
+    text.chars().fold(0, |open: usize, character| match character {
+        '(' | '[' | '{' => open + 1,
+        ')' | ']' | '}' => open.saturating_sub(1),
+        _ => open,
+    })
+}
+
 /// The model's answer made ready to insert: no fences, no repeated text before or after the cursor.
 pub fn clean(answer: &str, line_before: &str, after: &str) -> String {
     let mut text = answer.to_string();
@@ -176,12 +186,16 @@ pub fn clean(answer: &str, line_before: &str, after: &str) -> String {
         }
     }
     let text = text.trim_end().to_string();
-    // The end of the suggestion already follows the cursor (closing brackets, a semicolon...).
+    // The end of the suggestion already follows the cursor (closing brackets, a semicolon...). A
+    // bracket that closes one of the suggestion's own is not that: in `max(|)`, `a.size()` stays whole.
     let rest_of_line = after.lines().next().unwrap_or("").trim_end();
     if !rest_of_line.is_empty() {
         for length in (1..=rest_of_line.len().min(text.len())).rev() {
             if rest_of_line.is_char_boundary(length) && text.ends_with(&rest_of_line[..length]) && text.is_char_boundary(text.len() - length) {
-                return text[..text.len() - length].to_string();
+                let kept = &text[..text.len() - length];
+                if left_open(kept) <= left_open(&text) {
+                    return kept.to_string();
+                }
             }
         }
     }
@@ -392,6 +406,9 @@ mod tests {
         assert_eq!(clean("int total = 0;", "    int total = ", ""), "0;", "the repeated line is dropped");
         assert_eq!(clean("compute(a, b))", "    print(", ")"), "compute(a, b)", "only the overlap with the rest of the line");
         assert_eq!(clean("values[i]]", "x = ", "]"), "values[i]");
+        assert_eq!(clean("a.size()", "std::max(", ")"), "a.size()", "its own closing bracket stays");
+        assert_eq!(clean("a.size(), b.size())", "std::max(", ");"), "a.size(), b.size()");
+        assert_eq!(clean("if(x)\n{\n    f();\n}", "", "}"), "if(x)\n{\n    f();\n}");
         assert_eq!(clean("   \n", "x", ""), "");
         assert_eq!(clean("total += value;\n}\n\nint main()\n{", "    ", ""), "total += value;\n}", "a blank line ends the suggestion");
         assert_eq!(clean("\n    return total;\n  \n}", "{", ""), "\n    return total;", "a suggestion may start on the next line");

@@ -45,7 +45,8 @@
   ],
   "lsp": {
     "command": ["rust-analyzer"],
-    "languages": ["rust"]
+    "languages": ["rust"],
+    "runs_project_code": ["Cargo.toml", ".cargo", "rust-toolchain", "rust-toolchain.toml"]
   },
   "run": {
     "file": [

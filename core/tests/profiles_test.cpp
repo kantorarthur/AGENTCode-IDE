@@ -343,6 +343,44 @@ TEST_F(ProfileTest, EverythingTheConfigCanRunIsListedForTrust)
     EXPECT_EQ(detection.config.commands, expected);
 }
 
+TEST_F(ProfileTest, VersionIsReadFromFilesWithVeryLongRunsOfSpaces)
+{
+    // std::regex alone ends the process on this with a stack overflow.
+    const std::string spaces(900'000, ' ');
+    write("CMakeLists.txt", "set(CMAKE_CXX_STANDARD" + spaces + ")\nset(CMAKE_CXX_STANDARD 23)\n");
+    EXPECT_EQ(detect().languages.front().versionLabel, "C++23");
+
+    // Found wherever it is, also across the pieces the text is searched in, and never cut short.
+    for(size_t offset = 4060; offset < 4110; ++offset)
+    {
+        write("CMakeLists.txt", std::string(offset, '#') + "\nset(CMAKE_CXX_STANDARD 23)\n" + std::string(5000, '#'));
+        ASSERT_EQ(detect().languages.front().versionLabel, "C++23") << offset;
+    }
+}
+
+TEST_F(ProfileTest, VersionPatternsStillSeeTheStartOfALine)
+{
+    write("pyproject.toml", "[project]\n");
+    // Not the start of the file, so not a version, wherever a piece of the text begins.
+    write(".python-version", std::string(2048, 'x') + "3.11\n" + std::string(3000, 'x'));
+    EXPECT_EQ(detect().languages.front().versionLabel, "");
+    write(".python-version", "3.12\n");
+    EXPECT_EQ(detect().languages.front().versionLabel, "Python 3.12");
+}
+
+TEST_F(ProfileTest, ServersThatRunProjectCodeSaySo)
+{
+    write("Cargo.toml", "[package]\nname = \"x\"\n");
+    const json lsp = detect().languages.front().lsp;
+    EXPECT_NE(std::ranges::find(lsp["runs_project_code"], "Cargo.toml"), lsp["runs_project_code"].end());
+
+    json profile = minimalProfile();
+    profile["lsp"] = {{"command", {"zls"}}, {"languages", {"zig"}}, {"runs_project_code", {"../build.zig"}}};
+    std::string error;
+    EXPECT_FALSE(parseProfile(profile, "zig.json", error).has_value());
+    EXPECT_NE(error.find("runs_project_code"), std::string::npos) << error;
+}
+
 TEST_F(ProfileTest, InvalidOverrideKeepsProfileSteps)
 {
     write("go.mod", "module x\n");

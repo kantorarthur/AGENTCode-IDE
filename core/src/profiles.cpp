@@ -274,6 +274,38 @@ bool anyFileMatches(const fs::path& directory, const std::vector<std::string>& n
     return std::ranges::any_of(names, [&](const std::string& name) { return fileMatches(directory, name); });
 }
 
+// The first capture of the first match. std::regex goes one call deeper for every character that a
+// '\s*' takes, so a file with a very long run of spaces would end the process with a stack overflow:
+// the text is searched in overlapping pieces. A version rule matches a few words, far less than one.
+std::optional<std::string> firstCapture(const std::string& text, const std::string& pattern)
+{
+    constexpr size_t pieceSize = 4096;
+    constexpr size_t step = pieceSize / 2;
+    try
+    {
+        const std::regex expression(pattern, std::regex::ECMAScript);
+        for(size_t start = 0; start == 0 || start + step < text.size(); start += step)
+        {
+            const size_t end = std::min(text.size(), start + pieceSize);
+            // '^' must see what comes before the piece.
+            const auto flags = start == 0 ? std::regex_constants::match_default : std::regex_constants::match_prev_avail;
+            const auto begin = text.begin();
+            std::smatch match;
+            if(!std::regex_search(begin + static_cast<std::ptrdiff_t>(start), begin + static_cast<std::ptrdiff_t>(end), match, expression, flags) || match.size() < 2)
+                continue;
+            // A match up to the end of the piece may be cut ("C++2|3"): the next piece has all of it.
+            const bool cut = end < text.size() && match[0].second == begin + static_cast<std::ptrdiff_t>(end);
+            if(!cut || static_cast<size_t>(match.position(size_t{0})) < step)
+                return match[1].str();
+        }
+    }
+    catch(const std::regex_error&)
+    {
+        // Patterns were checked when the profile was loaded; a search can still be refused as too complex.
+    }
+    return std::nullopt;
+}
+
 std::string readVersion(const fs::path& directory, const std::vector<VersionRule>& rules)
 {
     for(const VersionRule& rule : rules)
@@ -281,12 +313,10 @@ std::string readVersion(const fs::path& directory, const std::vector<VersionRule
         const std::optional<std::string> text = readSmallFile(directory / rule.file);
         if(!text)
             continue;
-        std::smatch match;
-        // Patterns were compiled once when the profile was loaded, so this cannot throw.
-        if(std::regex_search(*text, match, std::regex(rule.pattern, std::regex::ECMAScript)) && match.size() > 1)
+        if(const std::optional<std::string> version = firstCapture(*text, rule.pattern))
         {
             std::string label = rule.label;
-            label.replace(label.find("{1}"), 3, match[1].str());
+            label.replace(label.find("{1}"), 3, *version);
             return label;
         }
     }
@@ -1016,7 +1046,7 @@ bool validateLsp(const nlohmann::json& lsp, std::string_view where, std::string&
     };
     if(!lsp.is_object())
         return fail("'lsp' must be an object");
-    static const std::set<std::string, std::less<>> known{"command", "command_windows", "languages", "compile_commands", "initialization_options", "settings", "tools"};
+    static const std::set<std::string, std::less<>> known{"command", "command_windows", "languages", "compile_commands", "initialization_options", "settings", "tools", "runs_project_code"};
     for(const auto& [key, value] : lsp.items())
     {
         if(!known.contains(key))
@@ -1037,6 +1067,9 @@ bool validateLsp(const nlohmann::json& lsp, std::string_view where, std::string&
     }
     if(lsp.contains("tools") && !isStringArray(lsp["tools"]))
         return fail("'tools' must be a list of strings");
+    if(lsp.contains("runs_project_code")
+        && (!isStringArray(lsp["runs_project_code"]) || !std::ranges::all_of(lsp["runs_project_code"], [](const json& name) { return isFileName(name.get<std::string>()); })))
+        return fail("'runs_project_code' must be a list of file names");
     return true;
 }
 
@@ -1051,6 +1084,7 @@ nlohmann::json resolveLsp(const nlohmann::json& lsp, Platform platform)
         {"initialization_options", lsp.value("initialization_options", json::object())},
         {"settings", lsp.value("settings", json::object())},
         {"tools", std::move(tools)},
+        {"runs_project_code", lsp.value("runs_project_code", json::array())},
     };
 }
 

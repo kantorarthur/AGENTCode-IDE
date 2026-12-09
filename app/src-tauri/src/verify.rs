@@ -297,10 +297,9 @@ pub(crate) fn resolve_program(program: &str, directory: &Path) -> Option<PathBuf
 async fn run_command(arguments: &[String], directory: &Path, env: &HashMap<String, String>) -> Result<Output, String> {
     let program = arguments.first().ok_or("Empty command")?;
     let resolved = resolve_program(program, directory).ok_or_else(|| format!("{program} was not found"))?;
-    let output = process::command(&resolved.to_string_lossy(), directory)
-        .args(&arguments[1..])
-        .envs(env)
-        .output()
+    let mut command = process::command(&resolved.to_string_lossy(), directory);
+    command.args(&arguments[1..]).envs(env);
+    let output = process::output_of_tree(command)
         .await
         .map_err(|error| format!("Cannot run {program}: {error}"))?;
     Ok(Output {
@@ -317,6 +316,14 @@ enum Execution {
 
 /// Runs pre commands and the step command in source_root (the worktree or the baseline).
 async fn execute(step: &PlannedStep, source_root: &Path, builds: &Path, files: &[String]) -> Result<Execution, String> {
+    match prepare(step, source_root, builds, files).await? {
+        Some(failed) => Ok(failed),
+        None => run_prepared(step, source_root, builds, files).await,
+    }
+}
+
+/// The step's pre commands, such as building; what failed, if one did.
+async fn prepare(step: &PlannedStep, source_root: &Path, builds: &Path, files: &[String]) -> Result<Option<Execution>, String> {
     let values = placeholders(step, source_root, builds);
     tokio::fs::create_dir_all(&values.build_dir).await.map_err(|error| error.to_string())?;
     if step.report == "file" {
@@ -331,9 +338,14 @@ async fn execute(step: &PlannedStep, source_root: &Path, builds: &Path, files: &
         let arguments = expand(command, &values, files);
         let output = run_command(&arguments, &values.root, &step.env).await?;
         if !output.success {
-            return Ok(Execution::PreFailed { command: arguments.join(" "), output });
+            return Ok(Some(Execution::PreFailed { command: arguments.join(" "), output }));
         }
     }
+    Ok(None)
+}
+
+async fn run_prepared(step: &PlannedStep, source_root: &Path, builds: &Path, files: &[String]) -> Result<Execution, String> {
+    let values = placeholders(step, source_root, builds);
     let arguments = expand(&step.run, &values, files);
     let output = run_command(&arguments, &values.root, &step.env).await?;
     let report = if step.report == "file" { tokio::fs::read_to_string(&values.report).await.ok() } else { None };
@@ -440,10 +452,21 @@ async fn evaluate(core: &CoreBridge, step: &PlannedStep, root: &Path, output: &O
 async fn benchmark(context: &RunContext, step: &PlannedStep) -> Result<StepResult, String> {
     let baseline_tree = git::baseline_worktree(&context.root).await?;
     let baseline_builds = git::data_directory(&context.root).join("builds").join("_baseline");
+    // Both build at the same time; they are measured one after the other, or each would slow the other down.
     let (baseline, current) = tokio::join!(
-        execute(step, &baseline_tree, &baseline_builds, &[]),
-        execute(step, &context.worktree, &context.builds, &[])
+        prepare(step, &baseline_tree, &baseline_builds, &[]),
+        prepare(step, &context.worktree, &context.builds, &[])
     );
+    let baseline = match baseline {
+        Ok(None) => run_prepared(step, &baseline_tree, &baseline_builds, &[]).await,
+        Ok(Some(failed)) => Ok(failed),
+        Err(error) => Err(error),
+    };
+    let current = match current {
+        Ok(None) => run_prepared(step, &context.worktree, &context.builds, &[]).await,
+        Ok(Some(failed)) => Ok(failed),
+        Err(error) => Err(error),
+    };
     let output_of = |execution: Result<Execution, String>, which: &str| match execution {
         Ok(Execution::Ran { output, .. }) if output.success => Ok(output.stdout),
         Ok(Execution::Ran { output, .. }) => Err(format!("{which} run failed: {}", tail(&output.stderr, 500))),
@@ -500,7 +523,7 @@ async fn run_step(context: &RunContext, step: &PlannedStep) -> StepResult {
 
     let mut cancel = context.cancel.clone();
     let timeout = Duration::from_secs(step.timeout_seconds.max(1));
-    // Dropping the body drops its child processes, which are killed (kill_on_drop).
+    // Dropping the body stops its programs with everything they started (process::Tree).
     tokio::select! {
         result = tokio::time::timeout(timeout, body) => match result {
             Ok(Ok(result)) => result,
@@ -560,6 +583,11 @@ pub async fn run_plan(context: Arc<RunContext>, plan: Vec<PlannedStep>, on_progr
             remaining = waiting;
             continue;
         }
+
+        // A benchmark runs alone: a build or a test next to it would change what it measures.
+        let (mut benchmarks, others): (Vec<PlannedStep>, Vec<PlannedStep>) = ready.into_iter().partition(|step| step.format == "google-benchmark");
+        let ready = if others.is_empty() { benchmarks.drain(..1).collect() } else { others };
+        waiting.extend(benchmarks);
 
         let wave = futures_util::future::join_all(ready.iter().map(|step| run_step(&context, step))).await;
         for result in wave {
@@ -807,6 +835,60 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(results[0].summary, "cancelled");
         assert_eq!(results[1].status, "skipped");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_and_a_cancel_stop_everything_a_step_started() {
+        use crate::process::tests::{is_running, wait_for_pid};
+        let Some((context, cancel, directory)) = test_context().await else { return };
+        // As ctest does: the step starts another program and waits for it.
+        let starts_another = |id: &str, timeout: u64| {
+            let mut planned = step(id, &[]);
+            planned.run = vec!["sh".into(), "-c".into(), "sleep 61 & echo $! > \"$0\"; wait".into(), directory.join(id).to_string_lossy().into_owned()];
+            planned.timeout_seconds = timeout;
+            planned
+        };
+        let results = run_plan(context.clone(), vec![starts_another("slow", 1)], |_| {}).await;
+        assert_eq!(results[0].summary, "timed out after 1s");
+        let started = wait_for_pid(&directory.join("slow")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!is_running(&started), "the test program went on after the timeout");
+
+        let file = directory.join("cancelled");
+        let stopper = tokio::spawn(async move {
+            let pid = wait_for_pid(&file).await;
+            let _ = cancel.send(true);
+            pid
+        });
+        let results = run_plan(context, vec![starts_another("cancelled", 60)], |_| {}).await;
+        assert_eq!(results[0].summary, "cancelled");
+        let started = stopper.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!is_running(&started), "the test program went on after Stop");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn benchmarks_are_measured_alone() {
+        let Some((context, _cancel, directory)) = test_context().await else { return };
+        // Each run writes when it starts and ends; nothing may come between the two.
+        let log = directory.join("log").to_string_lossy().into_owned();
+        let recorded = |id: &str, format: &str| {
+            let mut planned = step(id, &[]);
+            planned.format = format.into();
+            planned.directory = String::new();
+            planned.run = vec!["sh".into(), "-c".into(), "echo start >> \"$0\"; sleep 0.4; echo end >> \"$0\"; echo '{\"benchmarks\":[]}'".into(), log.clone()];
+            planned
+        };
+        for args in [vec!["init", "-q"], vec!["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "initial"]] {
+            process::run_checked("git", &args, &directory).await.unwrap();
+        }
+        run_plan(context, vec![recorded("bench", "google-benchmark"), recorded("lint", "exit-code")], |_| {}).await;
+        let lines = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(lines.lines().collect::<Vec<_>>(), ["start", "end"].repeat(3), "the baseline, the agent's version and the lint step run one at a time");
         let _ = std::fs::remove_dir_all(directory);
     }
 

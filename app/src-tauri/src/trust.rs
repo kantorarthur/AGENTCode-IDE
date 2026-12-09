@@ -2,8 +2,9 @@
 //! that file in a repository, so its commands run only after the user has seen and trusted them.
 //! Trust is stored per project as a hash of the commands: any change asks again.
 //!
-//! A CMakeLists.txt is a program too: configuring a project runs whatever it says. Opening a C++ file
-//! configures it (for clangd's include paths) only in a project where the user allowed it.
+//! A project's build files are programs too: configuring a CMakeLists.txt runs whatever it says, and so
+//! does a language server that loads a Cargo or Gradle project (build.rs, build.gradle). Opening a file
+//! starts such a tool only in a project where the user allowed it.
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -32,9 +33,9 @@ fn project_key(root: &Path) -> String {
         .into_owned()
 }
 
-/// Where the same file keeps that CMake may configure a project; never equal to a project's path.
-fn cmake_key(root: &Path) -> String {
-    format!("cmake:{}", project_key(root))
+/// Where the same file keeps that a tool may run the project's code; never equal to a project's path.
+fn tool_key(tool: &str, root: &Path) -> String {
+    format!("{tool}:{}", project_key(root))
 }
 
 impl TrustStore {
@@ -60,13 +61,14 @@ impl TrustStore {
         self.load().await.get(&project_key(root)).and_then(Value::as_str) == Some(hash)
     }
 
-    pub async fn may_run_cmake(&self, root: &Path) -> bool {
+    /// Whether the user let `tool` ("cmake", "rust-analyzer") run this project's code when a file opens.
+    pub async fn may_run(&self, tool: &str, root: &Path) -> bool {
         let _guard = self.lock.lock().await;
-        self.load().await.get(&cmake_key(root)) == Some(&Value::Bool(true))
+        self.load().await.get(&tool_key(tool, root)) == Some(&Value::Bool(true))
     }
 
-    pub async fn allow_cmake(&self, root: &Path) -> Result<(), String> {
-        self.store(cmake_key(root), Value::Bool(true)).await
+    pub async fn allow(&self, tool: &str, root: &Path) -> Result<(), String> {
+        self.store(tool_key(tool, root), Value::Bool(true)).await
     }
 
     pub async fn trust(&self, root: &Path, hash: &str) -> Result<(), String> {

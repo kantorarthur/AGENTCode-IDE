@@ -18,7 +18,8 @@
   "steps": [],
   "lsp": {
     "command": ["jdtls", "-data", "{data_dir}"],
-    "languages": ["java"]
+    "languages": ["java"],
+    "runs_project_code": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradlew", "pom.xml"]
   },
   "run": {
     "file": [

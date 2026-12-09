@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// To the thread that writes to the shell. A program that does not read its input (a build, a
+    /// sleep) makes the write wait, which must not hold up the window or the other terminals.
+    input: mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -88,14 +90,24 @@ impl TerminalManager {
             .map_err(|error| format!("Cannot start the shell: {error}"))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|error| error.to_string())?;
-        let writer = pair.master.take_writer().map_err(|error| error.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|error| error.to_string())?;
         let killer = child.clone_killer();
+        let (input, pending_input) = mpsc::channel::<Vec<u8>>();
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.sessions
             .lock()
             .map_err(|_| "The terminal list is locked".to_string())?
-            .insert(id, Session { master: pair.master, writer, killer });
+            .insert(id, Session { master: pair.master, input, killer });
+
+        // Ends when the session goes (its sender with it) or the shell does (the write fails).
+        std::thread::spawn(move || {
+            for data in pending_input {
+                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
 
         let output_events = events.clone();
         std::thread::spawn(move || {
@@ -127,11 +139,11 @@ impl TerminalManager {
         Ok(id)
     }
 
+    /// Sends keystrokes or pasted text to the shell, in order, without waiting for it to read them.
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "The terminal list is locked".to_string())?;
-        let session = sessions.get_mut(&id).ok_or("The terminal has ended")?;
-        session.writer.write_all(data.as_bytes()).map_err(|error| error.to_string())?;
-        session.writer.flush().map_err(|error| error.to_string())
+        let sessions = self.sessions.lock().map_err(|_| "The terminal list is locked".to_string())?;
+        let session = sessions.get(&id).ok_or("The terminal has ended")?;
+        session.input.send(data.as_bytes().to_vec()).map_err(|_| "The terminal has ended".to_string())
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
@@ -232,6 +244,30 @@ mod tests {
         manager.write(id, "exit\n").unwrap();
         assert!(recorder.wait_for(|recorder| recorder.events.lock().unwrap().iter().any(|(event, _)| event == "terminal-exit")));
         assert!(manager.write(id, "echo late\n").is_err());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_paste_into_a_busy_terminal_does_not_wait() {
+        let folder = std::env::temp_dir().join(format!("agentic_terminal_paste_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let manager = TerminalManager::default();
+        let id = manager.open(recorder.clone(), &folder, 80, 24).unwrap();
+        let other = manager.open(recorder.clone(), &folder, 80, 24).unwrap();
+        // The program reads nothing for 2 seconds, then everything.
+        manager.write(id, "stty raw -echo; echo bu''sy; sleep 2; head -c 300000 > pasted; stty sane; echo do''ne\n").unwrap();
+        assert!(recorder.wait_for(|recorder| recorder.output().contains("busy")), "{}", recorder.output());
+
+        let start = Instant::now();
+        manager.write(id, &"x".repeat(300_000)).unwrap();
+        manager.write(other, "echo free-$((1 + 1))\n").unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500), "the paste held up the window for {:?}", start.elapsed());
+        assert!(recorder.wait_for(|recorder| recorder.output().contains("done")), "the paste arrives");
+        assert_eq!(std::fs::metadata(folder.join("pasted")).unwrap().len(), 300_000);
+        assert!(recorder.output().contains("free-2"));
+        manager.close_all();
         let _ = std::fs::remove_dir_all(&folder);
     }
 

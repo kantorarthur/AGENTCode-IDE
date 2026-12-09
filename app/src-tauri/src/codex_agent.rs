@@ -10,6 +10,7 @@
 //! (~/.codex/config.toml) are not changed. The app-server speaks newline-delimited JSON-RPC on
 //! stdin/stdout.
 
+use crate::process::{own_tree, Tree};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -206,10 +207,32 @@ fn describe_failure(item: &Value) -> Option<String> {
     }
 }
 
+/// The tokens of one turn. Codex counts a thread's tokens from its first turn on, so a turn's are the
+/// thread's now less what it had before the turn: before the turn's first request (`last`).
+#[derive(Default)]
+struct TurnUsage {
+    before: Option<(u64, u64)>,
+    input_tokens: u64,
+    output_tokens: u64,
+}
+
+impl TurnUsage {
+    fn update(&mut self, usage: &Value) {
+        let read = |part: &str| (usage[part]["inputTokens"].as_u64().unwrap_or(0), usage[part]["outputTokens"].as_u64().unwrap_or(0));
+        let (total, last) = (read("total"), read("last"));
+        // Without `last`, all of it: as much as is known.
+        let before = *self.before.get_or_insert(if usage["last"].is_object() { (total.0.saturating_sub(last.0), total.1.saturating_sub(last.1)) } else { (0, 0) });
+        self.input_tokens = total.0.saturating_sub(before.0);
+        self.output_tokens = total.1.saturating_sub(before.1);
+    }
+}
+
 pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnMut(Event)) -> Result<(), String> {
-    let mut child: Child = command(&job.cli, &job.directory, &job.provider)
-        .spawn()
-        .map_err(|error| format!("Cannot start Codex: {error}"))?;
+    let mut command = command(&job.cli, &job.directory, &job.provider);
+    own_tree(&mut command);
+    let mut child: Child = command.spawn().map_err(|error| format!("Cannot start Codex: {error}"))?;
+    // Stopped with whatever it runs, however this ends: the app-server does not end by itself.
+    let tree = Tree::of(&child);
     let stdin = child.stdin.take().ok_or("Codex has no stdin")?;
     let stdout = child.stdout.take().ok_or("Codex has no stdout")?;
     let mut connection = Connection {
@@ -218,7 +241,7 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
         next_id: 0,
     };
 
-    let outcome = async {
+    let turn = async {
         connection
             .request("initialize", json!({ "clientInfo": { "name": crate::chatgpt::APP_NAME, "title": crate::chatgpt::APP_NAME, "version": env!("AGENTCODE_VERSION") } }))
             .await?;
@@ -248,18 +271,15 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
         let thread_id = thread["thread"]["id"].as_str().or(job.thread_id.as_deref()).ok_or("Codex did not return a thread id")?.to_string();
         report(Event::Thread(thread_id.clone()));
 
-        connection
+        let started = connection
             .request("turn/start", json!({ "threadId": thread_id, "input": [{ "type": "text", "text": job.prompt, "text_elements": [] }] }))
             .await?;
 
+        let turn_id = started["turn"]["id"].clone();
         let mut final_text = String::new();
-        let mut input_tokens = 0;
-        let mut output_tokens = 0;
+        let mut usage = TurnUsage::default();
         loop {
-            let message = tokio::select! {
-                message = connection.next_message() => message?,
-                _ = &mut stop => return Err("stopped".to_string()),
-            };
+            let message = connection.next_message().await?;
             if message.get("id").is_some() {
                 connection.answer_server_request(&message).await?;
                 continue;
@@ -282,11 +302,8 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                         }
                     }
                 }
-                "thread/tokenUsage/updated" => {
-                    let total = &params["tokenUsage"]["total"];
-                    input_tokens = total["inputTokens"].as_u64().unwrap_or(input_tokens);
-                    output_tokens = total["outputTokens"].as_u64().unwrap_or(output_tokens);
-                }
+                // A resumed thread can first report where its earlier turns left it.
+                "thread/tokenUsage/updated" if !params["turnId"].is_string() || !turn_id.is_string() || params["turnId"] == turn_id => usage.update(&params["tokenUsage"]),
                 "error" => {
                     if let Some(text) = params["error"]["message"].as_str() {
                         report(Event::Activity(format!("error: {text}")));
@@ -301,8 +318,8 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                     report(Event::Result {
                         success,
                         text: final_text,
-                        input_tokens,
-                        output_tokens,
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
                         cost_usd: 0.0,
                         requests: 1,
                     });
@@ -311,9 +328,14 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                 _ => {}
             }
         }
-    }
-    .await;
+    };
+    // Stop works from the start, also while Codex is still getting ready.
+    let outcome = tokio::select! {
+        outcome = turn => outcome,
+        _ = &mut stop => Err("stopped".to_string()),
+    };
 
+    drop(tree);
     let _ = child.kill().await;
     outcome
 }
@@ -330,6 +352,92 @@ mod tests {
             Some("edit src/a.cpp, src/b.hpp")
         );
         assert_eq!(describe_item(&json!({ "type": "reasoning" })), None);
+    }
+
+    #[test]
+    fn a_turns_tokens_are_not_the_whole_threads() {
+        let usage = |total: (u64, u64), last: (u64, u64)| {
+            json!({ "total": { "inputTokens": total.0, "outputTokens": total.1 }, "last": { "inputTokens": last.0, "outputTokens": last.1 } })
+        };
+        let mut first = TurnUsage::default();
+        first.update(&usage((10_000, 500), (10_000, 500)));
+        first.update(&usage((32_000, 900), (22_000, 400)));
+        assert_eq!((first.input_tokens, first.output_tokens), (32_000, 900));
+        // The second turn goes on from 32000: it used 5000 more, in two requests.
+        let mut second = TurnUsage::default();
+        second.update(&usage((34_000, 950), (2_000, 50)));
+        second.update(&usage((34_000, 950), (2_000, 50))); // reported twice
+        second.update(&usage((37_000, 1_000), (3_000, 50)));
+        assert_eq!((second.input_tokens, second.output_tokens), (5_000, 100));
+    }
+
+    /// A stand-in for `codex app-server`, in Python.
+    #[cfg(unix)]
+    fn fake_codex(name: &str, script: &str) -> (PathBuf, Run) {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("agentcode_codex_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let cli = directory.join("codex");
+        std::fs::write(&cli, format!("#!/usr/bin/env python3\nimport json, subprocess, sys, time\ndef say(message): print(json.dumps(message), flush=True)\n{script}")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let provider = Provider::Local { base_url: "http://localhost:1/v1".into() };
+        let job = Run { cli, provider, model: "m".into(), prompt: "hi".into(), directory: directory.clone(), plan_only: false, thread_id: Some("thread-1".into()), instructions: String::new(), override_instructions: None };
+        (directory, job)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_works_while_codex_is_starting() {
+        use crate::process::tests::{is_running, wait_for_pid};
+        if crate::toolchain::find_tool("python3").is_none() {
+            return;
+        }
+        // It starts a program of its own and never answers "initialize".
+        let (directory, job) = fake_codex("starting", "child = subprocess.Popen(['sleep', '61'])\nopen('pid', 'w').write(f'{child.pid}\\n')\ntime.sleep(60)\n");
+        let (stop_sender, stop_receiver) = oneshot::channel();
+        let running = tokio::spawn(async move { run(job, stop_receiver, |_| {}).await });
+        let pid = wait_for_pid(&directory.join("pid")).await;
+        stop_sender.send(()).unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), running).await.expect("Stop had no effect").unwrap();
+        assert_eq!(outcome, Err("stopped".to_string()));
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!is_running(&pid), "what the agent started went on");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_thread_reports_only_the_new_turn() {
+        if crate::toolchain::find_tool("python3").is_none() {
+            return;
+        }
+        let script = r#"
+def usage(turn, total, last): say({"method": "thread/tokenUsage/updated", "params": {"turnId": turn, "tokenUsage": {"total": {"inputTokens": total, "outputTokens": 10}, "last": {"inputTokens": last, "outputTokens": 5}}}})
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize": say({"id": request["id"], "result": {}})
+    elif method == "thread/resume": say({"id": request["id"], "result": {"thread": {"id": "thread-1"}}})
+    elif method == "turn/start":
+        say({"id": request["id"], "result": {"turn": {"id": "turn-2"}}})
+        usage("turn-1", 32000, 22000)
+        usage("turn-2", 34000, 2000)
+        usage("turn-2", 37000, 3000)
+        say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "Done."}}})
+        say({"method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
+"#;
+        let (directory, job) = fake_codex("usage", script);
+        let (_keep, stop_receiver) = oneshot::channel();
+        let mut result = None;
+        run(job, stop_receiver, |event| {
+            if let Event::Result { success, text, input_tokens, output_tokens, .. } = event {
+                result = Some((success, text, input_tokens, output_tokens));
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Some((true, "Done.".to_string(), 5_000, 5)));
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

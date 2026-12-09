@@ -8,7 +8,7 @@
 //! of the diff it saw, so a review of changes that changed since is shown as outdated.
 
 use crate::process::run_checked;
-use crate::{agents, chatgpt, codex_agent, git, local_models, opencode_agent, secrets};
+use crate::{agents, chatgpt, codex_agent, git, local_models, opencode_agent, process, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -278,7 +278,10 @@ async fn run_claude_cli(cli: &Path, api_key: &str, request: &ReviewRequest, dire
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
+    process::own_tree(&mut command);
     let mut child = command.spawn().map_err(|error| format!("Cannot start the reviewer: {error}"))?;
+    // Returning before `finished` stops it with everything it started.
+    let tree = process::Tree::of(&child);
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(text.as_bytes()).await.map_err(|error| format!("Cannot send the review to the reviewer: {error}"))?;
     }
@@ -304,13 +307,11 @@ async fn run_claude_cli(cli: &Path, api_key: &str, request: &ReviewRequest, dire
                     _ => {}
                 }
             }
-            _ = &mut stop => {
-                let _ = child.kill().await;
-                return Err("stopped".to_string());
-            }
+            _ = &mut stop => return Err("stopped".to_string()),
         }
     }
     let _ = child.wait().await;
+    tree.finished();
     answer.ok_or_else(|| "The reviewer ended without an answer".to_string())
 }
 

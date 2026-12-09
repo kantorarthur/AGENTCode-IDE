@@ -76,6 +76,8 @@ pub struct MissingServer {
 pub enum OpenOutcome {
     Ready(OpenedDocument),
     Missing(MissingServer),
+    /// Starting the server would run code of the project, which the user has not allowed yet.
+    Untrusted { tool: String },
     /// No profile has a language server for this editor language (Monaco may still help).
     None,
 }
@@ -235,6 +237,14 @@ pub struct LspContext {
     pub events: Arc<dyn LspEvents>,
 }
 
+/// Whether one of these build files is where the server looks for a project: in its folder, the
+/// folders right inside it, or those above it up to the project's.
+fn has_build_file(folder: &Path, project_root: &Path, names: &[&str]) -> bool {
+    let here = |folder: &Path| names.iter().any(|name| folder.join(name).exists());
+    folder.ancestors().take_while(|above| above.starts_with(project_root)).any(here)
+        || std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| here(&entry.path()))
+}
+
 fn slug(text: &str) -> String {
     text.chars().map(|character| if character.is_ascii_alphanumeric() || character == '-' { character } else { '_' }).collect()
 }
@@ -308,6 +318,11 @@ impl LspManager {
                     language: language.to_string(),
                 }));
             }
+        }
+
+        let build_files: Vec<&str> = choice.lsp["runs_project_code"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if has_build_file(&choice.root, project_root, &build_files) && !context.trust.may_run(&choice.name, project_root).await {
+            return Ok(OpenOutcome::Untrusted { tool: choice.name });
         }
 
         let server = self.server_for(context, project_root, choice).await?;
@@ -410,13 +425,13 @@ fn emit_status(events: &Arc<dyn LspEvents>, key: &str, name: &str, status: &str,
 /// CMake projects: configure a private build folder with the File API and replace the folder-based
 /// compile_commands.json with CMake's real include paths and flags. Runs after the server is up.
 /// Configuring runs the project's own CMakeLists.txt, and this is called because a file was opened:
-/// in a project where the user has not allowed it, nothing runs and "lsp-cmake" asks them.
+/// in a project where the user has not allowed it, nothing runs and "lsp-trust" asks them.
 async fn refine_with_cmake(project_root: PathBuf, root: PathBuf, trust: Arc<TrustStore>, events: Arc<dyn LspEvents>, key: String) {
     if !root.join("CMakeLists.txt").is_file() || toolchain::find_tool("cmake").is_none() {
         return;
     }
-    if !trust.may_run_cmake(&project_root).await {
-        events.emit("lsp-cmake", json!({ "projectRoot": project_root }));
+    if !trust.may_run("cmake", &project_root).await {
+        events.emit("lsp-trust", json!({ "projectRoot": project_root, "tool": "cmake" }));
         return;
     }
     let folder = lsp_folder(&project_root, &key);
@@ -808,7 +823,7 @@ mod tests {
         std::fs::write(root.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nadd_executable(app main.cpp)\ntarget_include_directories(app PRIVATE deps/inc)\ntarget_compile_definitions(app PRIVATE USE_HIDDEN=1)\n").unwrap();
         let source = "#include \"hidden.h\"\nint main()\n{\n    return hiddenValue();\n}\n";
         std::fs::write(root.join("main.cpp"), source).unwrap();
-        context.trust.allow_cmake(&root).await.unwrap();
+        context.trust.allow("cmake", &root).await.unwrap();
         let _document = open_document(&manager, &context, &root, "main.cpp", "cpp", source).await;
 
         let mut message = String::new();
@@ -852,7 +867,7 @@ mod tests {
         };
 
         let _document = open_document(&manager, &context, &root, "main.cpp", "cpp", source).await;
-        let question = wait_for("lsp-cmake", None).await.expect("the user is asked");
+        let question = wait_for("lsp-trust", None).await.expect("the user is asked");
         assert_eq!(question["projectRoot"], root.to_string_lossy().as_ref());
         // Saving CMakeLists.txt asks as well; it does not run either.
         manager.refresh_compile_commands(&context, &root).await;
@@ -860,13 +875,65 @@ mod tests {
         assert!(!root.join("ran.txt").exists(), "CMake ran before the user allowed it");
         assert!(!root.join(".agentic_ide/lsp/cpp/cmake").exists());
 
-        context.trust.allow_cmake(&root).await.unwrap();
+        context.trust.allow("cmake", &root).await.unwrap();
         manager.refresh_compile_commands(&context, &root).await;
         let info = wait_for("lsp-status", Some("info")).await.expect("CMake configures once allowed");
         assert!(info["message"].as_str().unwrap_or("").starts_with("Include paths from CMake"), "{info}");
         assert!(root.join("ran.txt").exists());
-        assert!(!context.trust.may_run_cmake(&root.join("other")).await, "another project is asked about on its own");
+        assert!(!context.trust.may_run("cmake", &root.join("other")).await, "another project is asked about on its own");
         manager.stop_all(&context).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// rust-analyzer builds and runs build.rs and the macros of the project it opens.
+    #[tokio::test]
+    async fn a_server_that_runs_project_code_waits_for_the_user() {
+        let Some((manager, context, _recorder, root)) = setup("server_trust").await else { return };
+        // A profile whose "language server" only leaves a trace of having started.
+        let program = if cfg!(windows) { "cmd" } else { "sh" };
+        let trace = root.join("started.txt");
+        let command = if cfg!(windows) { json!([program, "/C", format!("echo x> {}", trace.display())]) } else { json!([program, "-c", format!("echo x > '{}'", trace.display())]) };
+        std::fs::create_dir_all(&context.profiles_directory).unwrap();
+        let profile = json!({
+            "schema_version": 1, "id": "demo", "name": "Demo", "markers": ["demo.build"], "extensions": [".demo"], "steps": [],
+            "lsp": { "command": command, "languages": ["demo"], "runs_project_code": ["demo.build"] }
+        });
+        std::fs::write(context.profiles_directory.join("demo.json"), profile.to_string()).unwrap();
+        std::fs::create_dir_all(root.join("part")).unwrap();
+        std::fs::write(root.join("part/demo.build"), "").unwrap();
+        std::fs::write(root.join("part/x.demo"), "").unwrap();
+
+        let outcome = manager.open(&context, &root, "part/x.demo", "demo").await.unwrap();
+        assert!(matches!(&outcome, OpenOutcome::Untrusted { tool } if tool == program), "{outcome:?}");
+        assert!(!trace.exists());
+        context.trust.allow("cmake", &root).await.unwrap();
+        assert!(matches!(manager.open(&context, &root, "part/x.demo", "demo").await, Ok(OpenOutcome::Untrusted { .. })), "a yes to CMake is not one to this");
+
+        context.trust.allow(program, &root).await.unwrap();
+        let _ = manager.open(&context, &root, "part/x.demo", "demo").await; // It is no real server: it ends at once.
+        for _ in 0..100 {
+            if trace.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(trace.exists(), "once allowed, it starts");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn build_files_are_found_where_the_server_looks() {
+        let root = std::env::temp_dir().join(format!("agentic_lsp_build_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        assert!(!has_build_file(&root.join("a"), &root, &["Cargo.toml"]));
+        std::fs::write(root.join("a/b/Cargo.toml"), "").unwrap();
+        assert!(has_build_file(&root.join("a/b"), &root, &["Cargo.toml"]));
+        assert!(has_build_file(&root.join("a"), &root, &["Cargo.toml"]), "right inside");
+        assert!(!has_build_file(&root, &root, &["Cargo.toml"]), "two folders down");
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        assert!(has_build_file(&root.join("a"), &root, &["Cargo.toml"]), "above");
+        assert!(!has_build_file(&root.join("a"), &root.join("a"), &[]));
         let _ = std::fs::remove_dir_all(root);
     }
 

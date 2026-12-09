@@ -74,6 +74,10 @@ interface RunState {
 
 const HEIGHT_KEY = "agentic-ide.output-height";
 const MAX_KEPT_CHARACTERS = 2_000_000;
+/** Output of one kind is put together into pieces of about this size. */
+const PIECE_CHARACTERS = 16_000;
+/** How often the panel shows new output: a program can write thousands of lines in this time. */
+const SHOW_OUTPUT_EVERY_MS = 50;
 export const DEFAULT_OUTPUT_HEIGHT = 260;
 
 const targetKey = (profile: string, directory: string) => `${profile}:${directory}`;
@@ -99,6 +103,44 @@ export function runRuleForFile(path: string | null) {
 let nonce = 0;
 /** What the last run started, for Restart while debugging (the editor may show another file by then). */
 let lastStarted: { option: RunOption; file: string | null } | null = null;
+
+/** Output that arrived and is not shown yet. */
+let waiting: OutputChunk[] = [];
+let showTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Adds output to what is kept, dropping the oldest once there is too much. */
+function withOutput(kept: OutputChunk[], added: OutputChunk[]): OutputChunk[] {
+  const chunks = [...kept];
+  for (const chunk of added) {
+    const last = chunks.at(-1);
+    if (last && last.stream === chunk.stream && last.text.length + chunk.text.length <= PIECE_CHARACTERS) {
+      chunks[chunks.length - 1] = { stream: last.stream, text: last.text + chunk.text };
+    } else {
+      chunks.push(chunk);
+    }
+  }
+  let total = chunks.reduce((sum, chunk) => sum + chunk.text.length, 0);
+  let dropped = 0;
+  while (total > MAX_KEPT_CHARACTERS && dropped < chunks.length - 1) {
+    total -= chunks[dropped++]!.text.length;
+  }
+  return chunks.slice(dropped);
+}
+
+function dropWaitingOutput() {
+  clearTimeout(showTimer);
+  showTimer = undefined;
+  waiting = [];
+}
+
+/** Shows what arrived so far, now: before anything that must come after it. */
+function showWaitingOutput() {
+  const added = waiting;
+  dropWaitingOutput();
+  if (added.length > 0) {
+    useRunStore.setState((state) => ({ chunks: withOutput(state.chunks, added) }));
+  }
+}
 
 export const useRunStore = create<RunState>((set, get) => ({
   runId: null,
@@ -224,6 +266,7 @@ export const useRunStore = create<RunState>((set, get) => ({
     }
 
     const choice = option.choice;
+    dropWaitingOutput();
     set((state) => ({ chunks: [], diagnostics: [], exit: null, missingTool: null, running: true, outputOpen: true, bottomTab: "output", title: option.label, runId: null, ignoreBelow: (state.runId ?? state.ignoreBelow - 1) + 1 }));
     try {
       const request = {
@@ -249,7 +292,8 @@ export const useRunStore = create<RunState>((set, get) => ({
   },
 
   sendInput: async (text) => {
-    set((state) => ({ chunks: [...state.chunks, { stream: "info", text }] }));
+    showWaitingOutput();
+    set((state) => ({ chunks: withOutput(state.chunks, [{ stream: "info", text }]) }));
     await api.runInput(text);
   },
 
@@ -257,7 +301,10 @@ export const useRunStore = create<RunState>((set, get) => ({
     await api.runCloseInput();
   },
 
-  clear: () => set({ chunks: [], diagnostics: [] }),
+  clear: () => {
+    dropWaitingOutput();
+    set({ chunks: [], diagnostics: [] });
+  },
 
   setOutputOpen: (open) => set({ outputOpen: open }),
 
@@ -287,22 +334,16 @@ export const useRunStore = create<RunState>((set, get) => ({
     if (runId < get().ignoreBelow) {
       return;
     }
+    if (name === "run-output") {
+      waiting.push({ stream: payload.stream as OutputChunk["stream"], text: String(payload.text ?? "") });
+      showTimer ??= setTimeout(showWaitingOutput, SHOW_OUTPUT_EVERY_MS);
+      return;
+    }
+    showWaitingOutput();
     switch (name) {
       case "run-started":
         set({ title: String(payload.title ?? ""), runId });
         break;
-      case "run-output": {
-        const chunk = { stream: payload.stream as OutputChunk["stream"], text: String(payload.text ?? "") };
-        set((state) => {
-          const chunks = [...state.chunks, chunk];
-          let total = chunks.reduce((sum, item) => sum + item.text.length, 0);
-          while (total > MAX_KEPT_CHARACTERS && chunks.length > 1) {
-            total -= chunks.shift()!.text.length;
-          }
-          return { chunks };
-        });
-        break;
-      }
       case "run-diagnostics":
         set((state) => ({ diagnostics: [...state.diagnostics, ...(payload.diagnostics as RunDiagnostic[])] }));
         break;
