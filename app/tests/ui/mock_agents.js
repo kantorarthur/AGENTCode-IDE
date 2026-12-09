@@ -127,6 +127,7 @@
         case "terminal_resize": window.__termSize = [args.cols, args.rows]; return null;
         case "terminal_close": (window.__termClosed = window.__termClosed || []).push(args.id); return null;
         case "git_branch": return window.__branch === undefined ? "main" : window.__branch;
+        case "git_state": return window.__gitState || "ready";
         case "changed_files": if (window.__changesByTab && args.tabId in window.__changesByTab) return window.__changesByTab[args.tabId];
           if (!window.__changes) return []; return [{ path: "src/order_book.cpp", status: "modified", original: "void OrderBook::insert(const Order& order)\n{\n    orders.push_back(order);\n}\n", modified: "void OrderBook::insert(const Order& order)\n{\n    auto position = std::lower_bound(orders.begin(), orders.end(), order, byPrice);\n    orders.insert(position, order);\n}\n", too_large: false }];
         case "_unused_changed_files": return [{ path: "api/src/ledger.rs", status: "modified", original, modified, too_large: false }, { path: "web/src/ledger.test.ts", status: "modified", original: "test('balance', () => {});\n", modified: "test('balance', () => {});\ntest('by account', () => {});\n", too_large: false }];

@@ -54,6 +54,99 @@ pub async fn ensure_data_directory(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether agents can work in a project: they need git and a repository with a commit to start from.
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum RepositoryState {
+    /// A repository with at least one commit.
+    Ready,
+    /// A repository without a commit yet.
+    Empty,
+    /// Not a git repository.
+    None,
+    /// git is not installed.
+    Missing,
+}
+
+pub async fn repository_state(root: &Path) -> RepositoryState {
+    let Ok(inside) = run("git", &["rev-parse", "--is-inside-work-tree"], root).await else {
+        return RepositoryState::Missing;
+    };
+    if !inside.success || inside.stdout.trim() != "true" {
+        return RepositoryState::None;
+    }
+    match run("git", &["rev-parse", "--verify", "--quiet", "HEAD"], root).await {
+        Ok(head) if head.success => RepositoryState::Ready,
+        _ => RepositoryState::Empty,
+    }
+}
+
+/// What a new repository leaves out, besides the folders the project's languages build into.
+const SET_UP_GITIGNORE: &str = "# Secrets\n.env\n.env.*\n!.env.example\n*.key\n*.pem\n*.p12\n*.pfx\n\n# Logs and system files\n*.log\n.DS_Store\nThumbs.db\n";
+
+/// The .gitignore of a project set up by AGENTCode: secrets, logs, and the folders of `ignore_dirs`
+/// (dependencies and build output of the project's languages, from their profiles).
+pub fn set_up_gitignore(ignore_dirs: &[String]) -> String {
+    let mut folders: Vec<&str> = ignore_dirs
+        .iter()
+        .map(|folder| folder.trim().trim_matches('/'))
+        .filter(|folder| !folder.is_empty() && folder.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    let mut text = String::new();
+    if !folders.is_empty() {
+        text.push_str("# Dependencies and build output\n");
+        for folder in folders {
+            text.push_str(folder);
+            text.push_str("/\n");
+        }
+        text.push('\n');
+    }
+    text.push_str(SET_UP_GITIGNORE);
+    text
+}
+
+/// Makes a project ready for agents: `git init` when it is not a repository, a .gitignore when it
+/// has none (an existing one is kept), and a first commit with the project's files. Returns how
+/// many files the commit has. Nothing is pushed anywhere.
+pub async fn set_up(root: &Path, ignore_dirs: &[String]) -> Result<usize, String> {
+    set_up_with(root, ignore_dirs, &[]).await
+}
+
+async fn set_up_with(root: &Path, ignore_dirs: &[String], config: &[&str]) -> Result<usize, String> {
+    let state = repository_state(root).await;
+    match state {
+        RepositoryState::Missing => return Err("git is not installed. Install it from https://git-scm.com, then open the project again.".to_string()),
+        RepositoryState::Ready => return Err("This project already has a git repository with commits.".to_string()),
+        RepositoryState::None | RepositoryState::Empty => {}
+    }
+    // Every commit carries a name and an email: checked first, so nothing is left half done.
+    if config.is_empty() {
+        let name = run("git", &["config", "user.name"], root).await.ok().filter(|output| output.success && !output.stdout.trim().is_empty());
+        let email = run("git", &["config", "user.email"], root).await.ok().filter(|output| output.success && !output.stdout.trim().is_empty());
+        if name.is_none() || email.is_none() {
+            return Err("git does not know your name and email yet, which every commit carries. Set them once in a terminal, then try again:\ngit config --global user.name \"Your Name\"\ngit config --global user.email you@example.com".to_string());
+        }
+    }
+    if state == RepositoryState::None && run_checked("git", &["init", "-q", "-b", "main"], root).await.is_err() {
+        // git before 2.28 has no -b: its default branch name.
+        run_checked("git", &["init", "-q"], root).await?;
+    }
+    let ignore_file = root.join(".gitignore");
+    if !ignore_file.exists() {
+        tokio::fs::write(&ignore_file, set_up_gitignore(ignore_dirs))
+            .await
+            .map_err(|error| format!("Cannot write .gitignore: {error}"))?;
+    }
+    run_checked("git", &["add", "-A"], root).await?;
+    let mut commit: Vec<&str> = config.to_vec();
+    commit.extend(["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
+    run_checked("git", &commit, root).await?;
+    let files = run_checked("git", &["ls-files"], root).await?;
+    Ok(files.lines().filter(|line| !line.is_empty()).count())
+}
+
 /// The branch the project is on, for the title bar. A detached HEAD gives its short hash; a folder
 /// that is not a git repository (or a missing git) gives None.
 pub async fn current_branch(root: &Path) -> Option<String> {
@@ -173,7 +266,7 @@ pub async fn create_worktree(root: &Path, tab_id: &str) -> Result<PathBuf, Strin
     ensure_data_directory(root).await?;
     run_checked("git", &["rev-parse", "--verify", "HEAD"], root)
         .await
-        .map_err(|_| "The project needs a git repository with at least one commit".to_string())?;
+        .map_err(|_| "Agents work in git worktrees, so the project needs a git repository with at least one commit. Use Set up git in the Agents panel.".to_string())?;
 
     let path = worktree_path(root, tab_id);
     if path.exists() {
@@ -874,4 +967,54 @@ mod tests {
         assert_eq!(run_checked("git", &["rev-parse", "HEAD"], &worktree).await.unwrap(), newer);
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
+    #[test]
+    fn the_set_up_gitignore_keeps_out_secrets_and_build_folders() {
+        let text = set_up_gitignore(&["node_modules".into(), "target".into(), "/build/".into(), "target".into(), "../etc".into(), "a\nb".into()]);
+        assert!(text.starts_with("# Dependencies and build output\nbuild/\nnode_modules/\ntarget/\n\n"), "{text}");
+        assert!(text.contains(".env\n") && text.contains("!.env.example") && text.contains("*.pem"));
+        assert!(!text.contains("etc") && !text.contains("a\nb"), "unsafe names are left out: {text}");
+        assert!(!set_up_gitignore(&[]).contains("Dependencies"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_git_is_set_up_for_agents() {
+        let identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
+        let root = std::env::temp_dir().join(format!("agentic_ide_git_setup_{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        tokio::fs::create_dir_all(root.join("node_modules/left")).await.unwrap();
+        tokio::fs::write(root.join("src/main.cpp"), "int main()\n{\n    return 0;\n}\n").await.unwrap();
+        tokio::fs::write(root.join("node_modules/left/index.js"), "x\n").await.unwrap();
+        tokio::fs::write(root.join(".env"), "TOKEN=secret\n").await.unwrap();
+        assert_eq!(repository_state(&root).await, RepositoryState::None);
+
+        let files = set_up_with(&root, &["node_modules".into()], &identity).await.unwrap();
+        assert_eq!(repository_state(&root).await, RepositoryState::Ready);
+        let committed = run_checked("git", &["ls-files"], &root).await.unwrap();
+        assert_eq!(committed.lines().collect::<Vec<_>>(), vec![".gitignore", "src/main.cpp"], "dependencies and .env stay out");
+        assert_eq!(files, 2);
+        assert!(set_up_with(&root, &[], &identity).await.unwrap_err().contains("already"));
+
+        // An agent can start from it now.
+        create_worktree(&root, "first-1").await.unwrap();
+        let _ = remove_worktree(&root, "first-1").await;
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_commits_gets_its_first_and_keeps_its_gitignore() {
+        let identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
+        let root = std::env::temp_dir().join(format!("agentic_ide_git_empty_{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        run_checked("git", &["init", "-q"], &root).await.unwrap();
+        tokio::fs::write(root.join(".gitignore"), "mine/\n").await.unwrap();
+        tokio::fs::write(root.join("notes.txt"), "hello\n").await.unwrap();
+        assert_eq!(repository_state(&root).await, RepositoryState::Empty);
+        assert_eq!(set_up_with(&root, &["target".into()], &identity).await.unwrap(), 2);
+        assert_eq!(tokio::fs::read_to_string(root.join(".gitignore")).await.unwrap(), "mine/\n", "the user's .gitignore is kept");
+        assert_eq!(repository_state(&root).await, RepositoryState::Ready);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
 }

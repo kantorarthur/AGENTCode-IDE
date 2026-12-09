@@ -107,6 +107,9 @@ export interface RunExit {
   message?: string;
 }
 
+/** ready: a repository with a commit; empty: no commit yet; none: not a repository; missing: no git. */
+export type GitState = "ready" | "empty" | "none" | "missing";
+
 export interface Detection {
   languages: DetectedLanguage[];
   agent_commands: string[];
@@ -576,6 +579,10 @@ export const api = {
   changedFiles: (projectRoot: string, tabId: string) => invoke<ChangedFile[]>("changed_files", { projectRoot, tabId }),
   /** The project's git branch; null outside a git repository. */
   gitBranch: (projectRoot: string) => invoke<string | null>("git_branch", { projectRoot }),
+  /** Whether agents can work in the project: they need git and a repository with a commit. */
+  gitState: (projectRoot: string) => invoke<GitState>("git_state", { projectRoot }),
+  /** git init (when needed), a .gitignore and a first commit; returns how many files it has. */
+  gitSetUp: (projectRoot: string, ignoreDirs: string[]) => invoke<number>("git_set_up", { projectRoot, ignoreDirs }),
   gitBranches: (projectRoot: string) => invoke<GitBranch[]>("git_branches", { projectRoot }),
   /** Returns the branch the project is on afterwards. */
   gitSwitchBranch: (projectRoot: string, name: string, create: boolean) => invoke<string>("git_switch_branch", { projectRoot, name, create }),

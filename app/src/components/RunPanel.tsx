@@ -8,6 +8,7 @@ import { agentState, AgentStatusIcon, isBusy, lastActivityAt, lastTask, timeAgo 
 import { Icon } from "./icons";
 import { folderName } from "./ProjectMenu";
 import { sameScope, scopeLabel, foldersOf } from "../lib/scope";
+import { GitNotice } from "./GitNotice";
 import { ScopeChips, ScopeDialog } from "./ScopeDialog";
 import { SkillDialog } from "./SkillDialog";
 import { Dropdown, MenuItem, MenuRule } from "./ui";
@@ -110,6 +111,7 @@ export function RunPanel({ width }: { width: number }) {
           Deploy agent
         </button>
       </div>
+      <GitNotice className="mx-4 mb-3" />
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
         {tabs.length === 0 ? (

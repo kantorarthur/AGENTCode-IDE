@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { SkillInfo } from "../lib/api";
 import { modelBillions, providerLabel, smallModel } from "../lib/models";
 import { allModels, skillFitsProject, useStore, type AgentTab } from "../store";
+import { GitNotice } from "./GitNotice";
 import { ScopeChips, ScopeDialog } from "./ScopeDialog";
 import { SkillDialog } from "./SkillDialog";
 import { PrimaryButton, SectionLabel } from "./ui";
@@ -87,6 +88,7 @@ export function AgentDialog({ agent, onClose }: { agent?: AgentTab; onClose: () 
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
+          {!agent && <GitNotice />}
           {!agent && (
             <>
               <label className="flex flex-col gap-2">

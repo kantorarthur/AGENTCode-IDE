@@ -7,6 +7,7 @@ import {
   type ChatGPTStatus,
   type Detection,
   type Forecast,
+  type GitState,
   type LintResult,
   type OpenCodeStatus,
   type PlanEntry,
@@ -24,7 +25,7 @@ import {
   type VerifyProgressEvent,
 } from "./lib/api";
 import { applyTheme, resolveTheme, type Theme, type ThemePreference } from "./lib/theme";
-import { mayLoseUnsaved } from "./lib/confirm";
+import { askFirst, mayLoseUnsaved } from "./lib/confirm";
 import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
@@ -161,6 +162,10 @@ interface State {
   scan: ProjectScan | null;
   detection: Detection | null;
   scanning: boolean;
+  /** Whether agents can work in the project (null while it opens). */
+  gitState: GitState | null;
+  /** Makes the project ready for agents, after asking: git init, a .gitignore, a first commit. */
+  setUpGit: () => Promise<void>;
   profilesDir: string;
   toolchain: ToolStatus[] | null;
   toolchainLoading: boolean;
@@ -699,6 +704,7 @@ export const useStore = create<State>((set, get) => {
     projectRoot: null,
     scan: null,
     detection: null,
+    gitState: null,
     scanning: false,
     profilesDir: "",
     toolchain: null,
@@ -768,6 +774,30 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    setUpGit: async () => {
+      const { projectRoot, gitState, detection } = get();
+      if (!projectRoot || gitState === "ready" || gitState === "missing") {
+        return;
+      }
+      const folder = projectRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? projectRoot;
+      const question =
+        (gitState === "none" ? `Set up git in ${folder}? AGENTCode runs git init, ` : `Make the first commit in ${folder}? AGENTCode `) +
+        "adds a .gitignore if there is none (dependencies, build output, .env files and keys stay out) and commits the project's files as \"Initial commit\". Nothing is pushed anywhere.";
+      if (!(await askFirst(question))) {
+        return;
+      }
+      try {
+        const files = await api.gitSetUp(projectRoot, detection?.scan.ignore_dirs ?? []);
+        if (get().projectRoot !== projectRoot) {
+          return;
+        }
+        set({ gitState: "ready", branchVersion: get().branchVersion + 1, notice: `Git is set up: the first commit has ${files} file${files === 1 ? "" : "s"}. Agents can work now.` });
+      } catch (error) {
+        set({ alert: errorText(error) });
+        void api.gitState(projectRoot).then((state) => get().projectRoot === projectRoot && set({ gitState: state })).catch(() => undefined);
+      }
+    },
+
     openProject: async (root) => {
       const reopening = get().projectRoot === root;
       if (!reopening) {
@@ -782,6 +812,7 @@ export const useStore = create<State>((set, get) => {
         scanning: true,
         scan: null,
         toolchain: null,
+        gitState: null,
         ...(reopening ? {} : { tabs: [], activeTabId: null, openFiles: [], activeFilePath: null, layout: groups.emptyLayout(), drafts: {}, prompt: "", detection: null }),
       });
       try {
@@ -790,6 +821,7 @@ export const useStore = create<State>((set, get) => {
           return; // Another project was opened meanwhile.
         }
         set({ scan, detection });
+        void api.gitState(root).then((gitState) => get().projectRoot === root && set({ gitState })).catch(() => undefined);
         if (!reopening) {
           rememberProject(root);
           await loadAgents(root);
@@ -1417,8 +1449,10 @@ export const useStore = create<State>((set, get) => {
     },
 
     setAgentTask: (tabId, taskId) => {
-      updateTab(tabId, () => ({ taskId }));
-      saveAgents();
+      // A pull request is about one task: when an agent without changes starts a task, or a task
+      // ends without a pull request, what was asked before no longer belongs to the next one.
+      updateTab(tabId, (tab) => ({ taskId, ...(taskId === null || tab.changes.length === 0 ? { pullSince: Date.now() - 1 } : {}) }));
+      saveAgents(tabId);
     },
 
     mergePull: async (tabId, title, push) => {

@@ -21,8 +21,12 @@ interface TaskState {
   give: (taskId: string, to: Assignee) => Promise<void>;
   /** The agent's pull request was merged: its task is done. */
   merged: (tabId: string, record: PullRecord) => Promise<void>;
-  /** The agent's changes were thrown away: its task waits again. */
-  released: (tabId: string) => Promise<void>;
+  /** The agent's changes were thrown away, or the user took the task back: it waits again. */
+  released: (tabId: string, note?: string) => Promise<void>;
+  /** Sends the agent its task again, after a run that failed. */
+  retry: (tabId: string) => Promise<void>;
+  /** The agent finished without changing a file and the user says that is the task done. */
+  finished: (tabId: string) => Promise<void>;
 }
 
 function statuses(state: TaskState): { todo: string; working: string; done: string } {
@@ -146,7 +150,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     await get().load();
   },
 
-  released: async (tabId) => {
+  released: async (tabId, note = "The agent's changes were thrown away in AGENTCode.") => {
     const main = useStore.getState();
     const taskId = main.tabs.find((tab) => tab.id === tabId)?.taskId;
     if (!main.projectRoot || !taskId) {
@@ -154,7 +158,38 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     main.setAgentTask(tabId, null);
     try {
-      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).todo, { notes: "The agent's changes were thrown away in AGENTCode." });
+      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).todo, { notes: note });
+    } catch (error) {
+      set({ error: errorText(error) });
+    }
+    await get().load();
+  },
+
+  retry: async (tabId) => {
+    const main = useStore.getState();
+    const taskId = main.tabs.find((tab) => tab.id === tabId)?.taskId;
+    if (!main.projectRoot || !taskId) {
+      return;
+    }
+    set({ error: "" });
+    try {
+      const task = await api.backlogTask(main.projectRoot, taskId);
+      await useStore.getState().sendMessage(tabId, taskPrompt(task));
+    } catch (error) {
+      set({ error: errorText(error) });
+    }
+  },
+
+  finished: async (tabId) => {
+    const main = useStore.getState();
+    const tab = main.tabs.find((candidate) => candidate.id === tabId);
+    if (!main.projectRoot || !tab?.taskId) {
+      return;
+    }
+    const taskId = tab.taskId;
+    main.setAgentTask(tabId, null);
+    try {
+      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).done, { summary: `Done by the agent ${tab.name} in AGENTCode, without changing a file.` });
     } catch (error) {
       set({ error: errorText(error) });
     }

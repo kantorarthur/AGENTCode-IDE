@@ -479,6 +479,21 @@ async fn git_branch(project_root: String) -> Option<String> {
     git::current_branch(&PathBuf::from(project_root)).await
 }
 
+/// Whether agents can work in the project: "ready", "empty" (no commit), "none" (not a git
+/// repository) or "missing" (no git).
+#[tauri::command]
+async fn git_state(project_root: String) -> git::RepositoryState {
+    git::repository_state(&PathBuf::from(project_root)).await
+}
+
+/// Sets the project up for agents: git init, a .gitignore and a first commit. Returns its files.
+#[tauri::command]
+async fn git_set_up(project_root: String, ignore_dirs: Vec<String>) -> Result<usize, String> {
+    let root = PathBuf::from(project_root);
+    log::info!("Setting up git in {}", root.display());
+    git::set_up(&root, &ignore_dirs).await
+}
+
 /// The project's branches, for the branch menu.
 #[tauri::command]
 async fn git_branches(project_root: String) -> Result<Vec<git::Branch>, String> {
@@ -848,6 +863,8 @@ pub fn run() {
             changed_files,
             git_branch,
             git_branches,
+            git_state,
+            git_set_up,
             git_switch_branch,
             terminal_open,
             terminal_write,

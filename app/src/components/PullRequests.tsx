@@ -29,6 +29,25 @@ export function pullTitle(tab: AgentTab): string {
   return line.length > 90 ? `${line.slice(0, 89).trimEnd()}…` : line;
 }
 
+/** Why the agent's last run failed, when it did: it could not start (a model server that is not
+ *  running, a missing key), or it stopped with an error. Null when it worked or is still working. */
+export function lastError(tab: AgentTab): string | null {
+  if (BUSY.has(tab.status)) {
+    return null;
+  }
+  const last = [...tab.messages].reverse().find((message) => message.role === "agent");
+  if (tab.status === "failed") {
+    return (tab.error || last?.text || "The agent stopped with an error.").trim();
+  }
+  return last?.failed ? last.text.trim() : null;
+}
+
+/** Agents given a task that ended without a pull request: the run failed, or it changed no file.
+ *  They stay on the board until the user decides, so a task never just disappears. */
+function withoutPull(tabs: AgentTab[]): AgentTab[] {
+  return tabs.filter((tab) => tab.taskId && !BUSY.has(tab.status) && tab.changes.length === 0);
+}
+
 /** What the agent says it did: the result of the run that just ended, or its last answer in the chat. */
 function pullSummary(tab: AgentTab): string {
   return (tab.resultText.trim() || [...tab.messages].reverse().find((message) => message.role === "agent" && !message.failed)?.text || "").trim();
@@ -139,6 +158,65 @@ function WorkingCard({ tab }: { tab: AgentTab }) {
   );
 }
 
+/** A task whose run failed (red, with the error) or that ended without changing a file. */
+function OutcomeCard({ tab }: { tab: AgentTab }) {
+  const setPulls = useUiStore((state) => state.setPulls);
+  const selectTab = useStore((state) => state.selectTab);
+  const { retry, released, finished } = useTaskStore();
+  const error = lastError(tab);
+  const answer = pullSummary(tab);
+  const openChat = () => {
+    setPulls(null);
+    selectTab(null);
+    selectTab(tab.id);
+  };
+  const button = "label !text-[11px] hover:!text-ink";
+  return (
+    <article
+      aria-label={pullTitle(tab)}
+      className={`flex flex-col gap-1.5 rounded-[7px] border px-3.5 py-3 ${error ? "border-signal-line/55 bg-signal-line/6 shadow-[inset_3px_0_0_var(--color-signal-line)]" : "border-rule bg-raised"}`}
+    >
+      <TaskChip tab={tab} />
+      <span className="text-[14.5px] leading-snug font-semibold">{pullTitle(tab)}</span>
+      <AgentName tab={tab} />
+      {error ? (
+        <>
+          <span className="text-[12.5px] font-semibold text-signal">{tab.status === "stopped" || error === "Stopped." ? "Stopped before it finished" : "The agent failed"}</span>
+          <p className="line-clamp-4 font-[family-name:var(--font-mono)] text-[12px] leading-snug break-words whitespace-pre-wrap text-signal select-text" title={error}>
+            {error}
+          </p>
+        </>
+      ) : (
+        <>
+          <span className="text-[12.5px] font-semibold text-soft">Finished without changing a file</span>
+          {answer && (
+            <p className="line-clamp-4 text-[12.5px] leading-snug text-muted select-text" title={answer}>
+              {answer}
+            </p>
+          )}
+        </>
+      )}
+      <span className="mt-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-1">
+        {error ? (
+          <button className="label !text-[11px] !text-signal hover:underline" onClick={() => void retry(tab.id)}>
+            Try again
+          </button>
+        ) : (
+          <button className="label !text-[11px] !text-signal hover:underline" onClick={() => void finished(tab.id)} title="Moves the task to Done in the backlog">
+            Mark done
+          </button>
+        )}
+        <button className={button} onClick={openChat}>
+          Open chat
+        </button>
+        <button className={button} onClick={() => void released(tab.id, error ? `The agent ${tab.name} failed in AGENTCode: ${error.split("\n")[0]}` : `The agent ${tab.name} finished without changing a file in AGENTCode.`)} title="The task goes back to To do; the agent stays">
+          Back to To do
+        </button>
+      </span>
+    </article>
+  );
+}
+
 function PullCard({ tab }: { tab: AgentTab }) {
   const setPulls = useUiStore((state) => state.setPulls);
   const stage = useReviewStore((state) => reviewStage(tab.id, state));
@@ -159,6 +237,11 @@ function PullCard({ tab }: { tab: AgentTab }) {
         <Checks tab={tab} />
       </span>
       <ReviewLine tab={tab} />
+      {lastError(tab) && (
+        <span className="line-clamp-2 text-[12.5px] text-signal" title={lastError(tab) ?? undefined}>
+          Last run failed: {lastError(tab)}
+        </span>
+      )}
       <span className="font-[family-name:var(--font-mono)] text-[11.5px] text-faint">agentic/{tab.id}</span>
     </button>
   );
@@ -422,6 +505,8 @@ function Board({ history }: { history: PullRecord[] }) {
   const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
   const reviewed = open.filter((tab) => REVIEWED.includes(reviewStage(tab.id, reviewState)));
   const waiting = open.filter((tab) => !reviewed.includes(tab));
+  // Tasks that ended without a pull request wait for the user too; failed ones first.
+  const outcomes = withoutPull(tabs).sort((left, right) => Number(lastError(right) !== null) - Number(lastError(left) !== null));
   // What is wrong comes first.
   reviewed.sort((left, right) => Number(reviewStage(right.id, reviewState) === "problems") - Number(reviewStage(left.id, reviewState) === "problems"));
   return (
@@ -433,8 +518,11 @@ function Board({ history }: { history: PullRecord[] }) {
           <WorkingCard key={tab.id} tab={tab} />
         ))}
       </Column>
-      <Column title="Waiting for review" count={waiting.length}>
-        {waiting.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">When an agent finishes and has changed files, its pull request waits here.</p>}
+      <Column title="Waiting for review" count={waiting.length + outcomes.length}>
+        {waiting.length + outcomes.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">When an agent finishes and has changed files, its pull request waits here.</p>}
+        {outcomes.map((tab) => (
+          <OutcomeCard key={tab.id} tab={tab} />
+        ))}
         {waiting.map((tab) => (
           <PullCard key={tab.id} tab={tab} />
         ))}
@@ -1010,5 +1098,9 @@ export function useWaitingPulls(): { count: number; problems: number } {
   const tabs = useStore((state) => state.tabs);
   const reviewState = useReviewStore((state) => state);
   const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
-  return { count: open.length, problems: open.filter((tab) => reviewStage(tab.id, reviewState) === "problems").length };
+  const outcomes = withoutPull(tabs);
+  return {
+    count: open.length + outcomes.length,
+    problems: open.filter((tab) => reviewStage(tab.id, reviewState) === "problems").length + outcomes.filter((tab) => lastError(tab) !== null).length,
+  };
 }
