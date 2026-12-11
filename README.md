@@ -60,9 +60,15 @@ Language servers that install themselves, Build and Run, a debugger and a termin
 
 From the [latest release](https://github.com/kantorarthur/AGENTCode-IDE/releases/latest):
 
-- **Windows 10 and 11:** `AGENTCode_x.y.z_x64-setup.exe` (or the `.msi`). The installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+- **Windows 10 and 11:** `AGENTCode_x.y.z_x64-setup.exe`. The installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
 - **Linux (x64):** the `.AppImage` (it updates itself), or the `.deb` / `.rpm`.
-- **macOS:** no build yet; it can be [built from source](#build-from-source).
+- **macOS 13 or newer, Apple silicon:** `AGENTCode_x.y.z_aarch64.dmg`, or with [Homebrew](https://brew.sh):
+
+  ```
+  brew install --cask kantorarthur/tap/agentcode
+  ```
+
+  The app is not notarized by Apple yet, so the first time macOS will not open it: go to **System Settings > Privacy & Security** and choose **Open Anyway**. Intel Macs can [build it from source](#build-from-source).
 
 AGENTCode updates itself: when a new version is out, it offers to install it.
 
@@ -209,7 +215,7 @@ Where a technique does not pay off, it is not used: small inputs stay on one thr
 1. Skills for languages other than C++ built in.
 2. Skill buttons that also set up tooling (add a Google Benchmark target and CMake presets).
 3. MSVC sanitizer support (`/fsanitize=address`).
-4. A macOS build, signed and notarized.
+4. The macOS build signed with an Apple Developer ID and notarized, and a build for Intel Macs.
 5. Code-signed Windows installers.
 
 ## License

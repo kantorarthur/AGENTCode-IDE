@@ -1,6 +1,7 @@
-# Pushing a tag such as v0.1.0 builds the Windows and Linux installers, signs the update files
+# Pushing a tag such as v0.1.0 builds the Windows, Linux and macOS installers, signs the update files
 # and puts everything in a draft GitHub release. Check the draft, then publish it: from then on
-# installed copies see the new version (they read releases/latest/download/latest.json).
+# installed copies see the new version (they read releases/latest/download/latest.json), and
+# homebrew.yml points the Homebrew cask at the new macOS disk image.
 #
 # Needs two repository secrets (Settings > Secrets and variables > Actions):
 #   TAURI_SIGNING_PRIVATE_KEY           the private key from `npx tauri signer generate`
@@ -26,6 +27,10 @@ jobs:
           # The oldest supported Ubuntu, so the AppImage and .deb run on older distributions too.
           - name: Linux
             os: ubuntu-22.04
+          # Apple silicon. Signed ad hoc for now (tauri.macos.conf.json): a signature without an Apple
+          # Developer ID, so macOS asks once to allow it. See docs/RELEASING.md to sign and notarize.
+          - name: macOS
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -89,10 +94,25 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: AGENTCode ${{ github.ref_name }}
           releaseBody: |
-            See [CHANGELOG.md](https://github.com/kantorarthur/AGENTCode-IDE/blob/${{ github.ref_name }}/CHANGELOG.md) for what changed.
+            ### Which file do I download?
+
+            | Your system | File |
+            | --- | --- |
+            | Windows 10 or 11 | `AGENTCode_*_x64-setup.exe` |
+            | macOS 13 or newer, Apple silicon | `AGENTCode_*_aarch64.dmg`, or `brew install --cask kantorarthur/tap/agentcode` |
+            | Ubuntu, Debian, Linux Mint, Pop!_OS | `AGENTCode_*_amd64.deb` |
+            | Fedora, RHEL, openSUSE | `AGENTCode-*.x86_64.rpm` |
+            | Any other Linux | `AGENTCode_*_amd64.AppImage` |
 
             **Windows:** the installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose "More info", then "Run anyway".
-            **Linux:** the AppImage updates itself; the .deb and .rpm are updated by downloading the new package.
+            **macOS:** not notarized by Apple yet. The first time, macOS will not open it: go to System Settings > Privacy & Security and choose "Open Anyway".
+            **Linux:** the AppImage updates itself; the .deb and .rpm are updated by installing the new package.
+
+            See [CHANGELOG.md](https://github.com/kantorarthur/AGENTCode-IDE/blob/${{ github.ref_name }}/CHANGELOG.md) for what changed. `latest.json` and the `.app.tar.gz` file are for automatic updates; you don't need to download them.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
+          # The signatures are inside latest.json, which is what installed copies read; the .sig files are not needed.
+          uploadUpdaterSignatures: false
+          # Windows is installed with the setup .exe only (bundle.targets in tauri.conf.json).
+          updaterJsonPreferNsis: true

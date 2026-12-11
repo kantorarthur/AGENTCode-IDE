@@ -28,7 +28,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "deb", "rpm", "appimage", "app", "dmg"],
     "publisher": "Arthur Kantor",
     "copyright": "© 2026 Arthur Kantor",
     "license": "MIT",

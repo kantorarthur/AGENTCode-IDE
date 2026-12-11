@@ -12,8 +12,9 @@ Notes for the maintainer: how a version is released, and what to keep in mind ab
    git push origin v0.2.0
    ```
 
-3. The **Release** workflow (`.github/workflows/release.yml`) builds the Windows installers (`.exe` and `.msi`) and the Linux packages (AppImage, `.deb`, `.rpm`), signs the update files and puts everything in a **draft** release. It stops first if the tag does not match `app/package.json` or the signing key is missing.
-4. Install from the draft on Windows (and Linux if you can), check that it starts and that an agent runs, then press **Publish release**. Only a published release is offered to installed copies: they read `releases/latest/download/latest.json`.
+3. The **Release** workflow (`.github/workflows/release.yml`) builds the Windows installer (`setup.exe`), the Linux packages (AppImage, `.deb`, `.rpm`) and the macOS disk image for Apple silicon (`.dmg`), signs the update files and puts everything in a **draft** release, with a table at the top that says which file is for which system. The update signatures go into `latest.json` only (`uploadUpdaterSignatures: false`), so the release has no `.sig` files. It stops first if the tag does not match `app/package.json` or the signing key is missing.
+4. Install from the draft on Windows (and Linux or a Mac if you can), check that it starts and that an agent runs, then press **Publish release**. Only a published release is offered to installed copies: they read `releases/latest/download/latest.json`.
+5. Publishing starts the **Homebrew** workflow (`.github/workflows/homebrew.yml`): it writes `Casks/agentcode.rb` in [kantorarthur/homebrew-tap](https://github.com/kantorarthur/homebrew-tap) with the new version and the disk image's SHA-256, so `brew install --cask kantorarthur/tap/agentcode` and `brew upgrade` get it. To point the cask at a release again, run the workflow by hand (Actions > Homebrew > Run workflow) with the tag.
 
 The repository must be public for installed copies to see new versions.
 
@@ -23,9 +24,17 @@ Updates are signed with a minisign key. The public key is in `app/src-tauri/taur
 
 Keep a copy of the private key outside the repository. **If it is lost, installed copies can never update again**: a new key means a new public key in the app, which only a manual reinstall brings.
 
+### The Homebrew tap
+
+The Homebrew workflow writes to the separate repository `kantorarthur/homebrew-tap` (Homebrew finds `kantorarthur/tap` there through the `homebrew-` prefix). It needs the repository secret `HOMEBREW_TAP_TOKEN`: a fine-grained personal access token limited to `kantorarthur/homebrew-tap`, with **Contents: Read and write** and nothing else. When it expires, the workflow stops with an error and the cask stays at the last version; make a new token and update the secret.
+
+The official Homebrew repository (`homebrew/cask`) only takes apps that pass macOS Gatekeeper, so AGENTCode can only go there once it is signed with a Developer ID and notarized.
+
 ### Code signing
 
-The installers are not code-signed yet. On Windows, SmartScreen says "Windows protected your PC" until the user chooses "More info", then "Run anyway"; the release notes say so. Signing needs a code-signing certificate (or Azure Trusted Signing) and `bundle.windows` settings in `tauri.conf.json`. A macOS build would need the Apple Developer Program for notarization.
+The installers are not code-signed yet. On Windows, SmartScreen says "Windows protected your PC" until the user chooses "More info", then "Run anyway"; the release notes say so. Signing needs a code-signing certificate (or Azure Trusted Signing) and `bundle.windows` settings in `tauri.conf.json`.
+
+The macOS app is signed ad hoc (`bundle.macOS.signingIdentity` is `"-"` in `app/src-tauri/tauri.macos.conf.json`): Apple silicon only runs signed code, but an ad hoc signature names no developer, so Gatekeeper blocks the first launch until the user chooses Open Anyway in System Settings > Privacy & Security; the release notes and the README say so. To sign and notarize it, join the Apple Developer Program (99 USD a year), create a **Developer ID Application** certificate, and add these repository secrets, passed to the tauri-action step of the macOS job: `APPLE_CERTIFICATE` (the `.p12`, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (the certificate's name, `Developer ID Application: …`), and for notarization an App Store Connect API key: `APPLE_API_ISSUER`, `APPLE_API_KEY` and the `.p8` file through `APPLE_API_KEY_PATH`. Tauri then signs with the Developer ID and notarizes during the build.
 
 ## Providers and their terms
 
@@ -37,7 +46,7 @@ The installers are not code-signed yet. On Windows, SmartScreen says "Windows pr
 
 ## What has been tested
 
-The core on Linux with GCC 13 (also under ASan + UBSan) and Clang 18; the app on Windows. Every push runs the core's tests with GCC, Clang and MSVC, the backend's tests, and the interface suites (`app/tests/ui`) on Linux.
+The core on Linux with GCC 13 (also under ASan + UBSan) and Clang 18; the app on Windows. Every push runs the core's tests with GCC, Clang, MSVC and Apple Clang, the backend's tests on Linux and macOS, and the interface suites (`app/tests/ui`) on Linux.
 
 Verification was run end to end on Linux with passing and failing sample projects in C++, Rust, Python, TypeScript and Go. Java detection is tested, but the Maven run could not download its plugins in the test environment.
 
@@ -58,4 +67,5 @@ Updates were tested with a Linux AppImage built with a test key against a local 
 - a pull request sent to GitHub with `gh`;
 - Backlog.md and the debugger on Windows;
 - the Linux packages from the first release;
+- the macOS app on a real Mac: the window's title bar and buttons, an agent, an update, and `brew install`;
 - installing an update end to end (from one published release to the next).

@@ -8,9 +8,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Hide cards from the Tasks and pull requests board, in every column, to make room. Only the board changes: the backlog task, the agent, its changes and the merge history stay. A column shows how many cards it hid and can show them again; Merged has Hide all. A hidden card comes back by itself when it moves column or its agent runs again.
+- macOS (Apple silicon, macOS 13 or newer): a `.dmg` in every release, updates like on Windows and Linux, and Homebrew: `brew install --cask kantorarthur/tap/agentcode`. It is signed ad hoc, not yet notarized by Apple, so the first launch has to be allowed in System Settings > Privacy & Security.
 
 ### Changed
 
+- Fewer files in a release, with a table at the top that says which one to download: Windows has only the setup `.exe` now (no `.msi`), and the update signatures are only in `latest.json` (no `.sig` files). If you installed 0.1.x from the `.msi`, uninstall it and install the `.exe`.
 - The program is now called `agentcode` (it was `agentic-ide`), for example `/usr/bin/agentcode` on Linux. Settings, agents and keys are kept.
 
 ## [0.1.1]

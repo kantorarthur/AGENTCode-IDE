@@ -1,0 +1,109 @@
+# When a release is published, points the Homebrew cask in kantorarthur/homebrew-tap at the new
+# macOS disk image, so `brew install --cask kantorarthur/tap/agentcode` and `brew upgrade` get it.
+# Drafts do not count: the cask moves only once you publish. Run it by hand (Actions > Homebrew >
+# Run workflow) to point the cask at a release again.
+#
+# Needs a repository secret (Settings > Secrets and variables > Actions):
+#   HOMEBREW_TAP_TOKEN  a fine-grained token with Contents: Read and write on kantorarthur/homebrew-tap only
+name: Homebrew
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v0.1.2
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    name: Cask
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: The token for the tap is set
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::Add the HOMEBREW_TAP_TOKEN secret: a fine-grained token that can write to kantorarthur/homebrew-tap."
+            exit 1
+          fi
+
+      - name: The macOS disk image of the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*_aarch64.dmg' --dir dmg
+          dmg="$(ls dmg)"
+          version="${TAG#v}"
+          if [ "$dmg" != "AGENTCode_${version}_aarch64.dmg" ]; then
+            echo "::error::Expected AGENTCode_${version}_aarch64.dmg in the release, found: ${dmg:-nothing}"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SHA256=$(sha256sum "dmg/$dmg" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Write the cask
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/kantorarthur/homebrew-tap.git" tap
+          cd tap
+          # A new, empty tap has no branch yet.
+          if ! git rev-parse -q --verify HEAD > /dev/null; then
+            git checkout -b main
+          fi
+          mkdir -p Casks
+          cat > Casks/agentcode.rb << CASK
+          cask "agentcode" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/kantorarthur/AGENTCode-IDE/releases/download/v#{version}/AGENTCode_#{version}_aarch64.dmg"
+            name "AGENTCode"
+            desc "Agent-friendly IDE for open-source and paid AI coding agents"
+            homepage "https://github.com/kantorarthur/AGENTCode-IDE"
+
+            # AGENTCode updates itself; brew upgrade still works.
+            auto_updates true
+            depends_on arch: :arm64
+            depends_on macos: ">= :ventura"
+
+            app "AGENTCode.app"
+
+            zap trash: [
+              "~/Library/Application Support/agentic-ide",
+              "~/Library/Application Support/dev.agentic-ide.app",
+              "~/Library/Caches/dev.agentic-ide.app",
+              "~/Library/Logs/dev.agentic-ide.app",
+              "~/Library/Saved Application State/dev.agentic-ide.app.savedState",
+              "~/Library/WebKit/dev.agentic-ide.app",
+            ]
+          end
+          CASK
+          if [ ! -f README.md ]; then
+            cat > README.md << README
+          # Homebrew tap
+
+          \`\`\`
+          brew install --cask kantorarthur/tap/agentcode
+          \`\`\`
+
+          [AGENTCode](https://github.com/kantorarthur/AGENTCode-IDE): an agent-friendly IDE for open-source and paid AI coding agents. The cask is updated by the AGENTCode release workflow.
+          README
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/agentcode.rb README.md
+          if git diff --cached --quiet; then
+            echo "The cask already points at ${TAG}."
+            exit 0
+          fi
+          git commit -m "agentcode ${VERSION}"
+          git push origin HEAD

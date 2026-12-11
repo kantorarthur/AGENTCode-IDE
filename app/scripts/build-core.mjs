@@ -16,7 +16,12 @@ function run(command, args) {
   execFileSync(command, args, { stdio: "inherit" });
 }
 
-run("cmake", ["-S", coreDirectory, "-B", buildDirectory, "-DCMAKE_BUILD_TYPE=Release", "-DAGENTCORE_BUILD_TESTS=OFF", "-DAGENTCORE_BUILD_BENCHMARKS=OFF"]);
+const configure = ["-S", coreDirectory, "-B", buildDirectory, "-DCMAKE_BUILD_TYPE=Release", "-DAGENTCORE_BUILD_TESTS=OFF", "-DAGENTCORE_BUILD_BENCHMARKS=OFF"];
+if (process.platform === "darwin") {
+  // The same oldest macOS as bundle.macOS.minimumSystemVersion in tauri.macos.conf.json.
+  configure.push("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0");
+}
+run("cmake", configure);
 run("cmake", ["--build", buildDirectory, "--config", "Release", "--target", "agentcore", "--parallel"]);
 
 const executableName = isWindows ? "agentcore.exe" : "agentcore";

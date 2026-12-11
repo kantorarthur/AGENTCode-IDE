@@ -130,7 +130,8 @@ export function TopBar() {
   return (
     // The top bar is the window's title bar: drag it to move the window, double-click to maximize.
     // Only the elements marked data-tauri-drag-region drag; buttons stay buttons.
-    <header data-tauri-drag-region className={`relative flex h-[46px] shrink-0 items-center gap-1.5 pl-3.5 text-soft select-none ${ownTitleBar ? "pr-[146px]" : "pr-1.5"}`}>
+    // On macOS the system's close, minimize and zoom buttons sit over its left end (tauri.macos.conf.json).
+    <header data-tauri-drag-region className={`relative flex h-[46px] shrink-0 items-center gap-1.5 text-soft select-none ${ownTitleBar ? "pr-[146px] pl-3.5" : "pr-1.5 pl-[84px]"}`}>
       <div data-tauri-drag-region className="mr-2.5 flex shrink-0 items-center gap-2.5 text-ink [&>svg]:pointer-events-none">
         <Logo />
         <span data-tauri-drag-region className="display text-[15px] leading-none font-semibold tracking-[0.22em] whitespace-nowrap">

@@ -1,5 +1,5 @@
-# Every push and pull request: the C++ core's tests (GCC, Clang and MSVC), the Rust backend's tests
-# and clippy, the interface's type check and build, and the interface suites.
+# Every push and pull request: the C++ core's tests (GCC, Clang, MSVC and Apple Clang), the Rust
+# backend's tests and clippy, the interface's type check and build, and the interface suites.
 name: CI
 
 on:
@@ -31,6 +31,9 @@ jobs:
             cxx: clang++
           - name: MSVC
             os: windows-latest
+            cxx: ""
+          - name: Apple Clang
+            os: macos-latest
             cxx: ""
     runs-on: ${{ matrix.os }}
     steps:
@@ -128,5 +131,37 @@ jobs:
         working-directory: app
         run: npm run build
       - name: Clippy (Windows code paths)
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+  app-macos:
+    name: App (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Core for the app
+        working-directory: app
+        run: npm run build:core
+      - name: Interface type check and build
+        working-directory: app
+        run: npm run build
+      - name: Backend tests
+        working-directory: app/src-tauri
+        run: cargo test
+      - name: Clippy (macOS code paths)
         working-directory: app/src-tauri
         run: cargo clippy --all-targets -- -D warnings
