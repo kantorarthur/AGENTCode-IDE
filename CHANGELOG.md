@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Hide cards from the Tasks and pull requests board, in every column, to make room. Only the board changes: the backlog task, the agent, its changes and the merge history stay. A column shows how many cards it hid and can show them again; Merged has Hide all. A hidden card comes back by itself when it moves column or its agent runs again.
+
+### Changed
+
+- The program is now called `agentcode` (it was `agentic-ide`), for example `/usr/bin/agentcode` on Linux. Settings, agents and keys are kept.
+
 ## [0.1.1]
 
 ### Added

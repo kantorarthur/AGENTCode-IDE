@@ -10,6 +10,7 @@ import { useUiStore } from "../uiStore";
 import { diffLines, type LineDiff } from "../lib/lineDiff";
 import { VerificationPanel } from "./VerificationPanel";
 import { Icon } from "./icons";
+import { agentCardKey, mergedCardKey, taskCardKey, useBoardHidden, useHiddenKeys, type BoardColumn } from "../lib/boardHidden";
 
 // Tasks and pull requests: every agent that changed something has a pull request, its branch
 // agentic/<tab id> with what it changed since its last accepted state. The board shows them by
@@ -101,7 +102,14 @@ function Checks({ tab }: { tab: AgentTab }) {
   return <span className="truncate text-[13px] text-ok">✓ {names.length > 0 ? names.join(", ") : "checked"}</span>;
 }
 
-function Column({ title, count, children, hint, action }: { title: string; count: number; children: ReactNode; hint?: string; action?: ReactNode }) {
+/** The cards a column hid: how many, and whether they are shown (faded) for now. */
+interface HiddenCards {
+  count: number;
+  showing: boolean;
+  toggle: () => void;
+}
+
+function Column({ title, count, children, hint, action, hidden }: { title: string; count: number; children: ReactNode; hint?: string; action?: ReactNode; hidden?: HiddenCards }) {
   return (
     <section aria-label={title} className="flex min-h-0 min-w-0 flex-col rounded-[9px] border border-rule bg-paper">
       <h2 className="flex shrink-0 items-center gap-2 border-b border-rule px-3.5 py-2.5 text-[14px] font-semibold">
@@ -109,11 +117,66 @@ function Column({ title, count, children, hint, action }: { title: string; count
         <span className="font-[family-name:var(--font-mono)] text-[12px] font-normal text-faint">{count}</span>
         <span className="flex-1" />
         {hint && <span className="text-[12px] font-normal text-faint">{hint}</span>}
+        {hidden && hidden.count > 0 && (
+          <button className="text-action !text-[11px]" onClick={hidden.toggle} title={hidden.showing ? "Take the hidden cards off the board again" : "Show the cards you hid in this column"}>
+            {hidden.showing ? "Hide again" : `Show ${hidden.count} hidden`}
+          </button>
+        )}
         {action}
       </h2>
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">{children}</div>
     </section>
   );
+}
+
+/** A card that can be taken off the board. Hiding changes nothing else: the backlog task, the agent,
+ *  its branch and the merge history stay. Shown faded, with Show, while its column shows hidden cards. */
+function Hideable({ cardKey, title, isHidden, children }: { cardKey: string; title: string; isHidden: boolean; children: ReactNode }) {
+  const projectRoot = useStore((state) => state.projectRoot);
+  const hide = useBoardHidden((state) => state.hide);
+  const show = useBoardHidden((state) => state.show);
+  if (!projectRoot) {
+    return <>{children}</>;
+  }
+  return (
+    <div className={`group relative flex flex-col ${isHidden ? "opacity-55" : ""}`}>
+      {children}
+      {isHidden ? (
+        <button aria-label={`Show ${title} on the board`} title="Put it back on the board" onClick={() => show(projectRoot, [cardKey])} className="label absolute top-2.5 right-2.5 rounded-[4px] bg-raised px-1.5 py-0.5 !text-[11px] hover:!text-ink">
+          Show
+        </button>
+      ) : (
+        <button
+          aria-label={`Hide ${title}`}
+          title="Hide from the board: the task, the agent and its changes stay"
+          onClick={() => hide(projectRoot, [cardKey])}
+          className="absolute top-2 right-2 grid h-6 w-6 place-items-center rounded-[4px] bg-raised text-faint opacity-0 group-hover:opacity-100 hover:bg-sunk hover:text-ink focus-visible:opacity-100"
+        >
+          <Icon name="close" size={13} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Every card of a column is hidden: say so, instead of leaving it looking empty. */
+function AllHidden({ count }: { count: number }) {
+  return <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">{count === 1 ? "The card here is hidden." : `All ${count} cards here are hidden.`}</p>;
+}
+
+/** The cards of a column: the shown ones, then the hidden ones while the column shows them. */
+function hideableCards<T>(items: T[], hiddenKeys: Set<string>, showing: boolean, keyOf: (item: T) => string, titleOf: (item: T) => string, render: (item: T) => ReactNode): { cards: ReactNode[]; hidden: number } {
+  const visible = items.filter((item) => !hiddenKeys.has(keyOf(item)));
+  const hidden = items.filter((item) => hiddenKeys.has(keyOf(item)));
+  const cards = [...visible, ...(showing ? hidden : [])].map((item) => {
+    const key = keyOf(item);
+    return (
+      <Hideable key={key} cardKey={key} title={titleOf(item)} isHidden={hiddenKeys.has(key)}>
+        {render(item)}
+      </Hideable>
+    );
+  });
+  return { cards, hidden: hidden.length };
 }
 
 /** The Backlog.md task an agent was given, on its cards. */
@@ -466,11 +529,21 @@ function TodoColumn() {
   const install = useTaskStore((state) => state.install);
   const setUp = useTaskStore((state) => state.setUp);
   const [adding, setAdding] = useState(false);
+  const [showingHidden, setShowingHidden] = useState(false);
+  const projectRoot = useStore((state) => state.projectRoot);
+  const hiddenKeys = useHiddenKeys(projectRoot);
   const taken = new Set(tabs.map((tab) => tab.taskId).filter((id): id is string => !!id));
   const shown = openTasks({ status, tasks }, taken);
   const ready = status?.installed && status.initialized;
+  const firstStatus = status?.statuses[0] ?? "To Do";
+  const { cards, hidden } = hideableCards(shown, hiddenKeys, showingHidden, (task) => taskCardKey(task.id), (task) => task.title, (task) => <TaskCard task={task} firstStatus={firstStatus} />);
   return (
-    <Column title="To do" count={shown.length} action={ready ? <button className="text-action !text-[11px]" onClick={() => setAdding(true)}>+ New task</button> : undefined}>
+    <Column
+      title="To do"
+      count={shown.length - hidden}
+      hidden={ready ? { count: hidden, showing: showingHidden, toggle: () => setShowingHidden(!showingHidden) } : undefined}
+      action={ready ? <button className="text-action !text-[11px]" onClick={() => setAdding(true)}>+ New task</button> : undefined}
+    >
       {error && <p role="alert" className="px-1.5 text-[13px] leading-relaxed text-signal">{error}</p>}
       {status && !status.installed && (
         <div className="flex flex-col items-start gap-2.5 px-1.5 py-1 text-[13px] leading-relaxed text-muted">
@@ -490,7 +563,8 @@ function TodoColumn() {
         </div>
       )}
       {ready && shown.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Nothing to do. Add a task, then give it to an agent.</p>}
-      {ready && shown.map((task) => <TaskCard key={task.id} task={task} firstStatus={status.statuses[0] ?? "To Do"} />)}
+      {ready && shown.length > 0 && hidden === shown.length && !showingHidden && <AllHidden count={hidden} />}
+      {ready && cards}
       {adding && <NewTask onClose={() => setAdding(false)} />}
     </Column>
   );
@@ -500,7 +574,12 @@ const REVIEWED: ReviewStage[] = ["problems", "looksRight"];
 
 function Board({ history }: { history: PullRecord[] }) {
   const tabs = useStore((state) => state.tabs);
+  const projectRoot = useStore((state) => state.projectRoot);
   const reviewState = useReviewStore((state) => state);
+  const hiddenKeys = useHiddenKeys(projectRoot);
+  const hide = useBoardHidden((state) => state.hide);
+  const [showing, setShowing] = useState<Partial<Record<BoardColumn, boolean>>>({});
+  const hiddenOf = (column: BoardColumn, count: number): HiddenCards => ({ count, showing: !!showing[column], toggle: () => setShowing((current) => ({ ...current, [column]: !current[column] })) });
   const working = tabs.filter((tab) => BUSY.has(tab.status));
   const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
   const reviewed = open.filter((tab) => REVIEWED.includes(reviewStage(tab.id, reviewState)));
@@ -509,35 +588,47 @@ function Board({ history }: { history: PullRecord[] }) {
   const outcomes = withoutPull(tabs).sort((left, right) => Number(lastError(right) !== null) - Number(lastError(left) !== null));
   // What is wrong comes first.
   reviewed.sort((left, right) => Number(reviewStage(right.id, reviewState) === "problems") - Number(reviewStage(left.id, reviewState) === "problems"));
+
+  const workingCards = hideableCards(working, hiddenKeys, !!showing.working, (tab) => agentCardKey("working", tab), pullTitle, (tab) => <WorkingCard tab={tab} />);
+  // Outcome cards and pull requests share the column, so they show and hide together.
+  const waitingItems = [...outcomes.map((tab) => ({ tab, outcome: true })), ...waiting.map((tab) => ({ tab, outcome: false }))];
+  const waitingCards = hideableCards(waitingItems, hiddenKeys, !!showing.waiting, (item) => agentCardKey("waiting", item.tab), (item) => pullTitle(item.tab), (item) => (item.outcome ? <OutcomeCard tab={item.tab} /> : <PullCard tab={item.tab} />));
+  const reviewedCards = hideableCards(reviewed, hiddenKeys, !!showing.reviewed, (tab) => agentCardKey("reviewed", tab), pullTitle, (tab) => <PullCard tab={tab} />);
+  const mergedCards = hideableCards(history, hiddenKeys, !!showing.merged, mergedCardKey, (record) => record.title, (record) => <MergedCard record={record} />);
+  const mergedShown = history.filter((record) => !hiddenKeys.has(mergedCardKey(record)));
   return (
     <div className="grid min-h-0 flex-1 grid-cols-5 gap-3">
       <TodoColumn />
-      <Column title="Agent working" count={working.length}>
+      <Column title="Agent working" count={working.length - workingCards.hidden} hidden={hiddenOf("working", workingCards.hidden)}>
         {working.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">No agent is working now.</p>}
-        {working.map((tab) => (
-          <WorkingCard key={tab.id} tab={tab} />
-        ))}
+        {working.length > 0 && workingCards.hidden === working.length && !showing.working && <AllHidden count={working.length} />}
+        {workingCards.cards}
       </Column>
-      <Column title="Waiting for review" count={waiting.length + outcomes.length}>
-        {waiting.length + outcomes.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">When an agent finishes and has changed files, its pull request waits here.</p>}
-        {outcomes.map((tab) => (
-          <OutcomeCard key={tab.id} tab={tab} />
-        ))}
-        {waiting.map((tab) => (
-          <PullCard key={tab.id} tab={tab} />
-        ))}
+      <Column title="Waiting for review" count={waitingItems.length - waitingCards.hidden} hidden={hiddenOf("waiting", waitingCards.hidden)}>
+        {waitingItems.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">When an agent finishes and has changed files, its pull request waits here.</p>}
+        {waitingItems.length > 0 && waitingCards.hidden === waitingItems.length && !showing.waiting && <AllHidden count={waitingItems.length} />}
+        {waitingCards.cards}
       </Column>
-      <Column title="Reviewed" count={reviewed.length}>
+      <Column title="Reviewed" count={reviewed.length - reviewedCards.hidden} hidden={hiddenOf("reviewed", reviewedCards.hidden)}>
         {reviewed.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Ask an agent to review a pull request: what it finds shows here, wrong in red.</p>}
-        {reviewed.map((tab) => (
-          <PullCard key={tab.id} tab={tab} />
-        ))}
+        {reviewed.length > 0 && reviewedCards.hidden === reviewed.length && !showing.reviewed && <AllHidden count={reviewed.length} />}
+        {reviewedCards.cards}
       </Column>
-      <Column title="Merged" count={history.length}>
+      <Column
+        title="Merged"
+        count={history.length - mergedCards.hidden}
+        hidden={hiddenOf("merged", mergedCards.hidden)}
+        action={
+          projectRoot && mergedShown.length > 1 ? (
+            <button className="text-action !text-[11px]" title="Hide every merged card; the merge history stays" onClick={() => hide(projectRoot, mergedShown.map(mergedCardKey))}>
+              Hide all
+            </button>
+          ) : undefined
+        }
+      >
         {history.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Nothing merged yet.</p>}
-        {history.map((record) => (
-          <MergedCard key={`${record.tabId}-${record.at}`} record={record} />
-        ))}
+        {history.length > 0 && mergedCards.hidden === history.length && !showing.merged && <AllHidden count={history.length} />}
+        {mergedCards.cards}
       </Column>
     </div>
   );
@@ -1096,9 +1187,12 @@ export function PullRequests() {
 /** How many pull requests wait, for the button in the title bar. */
 export function useWaitingPulls(): { count: number; problems: number } {
   const tabs = useStore((state) => state.tabs);
+  const projectRoot = useStore((state) => state.projectRoot);
   const reviewState = useReviewStore((state) => state);
-  const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
-  const outcomes = withoutPull(tabs);
+  const hiddenKeys = useHiddenKeys(projectRoot);
+  // Cards hidden from the board are not counted either.
+  const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0 && !hiddenKeys.has(agentCardKey(REVIEWED.includes(reviewStage(tab.id, reviewState)) ? "reviewed" : "waiting", tab)));
+  const outcomes = withoutPull(tabs).filter((tab) => !hiddenKeys.has(agentCardKey("waiting", tab)));
   return {
     count: open.length + outcomes.length,
     problems: open.filter((tab) => reviewStage(tab.id, reviewState) === "problems").length + outcomes.filter((tab) => lastError(tab) !== null).length,

@@ -63,7 +63,7 @@ with sync_playwright() as p:
     check("not reviewed shown", "Not reviewed yet" in waiting.inner_text())
 
     # Ask Reviewer to review Optimizer's pull request.
-    waiting.get_by_role("button", name="Changes by Optimizer").click(); page.wait_for_timeout(500)
+    waiting.get_by_role("button", name="Changes by Optimizer", exact=True).click(); page.wait_for_timeout(500)
     review_panel = page.get_by_role("region", name="Review")
     check("detail offers a review", "Not reviewed yet" in review_panel.inner_text())
     review_panel.get_by_role("button", name="Ask for a review").click(); page.wait_for_timeout(200)
@@ -107,7 +107,7 @@ with sync_playwright() as p:
 
     # On the board: Reviewer's own PR asks for a review; a failure is shown.
     page.evaluate("window.__reviewFails = true")
-    page.get_by_role("region", name="Waiting for review").get_by_role("button", name="Check the matching engine for races and missed fills.").click(); page.wait_for_timeout(400)
+    page.get_by_role("region", name="Waiting for review").get_by_role("button", name="Check the matching engine for races and missed fills.", exact=True).click(); page.wait_for_timeout(400)
     page.get_by_role("region", name="Review").get_by_role("button", name="Ask for a review").click(); page.wait_for_timeout(200)
     page.get_by_role("menu").get_by_role("menuitem", name="Haiku 5.5 API key").click(); page.wait_for_timeout(900)
     started = page.evaluate("window.__reviewStarts.at(-1)")
@@ -123,8 +123,8 @@ with sync_playwright() as p:
     check("confirmation warns about the open problem", "The review says something is wrong (1 problem not resolved)." in dialog.inner_text() and dialog.get_by_role("button", name="Merge and push anyway").count() == 1)
     dialog.get_by_role("button", name="Cancel").click()
     page.get_by_role("button", name="Tasks and pull requests", exact=True).first.click(); page.wait_for_timeout(500)
-    red = page.get_by_role("region", name="Reviewed").get_by_role("button", name="Check the matching engine for races and missed fills.")
-    check("a message from a review does not become the title", page.get_by_role("region", name="Reviewed").get_by_role("button", name="Changes by Optimizer").count() + page.get_by_role("region", name="Waiting for review").get_by_role("button", name="Changes by Optimizer").count() == 1)
+    red = page.get_by_role("region", name="Reviewed").get_by_role("button", name="Check the matching engine for races and missed fills.", exact=True)
+    check("a message from a review does not become the title", page.get_by_role("region", name="Reviewed").get_by_role("button", name="Changes by Optimizer", exact=True).count() + page.get_by_role("region", name="Waiting for review").get_by_role("button", name="Changes by Optimizer", exact=True).count() == 1)
     check("red card in Reviewed with the problem", red.count() == 1 and "Something is wrong" in red.inner_text() and "When two orders have the same price" in red.inner_text())
     badge = header.get_by_label("waiting, 1 with problems", exact=False)
     check("title bar count turns red", badge.count() == 1)

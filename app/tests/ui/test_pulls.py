@@ -61,7 +61,7 @@ with sync_playwright() as p:
     page.screenshot(path=f"{SHOTS}/pulls_board_{theme}.png")
 
     # Open one: code on the left, what it is about on the right.
-    waiting.get_by_role("button", name="Check the matching engine for races and missed fills.").click(); page.wait_for_timeout(500)
+    waiting.get_by_role("button", name="Check the matching engine for races and missed fills.", exact=True).click(); page.wait_for_timeout(500)
     code = page.get_by_label("Code")
     about = page.get_by_label("About this pull request")
     check("code of every file on the left", "src/matching.cpp" in code.inner_text() and "tests/test_matching.cpp" in code.inner_text() and "new file" in code.inner_text().lower())
@@ -101,7 +101,7 @@ with sync_playwright() as p:
     check("count went down", "3" in button.inner_text())
 
     # GitHub: push the branch and open the page.
-    waiting.get_by_role("button", name="ASan on every test, fix what it finds.").click(); page.wait_for_timeout(300)
+    waiting.get_by_role("button", name="ASan on every test, fix what it finds.", exact=True).click(); page.wait_for_timeout(300)
     screen.get_by_role("button", name="Merge and push").click(); page.wait_for_timeout(200)
     page.get_by_role("dialog").get_by_role("checkbox").check()
     page.get_by_role("dialog").get_by_role("button", name="Push and open").click(); page.wait_for_timeout(800)

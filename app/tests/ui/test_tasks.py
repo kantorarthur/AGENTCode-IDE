@@ -96,7 +96,7 @@ with sync_playwright() as p:
 
     # Its pull request carries the task; merging it finishes the task.
     waiting = page.get_by_role("region", name="Waiting for review")
-    card = waiting.get_by_role("button", name="Add stop-loss orders")
+    card = waiting.get_by_role("button", name="Add stop-loss orders", exact=True)
     check("pull request titled by the task, with its id", card.count() == 1 and "TASK-7" in card.inner_text())
     card.click(); page.wait_for_timeout(400)
     page.get_by_role("main", name="Tasks and pull requests").get_by_role("button", name="Merge into main").click(); page.wait_for_timeout(200)

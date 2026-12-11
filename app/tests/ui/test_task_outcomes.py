@@ -72,7 +72,7 @@ with sync_playwright() as p:
     check("try again sends the task again", len(page.evaluate("window.__starts")) == 2 and "Add stop-loss orders" in page.evaluate("window.__starts.at(-1).prompt") and card.count() == 1)
     page.evaluate("window.__serverDown = false; window.__changesNext = true")
     card.get_by_role("button", name="Try again").click(); page.wait_for_timeout(1600)
-    pull = waiting.get_by_role("button", name="Add stop-loss orders")
+    pull = waiting.get_by_role("button", name="Add stop-loss orders", exact=True)
     check("once it works, its pull request waits for review", pull.count() == 1 and card.count() == 0)
     check("no failed line on it any more", "Last run failed" not in pull.inner_text())
 
