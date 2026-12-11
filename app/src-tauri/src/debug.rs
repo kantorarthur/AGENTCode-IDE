@@ -67,7 +67,7 @@ struct Session {
     run_id: u64,
     adapter: String,
     root: PathBuf,
-    /// `root` through no symbolic link: the path the compiler wrote into the program.
+    /// `root` through no symbolic link: a compiler can write either into the program.
     real_root: PathBuf,
     writer: mpsc::UnboundedSender<Value>,
     pending: Mutex<Pending>,
@@ -142,13 +142,14 @@ async fn plan_adapter(target: &DebugTarget, session_id: u64) -> Result<Result<Ad
                 let Some(path) = crate::toolchain::find_tool("lldb-dap") else { continue };
                 let program = crate::verify::resolve_program(&target.program, &target.cwd).ok_or_else(|| format!("The program to debug was not found: {}", target.program))?;
                 let env: Vec<String> = target.env.iter().map(|(key, value)| format!("{key}={value}")).collect();
+                // runInTerminal (the program started here, with the Output panel's input) needs
+                // POSIX; on Windows lldb-dap starts it and only its output reaches the panel.
+                let launch = json!({ "program": program, "args": target.args, "cwd": target.cwd, "env": env, "runInTerminal": cfg!(unix) });
                 return Ok(Ok(AdapterPlan {
                     name: name.clone(),
                     command: vec![path.to_string_lossy().into_owned()],
                     tcp: false,
-                    // runInTerminal (the program started here, with the Output panel's input) needs
-                    // POSIX; on Windows lldb-dap starts it and only its output reaches the panel.
-                    launch: json!({ "program": program, "args": target.args, "cwd": target.cwd, "env": env, "runInTerminal": cfg!(unix) }),
+                    launch,
                     fifo: None,
                     launch_first: false,
                 }));
@@ -674,8 +675,7 @@ impl DebugManager {
     /// Breakpoints of one file changed while debugging.
     pub async fn set_breakpoints(&self, path: &str, breakpoints: Vec<Value>) -> Result<Value, String> {
         let session = self.current().await.ok_or("Nothing is being debugged")?;
-        let absolute = session.real_root.join(path);
-        session.request("setBreakpoints", json!({ "source": { "path": absolute }, "breakpoints": breakpoints }), REQUEST_TIMEOUT).await
+        set_file_breakpoints(&session, path, &Value::from(breakpoints)).await
     }
 
     /// A line typed in the Output panel, for the program. False when the debugger cannot pass it on.
@@ -770,7 +770,7 @@ async fn configure(session: &Arc<Session>, plan: &AdapterPlan, target: &DebugTar
     if early.is_some() && tokio::time::timeout(INITIALIZED_TIMEOUT, &mut initialized).await.is_err() {
         return Err(format!("{} did not get ready", plan.name));
     }
-    set_all_breakpoints(session, &session.real_root, &breakpoints).await;
+    set_all_breakpoints(session, &breakpoints).await;
     if capabilities["exceptionBreakpointFilters"].is_array() {
         let _ = session.request("setExceptionBreakpoints", json!({ "filters": [] }), REQUEST_TIMEOUT).await;
     }
@@ -782,9 +782,10 @@ async fn configure(session: &Arc<Session>, plan: &AdapterPlan, target: &DebugTar
     Ok(())
 }
 
-/// The folder as the compiler writes it into the program, through no symbolic link: macOS keeps
-/// temporary folders behind /var -> /private/var, and a project can be opened through a link.
-/// Debuggers match breakpoints by that path. Windows paths stay as they are (no \\?\ prefix).
+/// The folder through no symbolic link. macOS keeps temporary folders behind /var -> /private/var,
+/// and a project can be opened through a link. A compiler writes the real folder into the program
+/// when it is given a file's relative name, and the linked one when given its full path (as CMake
+/// does). Windows paths stay as they are (no \\?\ prefix).
 fn real_path(path: &Path) -> PathBuf {
     if cfg!(windows) {
         return path.to_path_buf();
@@ -809,10 +810,36 @@ fn frames_in_project_terms(mut body: Value, root: &Path, real_root: &Path) -> Va
     body
 }
 
-async fn set_all_breakpoints(session: &Arc<Session>, root: &Path, breakpoints: &HashMap<String, Vec<Value>>) {
+/// The breakpoints of one file (`path` is relative to the project). Through a linked project folder,
+/// lldb-dap only matches the path the compiler wrote, which can be either: the breakpoints are set
+/// under both, and each answer is the one that took. GDB matches both paths by itself.
+async fn set_file_breakpoints(session: &Session, path: &str, list: &Value) -> Result<Value, String> {
+    let request = |folder: &Path| json!({ "source": { "path": folder.join(path) }, "breakpoints": list });
+    let body = session.request("setBreakpoints", request(&session.root), REQUEST_TIMEOUT).await?;
+    if session.real_root == session.root || session.adapter != "lldb-dap" {
+        return Ok(body);
+    }
+    let real = session.request("setBreakpoints", request(&session.real_root), REQUEST_TIMEOUT).await?;
+    Ok(either_verified(body, &real))
+}
+
+/// For each breakpoint, the answer under the project's path, or the one under its real path when
+/// only that one was placed.
+fn either_verified(mut body: Value, real: &Value) -> Value {
+    if let Some(list) = body["breakpoints"].as_array_mut() {
+        for (index, breakpoint) in list.iter_mut().enumerate() {
+            let other = &real["breakpoints"][index];
+            if breakpoint["verified"] != true && other["verified"] == true {
+                *breakpoint = other.clone();
+            }
+        }
+    }
+    body
+}
+
+async fn set_all_breakpoints(session: &Arc<Session>, breakpoints: &HashMap<String, Vec<Value>>) {
     for (path, list) in breakpoints {
-        let absolute = root.join(path);
-        let result = session.request("setBreakpoints", json!({ "source": { "path": absolute }, "breakpoints": list }), REQUEST_TIMEOUT).await;
+        let result = set_file_breakpoints(session, path, &Value::from(list.clone())).await;
         if let Ok(body) = result {
             session.emit("debug-event", json!({ "event": "breakpoints", "body": { "path": path, "breakpoints": body["breakpoints"] } }));
         }
@@ -872,6 +899,14 @@ mod tests {
     }
 
     #[test]
+    fn the_breakpoint_that_took_is_the_answer() {
+        let body = json!({ "breakpoints": [{ "id": 1, "verified": false }, { "id": 2, "verified": true }, { "id": 3, "verified": false }] });
+        let real = json!({ "breakpoints": [{ "id": 4, "verified": true }, { "id": 5, "verified": false }, { "id": 6, "verified": false }] });
+        let ids: Vec<Value> = either_verified(body, &real)["breakpoints"].as_array().unwrap().iter().map(|breakpoint| breakpoint["id"].clone()).collect();
+        assert_eq!(ids, vec![json!(4), json!(2), json!(3)]);
+    }
+
+    #[test]
     fn gdb_versions_are_read() {
         assert_eq!(gdb_major("GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1\nCopyright"), Some(15));
         assert_eq!(gdb_major("GNU gdb (GDB) 13.2"), Some(13));
@@ -911,20 +946,39 @@ mod tests {
         }
     }
 
+    /// Where the program was built. Linked: the project is opened through a symbolic link, as
+    /// macOS does with its temporary folders (/var -> /private/var). The compiler then writes the
+    /// real folder when it is given a relative file name, and the linked one when it is given the
+    /// file's full path through the link (as the CMake build of a single file does).
+    #[derive(Clone, Copy, PartialEq)]
+    enum Layout {
+        Plain,
+        LinkedRelative,
+        LinkedFullPath,
+    }
+
     /// The whole loop with a real debugger: stop at a breakpoint inside sum() after typing the
-    /// input, read the stack and a variable, step, continue to the end. `linked`: the project is
-    /// opened through a symbolic link, as macOS does with its temporary folders (/var -> /private/var).
-    async fn debug_a_cpp_program(adapter: &str, linked: bool) {
-        let Some(compiled) = compile(if linked { "linked" } else { adapter }) else { return };
-        let folder = if linked {
+    /// input, read the stack and a variable, step, continue to the end.
+    async fn debug_a_cpp_program(adapter: &str, layout: Layout) {
+        let name = match layout {
+            Layout::Plain => adapter.to_string(),
+            Layout::LinkedRelative => format!("{adapter}_relative"),
+            Layout::LinkedFullPath => format!("{adapter}_full"),
+        };
+        let Some(compiled) = compile(&name) else { return };
+        let folder = if layout == Layout::Plain {
+            compiled.clone()
+        } else {
             let link = compiled.with_extension("link");
             let _ = std::fs::remove_file(&link);
             #[cfg(unix)]
             std::os::unix::fs::symlink(&compiled, &link).unwrap();
             link
-        } else {
-            compiled.clone()
         };
+        if layout == Layout::LinkedFullPath {
+            let status = std::process::Command::new("c++").args(["-g", "-O0", "-o", "main"]).arg(folder.join("main.cpp")).current_dir(&folder).status().unwrap();
+            assert!(status.success());
+        }
         let manager = DebugManager::default();
         let recorder = Arc::new(Recorder::default());
         let breakpoints = HashMap::from([("main.cpp".to_string(), vec![json!({ "line": 8 })])]);
@@ -962,7 +1016,7 @@ mod tests {
         assert!(recorder.output().contains("result 11"), "the typed 5 reached the program: {}", recorder.output());
         assert!(recorder.wait_for(|event, payload| event == "debug-status" && payload["state"] == "ended", 5).await.is_some());
         assert!(!manager.active().await);
-        if linked {
+        if layout != Layout::Plain {
             let _ = std::fs::remove_file(&folder);
         }
         let _ = std::fs::remove_dir_all(compiled);
@@ -973,7 +1027,7 @@ mod tests {
         if crate::toolchain::find_tool("lldb-dap").is_none() {
             return;
         }
-        debug_a_cpp_program("lldb-dap", false).await;
+        debug_a_cpp_program("lldb-dap", Layout::Plain).await;
     }
 
     #[cfg(unix)]
@@ -982,7 +1036,18 @@ mod tests {
         if crate::toolchain::find_tool("lldb-dap").is_none() {
             return;
         }
-        debug_a_cpp_program("lldb-dap", true).await;
+        debug_a_cpp_program("lldb-dap", Layout::LinkedRelative).await;
+        debug_a_cpp_program("lldb-dap", Layout::LinkedFullPath).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gdb_debugs_a_project_opened_through_a_link() {
+        if crate::toolchain::find_tool("gdb").is_none() {
+            return;
+        }
+        debug_a_cpp_program("gdb", Layout::LinkedRelative).await;
+        debug_a_cpp_program("gdb", Layout::LinkedFullPath).await;
     }
 
     #[tokio::test]
@@ -990,7 +1055,7 @@ mod tests {
         if crate::toolchain::find_tool("gdb").is_none() || cfg!(windows) {
             return;
         }
-        debug_a_cpp_program("gdb", false).await;
+        debug_a_cpp_program("gdb", Layout::Plain).await;
     }
 
     #[tokio::test]
