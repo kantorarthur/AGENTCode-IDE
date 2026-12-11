@@ -134,7 +134,7 @@ async fn user_python() -> Option<PathBuf> {
 }
 
 /// The first of the profile's debuggers that is installed, with its launch request.
-async fn plan_adapter(target: &DebugTarget, session_id: u64) -> Result<Result<AdapterPlan, (String, String, bool)>, String> {
+async fn plan_adapter(target: &DebugTarget) -> Result<Result<AdapterPlan, (String, String, bool)>, String> {
     let env_object: serde_json::Map<String, Value> = target.env.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect();
     for name in &target.adapters {
         match name.as_str() {
@@ -167,7 +167,9 @@ async fn plan_adapter(target: &DebugTarget, session_id: u64) -> Result<Result<Ad
                     // The program would otherwise read GDB's own input, which carries the protocol,
                     // and its output would reach the Output panel only line by line (a prompt
                     // without a newline would stay hidden): it uses named pipes instead.
-                    let folder = std::env::temp_dir().join(format!("agentic-debug-{}-{session_id}", std::process::id()));
+                    // Its own folder, also when several sessions run at once (the tests do).
+                    static FOLDERS: AtomicU64 = AtomicU64::new(0);
+                    let folder = std::env::temp_dir().join(format!("agentic-debug-{}-{}", std::process::id(), FOLDERS.fetch_add(1, Ordering::Relaxed)));
                     let _ = std::fs::remove_dir_all(&folder);
                     let made = std::fs::create_dir_all(&folder).is_ok()
                         && std::process::Command::new("mkfifo").args(["in", "out", "err"]).current_dir(&folder).status().is_ok_and(|status| status.success());
@@ -528,7 +530,7 @@ impl DebugManager {
     pub async fn start(&self, events: Arc<dyn RunEvents>, target: DebugTarget, breakpoints: HashMap<String, Vec<Value>>) -> Result<Started, String> {
         self.stop().await;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let plan = match plan_adapter(&target, id).await? {
+        let plan = match plan_adapter(&target).await? {
             Ok(plan) => plan,
             Err((tool, hint, installable)) => return Ok(Started::Missing { tool, hint, installable }),
         };
@@ -951,6 +953,7 @@ mod tests {
     /// real folder when it is given a relative file name, and the linked one when it is given the
     /// file's full path through the link (as the CMake build of a single file does).
     #[derive(Clone, Copy, PartialEq)]
+    #[cfg_attr(windows, allow(dead_code))]
     enum Layout {
         Plain,
         LinkedRelative,
