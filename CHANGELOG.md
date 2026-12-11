@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.2]
+
 ### Added
 
 - Hide cards from the Tasks and pull requests board, in every column, to make room. Only the board changes: the backlog task, the agent, its changes and the merge history stay. A column shows how many cards it hid and can show them again; Merged has Hide all. A hidden card comes back by itself when it moves column or its agent runs again.
@@ -64,6 +66,7 @@ The first public release, for Windows and Linux.
 - Automatic updates from GitHub Releases, signed.
 - A log file to attach to bug reports (Settings > About > Open log folder).
 
-[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kantorarthur/AGENTCode-IDE/releases/tag/v0.1.0
