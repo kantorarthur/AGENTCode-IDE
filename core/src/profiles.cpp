@@ -274,6 +274,25 @@ bool anyFileMatches(const fs::path& directory, const std::vector<std::string>& n
     return std::ranges::any_of(names, [&](const std::string& name) { return fileMatches(directory, name); });
 }
 
+// How a piece that starts inside the text is searched: '^' matches only at the start of the text,
+// never at a piece's start, and '\b' sees the character before the piece.
+std::regex_constants::match_flag_type pieceFlags([[maybe_unused]] const std::string& text, size_t start)
+{
+    if(start == 0)
+        return std::regex_constants::match_default;
+#if defined(_LIBCPP_VERSION)
+    // libc++ (macOS) still lets '^' match at the start of the range with match_prev_avail, so it is
+    // told directly: not the start of a line, and not the start of a word after a word character.
+    const unsigned char before = static_cast<unsigned char>(text[start - 1]);
+    const bool afterWord = std::isalnum(before) || before == '_';
+    return afterWord ? std::regex_constants::match_not_bol | std::regex_constants::match_not_bow : std::regex_constants::match_not_bol;
+#else
+    // libstdc++ and MSVC look at the character before the piece. (libstdc++ applies match_not_bow
+    // to every place it tries, so the libc++ way would miss a '\b' later in the piece.)
+    return std::regex_constants::match_prev_avail;
+#endif
+}
+
 // The first capture of the first match. std::regex goes one call deeper for every character that a
 // '\s*' takes, so a file with a very long run of spaces would end the process with a stack overflow:
 // the text is searched in overlapping pieces. A version rule matches a few words, far less than one.
@@ -287,8 +306,7 @@ std::optional<std::string> firstCapture(const std::string& text, const std::stri
         for(size_t start = 0; start == 0 || start + step < text.size(); start += step)
         {
             const size_t end = std::min(text.size(), start + pieceSize);
-            // '^' must see what comes before the piece.
-            const auto flags = start == 0 ? std::regex_constants::match_default : std::regex_constants::match_prev_avail;
+            const auto flags = pieceFlags(text, start);
             const auto begin = text.begin();
             std::smatch match;
             if(!std::regex_search(begin + static_cast<std::ptrdiff_t>(start), begin + static_cast<std::ptrdiff_t>(end), match, expression, flags) || match.size() < 2)

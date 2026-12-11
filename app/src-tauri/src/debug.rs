@@ -67,6 +67,8 @@ struct Session {
     run_id: u64,
     adapter: String,
     root: PathBuf,
+    /// `root` through no symbolic link: the path the compiler wrote into the program.
+    real_root: PathBuf,
     writer: mpsc::UnboundedSender<Value>,
     pending: Mutex<Pending>,
     next_seq: AtomicI64,
@@ -577,6 +579,7 @@ impl DebugManager {
             run_id: target.run_id,
             adapter: plan.name.clone(),
             root: target.project_root.clone(),
+            real_root: real_path(&target.project_root),
             writer: outgoing,
             pending: Mutex::new(HashMap::new()),
             next_seq: AtomicI64::new(1),
@@ -662,13 +665,16 @@ impl DebugManager {
         if result.is_err() && goes_on && session.ended.load(Ordering::SeqCst) {
             return Ok(Value::Null);
         }
+        if command == "stackTrace" {
+            return result.map(|body| frames_in_project_terms(body, &session.root, &session.real_root));
+        }
         result
     }
 
     /// Breakpoints of one file changed while debugging.
     pub async fn set_breakpoints(&self, path: &str, breakpoints: Vec<Value>) -> Result<Value, String> {
         let session = self.current().await.ok_or("Nothing is being debugged")?;
-        let absolute = session.root.join(path);
+        let absolute = session.real_root.join(path);
         session.request("setBreakpoints", json!({ "source": { "path": absolute }, "breakpoints": breakpoints }), REQUEST_TIMEOUT).await
     }
 
@@ -764,7 +770,7 @@ async fn configure(session: &Arc<Session>, plan: &AdapterPlan, target: &DebugTar
     if early.is_some() && tokio::time::timeout(INITIALIZED_TIMEOUT, &mut initialized).await.is_err() {
         return Err(format!("{} did not get ready", plan.name));
     }
-    set_all_breakpoints(session, &target.project_root, &breakpoints).await;
+    set_all_breakpoints(session, &session.real_root, &breakpoints).await;
     if capabilities["exceptionBreakpointFilters"].is_array() {
         let _ = session.request("setExceptionBreakpoints", json!({ "filters": [] }), REQUEST_TIMEOUT).await;
     }
@@ -774,6 +780,33 @@ async fn configure(session: &Arc<Session>, plan: &AdapterPlan, target: &DebugTar
         (&mut launched).await.map_err(|error| error.to_string())?.map_err(failed)?;
     }
     Ok(())
+}
+
+/// The folder as the compiler writes it into the program, through no symbolic link: macOS keeps
+/// temporary folders behind /var -> /private/var, and a project can be opened through a link.
+/// Debuggers match breakpoints by that path. Windows paths stay as they are (no \\?\ prefix).
+fn real_path(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        return path.to_path_buf();
+    }
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Stack frames name the project's files by their real path; the editor knows the project by the
+/// path it was opened with.
+fn frames_in_project_terms(mut body: Value, root: &Path, real_root: &Path) -> Value {
+    if root == real_root {
+        return body;
+    }
+    if let Some(frames) = body["stackFrames"].as_array_mut() {
+        for frame in frames {
+            let relative = frame["source"]["path"].as_str().and_then(|path| Path::new(path).strip_prefix(real_root).ok()).map(Path::to_path_buf);
+            if let Some(relative) = relative {
+                frame["source"]["path"] = json!(root.join(relative));
+            }
+        }
+    }
+    body
 }
 
 async fn set_all_breakpoints(session: &Arc<Session>, root: &Path, breakpoints: &HashMap<String, Vec<Value>>) {
@@ -821,6 +854,23 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn frames_through_a_link_get_the_project_path_back() {
+        let base = std::env::temp_dir().join(format!("agentic_debug_paths_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let (root, real) = (base.join("link"), real_path(&base.join("link")));
+        assert_eq!(real, std::fs::canonicalize(base.join("real")).unwrap());
+        let body = json!({ "stackFrames": [{ "source": { "path": real.join("src/main.cpp") } }, { "source": { "path": "/usr/include/c++/13/vector" } }, { "name": "no source" }] });
+        let body = frames_in_project_terms(body, &root, &real);
+        assert_eq!(body["stackFrames"][0]["source"]["path"], json!(root.join("src/main.cpp")));
+        assert_eq!(body["stackFrames"][1]["source"]["path"], "/usr/include/c++/13/vector");
+        assert!(body["stackFrames"][2].get("source").is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn gdb_versions_are_read() {
         assert_eq!(gdb_major("GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1\nCopyright"), Some(15));
@@ -862,9 +912,19 @@ mod tests {
     }
 
     /// The whole loop with a real debugger: stop at a breakpoint inside sum() after typing the
-    /// input, read the stack and a variable, step, continue to the end.
-    async fn debug_a_cpp_program(adapter: &str) {
-        let Some(folder) = compile(adapter) else { return };
+    /// input, read the stack and a variable, step, continue to the end. `linked`: the project is
+    /// opened through a symbolic link, as macOS does with its temporary folders (/var -> /private/var).
+    async fn debug_a_cpp_program(adapter: &str, linked: bool) {
+        let Some(compiled) = compile(if linked { "linked" } else { adapter }) else { return };
+        let folder = if linked {
+            let link = compiled.with_extension("link");
+            let _ = std::fs::remove_file(&link);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&compiled, &link).unwrap();
+            link
+        } else {
+            compiled.clone()
+        };
         let manager = DebugManager::default();
         let recorder = Arc::new(Recorder::default());
         let breakpoints = HashMap::from([("main.cpp".to_string(), vec![json!({ "line": 8 })])]);
@@ -882,7 +942,7 @@ mod tests {
         let top = &stack["stackFrames"][0];
         assert_eq!(top["line"], 8);
         assert!(top["name"].as_str().unwrap().contains("sum"), "{top}");
-        assert!(top["source"]["path"].as_str().unwrap().ends_with("main.cpp"));
+        assert_eq!(top["source"]["path"].as_str().unwrap(), folder.join("main.cpp").to_string_lossy(), "the project's own path, as the editor knows it");
         let scopes = manager.request("scopes", json!({ "frameId": top["id"] })).await.unwrap();
         // lldb-dap puts arguments and locals in one scope, GDB in two.
         let mut names = Vec::new();
@@ -902,7 +962,10 @@ mod tests {
         assert!(recorder.output().contains("result 11"), "the typed 5 reached the program: {}", recorder.output());
         assert!(recorder.wait_for(|event, payload| event == "debug-status" && payload["state"] == "ended", 5).await.is_some());
         assert!(!manager.active().await);
-        let _ = std::fs::remove_dir_all(folder);
+        if linked {
+            let _ = std::fs::remove_file(&folder);
+        }
+        let _ = std::fs::remove_dir_all(compiled);
     }
 
     #[tokio::test]
@@ -910,7 +973,16 @@ mod tests {
         if crate::toolchain::find_tool("lldb-dap").is_none() {
             return;
         }
-        debug_a_cpp_program("lldb-dap").await;
+        debug_a_cpp_program("lldb-dap", false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lldb_dap_debugs_a_project_opened_through_a_link() {
+        if crate::toolchain::find_tool("lldb-dap").is_none() {
+            return;
+        }
+        debug_a_cpp_program("lldb-dap", true).await;
     }
 
     #[tokio::test]
@@ -918,7 +990,7 @@ mod tests {
         if crate::toolchain::find_tool("gdb").is_none() || cfg!(windows) {
             return;
         }
-        debug_a_cpp_program("gdb").await;
+        debug_a_cpp_program("gdb", false).await;
     }
 
     #[tokio::test]
