@@ -68,7 +68,12 @@ From the [latest release](https://github.com/kantorarthur/AGENTCode-IDE/releases
   brew install --cask kantorarthur/tap/agentcode
   ```
 
-  The app is not notarized by Apple yet, so the first time macOS will not open it: go to **System Settings > Privacy & Security** and choose **Open Anyway**. Intel Macs can [build it from source](#build-from-source).
+  The app is not notarized by Apple yet, so the first time macOS will not open it: go to **System Settings > Privacy & Security** and choose **Open Anyway** or use following command:
+  ```
+  sudo xattr -r -d com.apple.quarantine "/Applications/AGENTCode.app"
+  ```
+  
+  Intel Macs can [build it from source](#build-from-source).
 
 AGENTCode updates itself: when a new version is out, it offers to install it.
 
