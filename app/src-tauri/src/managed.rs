@@ -580,13 +580,21 @@ async fn run(program: &Path, arguments: &[&str], directory: &Path, env: &[(&str,
     Err(last[last.len().saturating_sub(4)..].join("\n"))
 }
 
-/// The Python to create the environment with, and its version.
+/// The Python to create the environment with: the first one on PATH that is new enough. Every
+/// Python counts, not only the first `python3`: macOS has Apple's Python 3.9 in /usr/bin, which
+/// can come before the one the user installed.
 async fn find_python(endpoints: &Endpoints) -> Result<PathBuf, String> {
     let candidates: Vec<PathBuf> = match &endpoints.python {
         Some(python) => vec![python.clone()],
-        None => ["python", "python3", "py"].iter().filter_map(|name| crate::toolchain::find_tool(name)).collect(),
+        None => python_candidates(),
     };
+    first_new_enough(candidates).await
+}
+
+/// The first of `candidates` that runs as Python 3.10 or newer; the error names the ones too old.
+async fn first_new_enough(candidates: Vec<PathBuf>) -> Result<PathBuf, String> {
     let needed = format!("Python {}.{} or newer", PYTHON_MINIMUM.0, PYTHON_MINIMUM.1);
+    let mut too_old = Vec::new();
     for python in candidates {
         let mut command = crate::process::command(&python.to_string_lossy(), &std::env::temp_dir());
         command.args(["-c", "import sys; print(sys.version_info[0], sys.version_info[1])"]).stdin(std::process::Stdio::null());
@@ -597,9 +605,30 @@ async fn find_python(endpoints: &Endpoints) -> Result<PathBuf, String> {
             if (major, minor) >= PYTHON_MINIMUM {
                 return Ok(python);
             }
+            too_old.push(format!("Python {major}.{minor} at {}", python.display()));
         }
     }
-    Err(format!("This needs {needed}: winget install --id Python.Python.3.12 -e"))
+    let found = if too_old.is_empty() { String::new() } else { format!(" (found only {})", too_old.join(", ")) };
+    Err(format!("This needs {needed}{found}. Install it: {}", crate::toolchain::install_hint("python3")))
+}
+
+/// Every Python on PATH, by every usual name, each once.
+fn python_candidates() -> Vec<PathBuf> {
+    let mut names: Vec<String> = vec!["python3".to_string(), "python".to_string()];
+    names.extend((PYTHON_MINIMUM.1..=20).rev().map(|minor| format!("python3.{minor}")));
+    if cfg!(windows) {
+        names.push("py".to_string());
+    }
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for name in &names {
+        for path in which::which_all(name).into_iter().flatten() {
+            if !crate::toolchain::is_store_stub(&path) && !candidates.iter().any(|candidate| real(candidate) == real(&path)) {
+                candidates.push(path);
+            }
+        }
+    }
+    candidates
 }
 
 async fn install_pypi(
@@ -1046,6 +1075,27 @@ async fn install_jdtls(url: &str, tools: &Path, events: &Arc<dyn LspEvents>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_first_python_new_enough_is_chosen() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("agentic_pythons_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let fake = |name: &str, version: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // Apple's /usr/bin/python3 first, then the one the user installed.
+        let (apple, installed) = (fake("python3", "3 9"), fake("python3.15", "3 15"));
+        assert_eq!(first_new_enough(vec![apple.clone(), installed.clone()]).await, Ok(installed));
+        let error = first_new_enough(vec![apple.clone()]).await.unwrap_err();
+        assert!(error.contains("Python 3.10 or newer") && error.contains("found only Python 3.9 at") && error.contains(&crate::toolchain::install_hint("python3")), "{error}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
     use std::sync::Mutex;
 
     #[derive(Default)]

@@ -790,6 +790,9 @@ fn open_log_folder(app: AppHandle) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything looks for a program.
+    #[cfg(target_os = "macos")]
+    toolchain::adopt_login_shell_path();
     tauri::Builder::default()
         // First, so the other plugins' start-up is in the log too.
         .plugin(log_plugin())

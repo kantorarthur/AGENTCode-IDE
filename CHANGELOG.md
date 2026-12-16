@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS: opened from the Finder or the Dock, AGENTCode now finds the programs on your shell's PATH (Homebrew, python.org's Python, `~/.cargo/bin`); before, it saw only `/usr/bin`. The Python language tools take the first Python 3.10 or newer, also when Apple's Python 3.9 comes first, and when there is none the message gives the install command for your system (it showed the Windows one everywhere).
+
 ## [0.1.2]
 
 ### Added

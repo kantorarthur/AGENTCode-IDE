@@ -402,7 +402,7 @@ fn find_cxx_compiler() -> Option<PathBuf> {
 }
 
 /// Windows ships "python.exe" placeholders that only open the Microsoft Store. They are not Python.
-fn is_store_stub(path: &Path) -> bool {
+pub fn is_store_stub(path: &Path) -> bool {
     if !cfg!(windows) {
         return false;
     }
@@ -460,6 +460,73 @@ fn refresh_path() -> bool {
     {
         false
     }
+}
+
+/// An app opened from the Finder or the Dock on macOS gets only /usr/bin:/bin:/usr/sbin:/sbin, not
+/// the PATH of the user's shell: Homebrew, python.org's Python, ~/.cargo/bin, nvm. Without it
+/// AGENTCode finds Apple's old Python 3.9 in /usr/bin, or nothing. So, once at start, it asks the
+/// login shell for its PATH and puts it in front. Started from a terminal (TERM is set), the PATH
+/// is already the shell's.
+#[cfg(target_os = "macos")]
+pub fn adopt_login_shell_path() {
+    if std::env::var_os("TERM").is_some() {
+        return;
+    }
+    let shell = std::env::var("SHELL").ok().filter(|shell| shell.starts_with('/')).unwrap_or_else(|| "/bin/zsh".to_string());
+    let current = std::env::var("PATH").unwrap_or_default();
+    let mut path = login_shell_path(&shell, Duration::from_secs(4)).map(|shell_path| merged_path(&shell_path, &current)).unwrap_or(current);
+    // Where installers put programs, in case the shell did not answer.
+    let home = std::env::var("HOME").unwrap_or_default();
+    for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/Library/Frameworks/Python.framework/Versions/Current/bin", &format!("{home}/.cargo/bin")] {
+        if Path::new(folder).is_dir() {
+            path = merged_path(&path, folder);
+        }
+    }
+    log::info!("PATH from the login shell {shell}: {path}");
+    std::env::set_var("PATH", path);
+}
+
+/// The PATH that `shell`'s login, interactive start-up files make, or None when it does not answer
+/// within `timeout`. Markers set it apart from whatever the start-up files print.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn login_shell_path(shell: &str, timeout: Duration) -> Option<String> {
+    const MARKER: &str = "__AGENTCODE_PATH__";
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf '{MARKER}%s{MARKER}' \"$PATH\"")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
+    let path = output.split(MARKER).nth(1)?.trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// `first`'s folders, then those of `then` that `first` does not have.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn merged_path(first: &str, then: &str) -> String {
+    let mut folders: Vec<&str> = Vec::new();
+    for folder in first.split(':').chain(then.split(':')) {
+        if !folder.is_empty() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders.join(":")
 }
 
 /// Every tool named by the detected steps, with where it is and its version.
@@ -564,6 +631,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_shell_path_comes_first_without_repeats() {
+        assert_eq!(merged_path("/opt/homebrew/bin:/usr/bin", "/usr/bin:/bin::/usr/sbin"), "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin");
+        assert_eq!(merged_path("", "/usr/bin"), "/usr/bin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_shell_says_its_path() {
+        let path = login_shell_path("/bin/sh", Duration::from_secs(5)).expect("sh answers");
+        assert!(path.split(':').any(|folder| folder == "/usr/bin" || folder == "/bin"), "{path}");
+        assert!(login_shell_path("/no/such/shell", Duration::from_secs(1)).is_none());
+    }
 
     #[test]
     fn every_builtin_tool_has_a_specific_hint() {
