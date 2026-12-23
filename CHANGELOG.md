@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Agent tree (the button next to Tasks and pull requests, or Ctrl+Shift+A): the project, its agents side by side and, under each, the helpers (sub-agents) it started for its last message, their own helpers, and the review of its changes, live. Every card shows the task, the current step, time, tokens and cost, and what it needs from you is done on the card: give the next task, stop the agent, trust or leave out a project's commands, send failed checks back, accept or merge changes. Click a card for everything it did and answered; drag an agent onto another one's changes to have it review them. Move with the mouse or the arrow keys, zoom, fold branches, and light up only what works, needs you or failed. Claude and ChatGPT agents show helpers live; OpenCode reports a helper only once it has finished.
@@ -86,7 +88,8 @@ The first public release, for Windows and Linux.
 - Automatic updates from GitHub Releases, signed.
 - A log file to attach to bug reports (Settings > About > Open log folder).
 
-[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kantorarthur/AGENTCode-IDE/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kantorarthur/AGENTCode-IDE/releases/tag/v0.1.0
