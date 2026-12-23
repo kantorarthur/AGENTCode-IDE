@@ -6,9 +6,9 @@ AGENTCode is an agent-friendly desktop IDE built for **open-source agents** and 
 
 Every agent works in its own git worktree: you give it a task, watch how it works, and when it finishes the IDE builds, tests and lints its changes before you approve anything. Projects in any language: C/C++, Rust, Python, JavaScript/TypeScript, Go and Java are built in, and a new language is a JSON profile, not code.
 
-![AGENTCode: open a project, deploy an agent on its src folder, give it a task, then give a backlog task to another agent](docs/demo.gif)
+![AGENTCode: the agent tree. An agent gets a task and starts helpers, another one reviews changes, and the results are accepted and merged](docs/demo.gif)
 
-**[Download for Windows and Linux](https://github.com/kantorarthur/AGENTCode-IDE/releases/latest)** · [Quick start](#quick-start) · [Highlights](#highlights) · [Privacy](#privacy) · [Build from source](#build-from-source)
+**[Download for Windows, macOS and Linux](https://github.com/kantorarthur/AGENTCode-IDE/releases/latest)** · [Quick start](#quick-start) · [Highlights](#highlights) · [Privacy](#privacy) · [Build from source](#build-from-source)
 
 ## Highlights
 
@@ -26,7 +26,7 @@ Deploy as many agents as you like, each with a name, a model and its own git wor
 
 ### See who is doing what
 
-The agent tree shows every agent, the helpers it started and the review of its changes, live, on one screen. Give an agent its next task, stop it, send a failed test back to it or accept its changes right on its card, and drag an agent onto another one's changes to have it review them.
+The agent tree shows every agent, the helpers it started and the review of its changes, live, on one screen. Give an agent its next task, stop it, send a failed test back to it, accept its changes or merge them right on its card, and drag an agent onto another one's changes to have it review them.
 
 ![The agent tree: one agent with three helpers at work, one with changes to accept and a review of them, one whose tests failed](docs/screenshots/agent-tree.png)
 
@@ -91,14 +91,14 @@ AGENTCode updates itself: when a new version is out, it offers to install it.
    - an OpenRouter, DeepSeek, Gemini or Mistral key, for open-source models in the cloud through OpenCode (installed from the same page);
    - an Anthropic API key, for Claude agents;
    - Sign in with ChatGPT, to use your ChatGPT plan.
-3. **Open your project**: any folder that is a git repository with at least one commit.
-4. **Deploy an agent** on the right: give it a name, a model and, if you like, the files it may change. Tell it what to do in its chat, or give it a task from Tasks and pull requests. When it finishes, its changes are built and tested; read the diff and Accept, or merge its pull request.
+3. **Open your project**: any folder. Agents need git with at least one commit; if the project has none, AGENTCode sets it up in one click, after asking.
+4. **Deploy an agent** on the right: give it a name, a model and, if you like, the files it may change. Tell it what to do in its chat, or give it a task from Tasks and pull requests. When it finishes, its changes are built and tested; read the diff, then Accept to copy them into your files, or Merge to commit them into your branch. **Agent tree** in the title bar shows all your agents at once.
 
 ## Requirements
 
 ### To use it
 
-- Windows 10/11 or Linux (x64), and **git**.
+- Windows 10/11 (x64), Linux (x64) or macOS 13 or newer (Apple silicon), and **git**.
 - The agents' command-line tools, for the agents you use:
   - open-source models on your computer, and ChatGPT agents: the Codex CLI (`npm install -g @openai/codex`);
   - Claude agents: the Claude agent CLI (`npm install -g @anthropic-ai/claude-code`) and an Anthropic API key (Max, Ultra and Team plans include monthly API credits);

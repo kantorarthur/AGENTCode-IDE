@@ -1,5 +1,5 @@
-"""Turns a recording from record_demo.py into the README's GIF: a camera that zooms in on each
-click and on what is typed, and the slow parts (typing, the agent working) played faster.
+"""Turns a recording from record_demo.py into the README's GIF: played a little faster, the slow
+parts more, with a camera that zooms in where there is something to read.
 
     python3 tests/ui/make_demo_gif.py /tmp/agentcode-demo ../docs/demo.gif
 """
@@ -14,9 +14,9 @@ from PIL import Image
 
 SOURCE = sys.argv[1] if len(sys.argv) > 1 else "/tmp/agentcode-demo"
 TARGET = sys.argv[2] if len(sys.argv) > 2 else os.path.join(SOURCE, "demo.gif")
-FPS = 12
+FPS = 15
 OUT_WIDTH = 1000
-COLORS = 96
+COLORS = 176
 
 data = json.load(open(os.path.join(SOURCE, "timeline.json")))
 WIDTH, HEIGHT = data["width"], data["height"]
@@ -37,23 +37,18 @@ def center(name):
     return (x + width / 2, y + height / 2)
 
 
-# Parts played faster: (from, to, speed).
+# The whole demo is played a little faster than it was recorded, and some parts more.
+SPEED = 1.3
 FAST = [
-    (t("name:start"), t("name:end"), 1.6),
-    (t("message:start"), t("message:end"), 2.2),
-    (t("agent-working", 0.4), t("agent-done"), 1.7),
-    (t("task-working", 0.3), t("task-done", -0.2), 1.9),
+    (t("message:start"), t("message:end"), 2.0),
+    (t("accept", 0.5), t("lead-done"), 2.6),
 ]
 
 # The camera: zoom in on (x, y) between in_from and in_to, stay, zoom back out between out_from and out_to.
 SHOTS = [
-    {"at": center("open-project"), "zoom": 1.75, "in": (t("open-project:approach", 0.2), t("open-project", -0.1)), "out": (t("open-project", 0.7), t("open-project", 1.5))},
-    {"at": (center("open-src")[0], center("open-file")[1]), "zoom": 1.5, "in": (t("open-src:approach"), t("open-src", -0.1)), "out": (t("open-file", 0.6), t("open-file", 1.3))},
-    {"at": center("name:start"), "zoom": 1.55, "in": (t("deploy-dialog"), t("name:start")), "out": (t("name:end", 0.3), t("choose-files:approach", 0.4))},
-    {"at": center("scope-dialog"), "zoom": 1.3, "in": (t("scope-dialog"), t("only-chosen:approach", 0.3)), "out": (t("save-scope"), t("save-scope", 0.7))},
-    {"at": center("message:start"), "zoom": 1.6, "in": (t("message:approach"), t("message:start")), "out": (t("send", 0.4), t("send", 1.2))},
-    {"at": center("give-menu"), "zoom": 1.55, "in": (t("give:approach"), t("give", 0.3)), "out": (t("give-new-agent", 0.4), t("give-new-agent", 1.2))},
-    {"at": center("task-done"), "zoom": 1.45, "in": (t("task-done", -1.6), t("task-done", -0.6)), "out": (t("end", 5), t("end", 6))},
+    {"at": (marks["lead"]["box"][0] + 330, marks["lead"]["box"][1] + 190), "zoom": 1.42, "in": (t("message:approach"), t("message", 0.1)), "out": (t("fix:approach", -0.5), t("fix:approach", 0.3))},
+    {"at": center("merge-dialog"), "zoom": 1.4, "in": (t("merge", 0.1), t("merge-dialog", 0.2)), "out": (t("merge-confirm", 0.2), t("merge-confirm", 0.75))},
+    {"at": center("board-done"), "zoom": 1.45, "in": (t("board", 0.4), t("board-done", 0.4)), "out": (t("tree-again:approach", -0.1), t("tree-again", 0.1))},
 ]
 
 
@@ -77,10 +72,10 @@ def camera(time):
 
 def source_times():
     """Moments of the recording, one per frame of the GIF, with the fast parts sped up."""
-    time, end = t("welcome", -0.3), t("end")
+    time, end = t("start"), t("end")
     while time <= end:
         yield time
-        speed = next((factor for start, stop, factor in FAST if start <= time < stop), 1.0)
+        speed = next((factor for start, stop, factor in FAST if start <= time < stop), SPEED)
         time += speed / FPS
 
 
@@ -98,7 +93,7 @@ def render(time, cache={}):
 def main():
     times = list(source_times())
     # One palette for the whole GIF; only the part of each frame that changed is stored.
-    palette = f"split[a][b];[a]palettegen=max_colors={COLORS}:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+    palette = f"split[a][b];[a]palettegen=max_colors={COLORS}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
     encode = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{OUT_WIDTH}x{OUT_HEIGHT}", "-r", str(FPS), "-i", "-",
                                "-vf", palette, "-loop", "0", TARGET], stdin=subprocess.PIPE)
     for time in times:

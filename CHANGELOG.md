@@ -34,7 +34,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Fewer files in a release, with a table at the top that says which one to download: Windows has only the setup `.exe` now (no `.msi`), and the update signatures are only in `latest.json` (no `.sig` files). If you installed 0.1.x from the `.msi`, uninstall it and install the `.exe`.
+- Fewer files in a release, with a table at the top that says which one to download: Windows has only the setup `.exe` now (no `.msi`), and the update signatures are in `latest.json` (the `.sig` files are not needed). If you installed 0.1.x from the `.msi`, uninstall it and install the `.exe`.
 - The program is now called `agentcode` (it was `agentic-ide`), for example `/usr/bin/agentcode` on Linux. Settings, agents and keys are kept.
 
 ### Fixed

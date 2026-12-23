@@ -50,69 +50,82 @@ size_t OrderBook::depth() const
 
 mock = open(os.path.join(HERE, "mock_agents.js")).read()
 
-# The demo's project, its backlog and an agent that takes a few seconds, like a real one.
+scenario = open(os.path.join(HERE, "scenario_tree.js")).read()
+
+# On top of the agent tree's scenario: a backlog, and agents that work for a few seconds, like real
+# ones, when they are given something. Lead starts helpers.
 demo = r"""
-localStorage.setItem("agentic-ide.recent-projects", JSON.stringify(["/tmp/order-book", "/home/arthur/latency-lab", "/home/arthur/pricing-engine"]));
 localStorage.setItem("agentcode.lsp.declined", JSON.stringify(["basedpyright-langserver", "pyright-langserver"]));
 window.__root = "/tmp/order-book";
-const original = window.__TAURI_INTERNALS__.invoke;
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-window.__tasks = [
-  { id: "TASK-7", title: "Add stop-loss orders", status: "To Do", priority: "high", assignees: [], labels: [], acceptanceCriteriaCount: 2, acceptanceCriteriaCompleted: 0, ordinal: 1000, createdAt: null,
-    description: "Orders that sell when the price falls below a level.", acceptanceCriteria: [{ index: 1, text: "Tests for stop-loss pass", checked: false }, { index: 2, text: "Insert stays O(log n)", checked: false }] },
-  { id: "TASK-8", title: "Cancel an order by id", status: "To Do", priority: "medium", assignees: [], labels: [], acceptanceCriteriaCount: 1, acceptanceCriteriaCompleted: 0, ordinal: 1500, createdAt: null, description: "", acceptanceCriteria: [] },
-  { id: "TASK-9", title: "Benchmark insert with 1M orders", status: "To Do", priority: "low", assignees: [], labels: [], acceptanceCriteriaCount: 1, acceptanceCriteriaCompleted: 0, ordinal: 2000, createdAt: null, description: "", acceptanceCriteria: [] },
-  { id: "TASK-1", title: "Set up CMake", status: "Done", priority: null, assignees: [], labels: [], acceptanceCriteriaCount: 0, acceptanceCriteriaCompleted: 0, ordinal: 0, createdAt: null },
+const task = (id, title, status, priority) => ({ id, title, status, priority, assignees: [], labels: [], acceptanceCriteriaCount: 2, acceptanceCriteriaCompleted: 0, ordinal: 1000, createdAt: null, description: "", acceptanceCriteria: [] });
+window.__tasks = [task("TASK-7", "Add stop-loss orders", "To Do", "high"), task("TASK-8", "Cancel an order by id", "To Do", "medium"), task("TASK-9", "Benchmark insert with 1M orders", "To Do", "low"), task("TASK-4", "Remove the allocation from insert", "In Progress", "high")];
+Object.assign(window.__agents.find((agent) => agent.id === "latency-1"), { taskId: "TASK-4" });
+window.__agents.find((agent) => agent.id === "latency-1").messages[0].text = "Task TASK-4 from the project's backlog: Remove the allocation from insert";
+window.__agents.find((agent) => agent.id === "feed-1").messages[0].text = "Parse the add-order message in tools/feed.go.";
+window.__reviews = [];
+window.__history = [{ tabId: "docs-0", agent: "Docs", title: "README for the public API", branch: "agentic/docs-0", target: "main", outcome: "merged", commit: "72c6bff", pushed: true, url: null, files: ["README.md"], at: Date.now() - 86400000, uncommitted: false }];
+window.__verifyByTab = { "feed-1": "fail" };
+window.__changesByTab["feed-1"] = [{ path: "tools/feed.go", status: "modified", original: "a\n", modified: "b\nc\n", too_large: false }];
+const parser = [
+  { path: "src/parser.cpp", status: "modified", original: "bool parse(View bytes, Message& out)\n{\n    const auto length = bytes[0];\n    return read(bytes, length, out);\n}\n", modified: "bool parse(View bytes, Message& out)\n{\n    if(bytes.empty())\n        return false;\n\n    const auto length = bytes[0];\n    if(length > bytes.size())\n        return false;\n\n    return read(bytes, length, out);\n}\n", too_large: false },
+  { path: "tests/fuzz_parser.cpp", status: "added", original: "", modified: "FUZZ_TEST(Parser, RejectsMalformed);\nTEST(Parser, Empty);\nTEST(Parser, TooLong);\n", too_large: false },
 ];
-window.__changesByTab = {};
-const insertOld = "void OrderBook::insert(const Order& order)\n{\n    orders.push_back(order);\n    std::sort(orders.begin(), orders.end(), byPrice);\n}\n";
-const insertNew = "void OrderBook::insert(const Order& order)\n{\n    const auto position = std::lower_bound(orders.begin(), orders.end(), order, byPrice);\n    orders.insert(position, order);\n}\n";
-const stopOld = "struct Order\n{\n    uint64_t id;\n    int64_t price;\n    uint32_t quantity;\n};\n";
-const stopNew = "struct Order\n{\n    uint64_t id;\n    int64_t price;\n    uint32_t quantity;\n    std::optional<int64_t> stopPrice;\n};\n";
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function lead() {
+  const helper = (id, update) => window.__helper("lead-1", { id, ...(update.status === "done" ? { endedAt: Date.now() } : {}), ...update });
+  const step = (name, input) => window.__step("lead-1", name, input);
+  await wait(250); step("Read", { file_path: "src/parser.cpp" });
+  await wait(350); helper("a", { name: "general-purpose", task: "Fuzz the message parser", prompt: "Write a fuzz target for src/parser.cpp, run it for a minute and list what breaks it.", status: "running", model: "claude-sonnet-5-5", step: "Reading src/parser.cpp" });
+  await wait(330); helper("b", { name: "Explore", task: "Find every length that is trusted", prompt: "Look for lengths read from a message and used without a check.", status: "running", model: "claude-haiku-5-5", step: "Searching for length" });
+  await wait(380); helper("c", { parent: "a", name: "Explore", task: "Collect sample messages", status: "running", model: "claude-haiku-5-5", step: "Reading tools/feed.go" });
+  const steps = ["Writing tests/fuzz_parser.cpp", "Running cmake --build build", "Running ./build/fuzz_parser", "Reading crash-3f1a", "Editing src/parser.cpp", "Running ./build/fuzz_parser", "Reading crash-91bc", "Editing src/parser.cpp", "Running ./build/fuzz_parser", "Running ctest"];
+  for (let index = 0; index < steps.length; ++index) {
+    await wait(620);
+    helper("a", { step: steps[index], tokens: 6200 + index * 4300 });
+    if (index === 1) step("Edit", { file_path: "src/parser.cpp" });
+    if (index === 2) helper("c", { step: "Reading tests/data", tokens: 5100 });
+    if (index === 3) helper("b", { status: "done", tokens: 12900, answer: "Four places, and two trust the length without checking it." });
+    if (index === 5) helper("c", { status: "done", tokens: 8400, answer: "31 messages, 9 of them malformed." });
+    if (index === 6) step("Edit", { file_path: "tests/fuzz_parser.cpp" });
+  }
+  await wait(400); helper("a", { status: "done", tokens: 51800, answer: "Nothing breaks it any more: 2.1M inputs in a minute." });
+  await wait(300);
+  window.__changesByTab["lead-1"] = parser;
+  window.__answer("lead-1", "The parser rejects malformed messages now, and a fuzz test proves it.", 0.62);
+}
+async function feed() {
+  await wait(400); window.__emitAgent({ tabId: "feed-1", kind: "activity", payload: "Read tools/feed.go" });
+  await wait(1300); window.__emitAgent({ tabId: "feed-1", kind: "activity", payload: "edit tools/feed.go" });
+  await wait(1900); window.__emitAgent({ tabId: "feed-1", kind: "activity", payload: "$ go test ./tools/..." });
+  await wait(1700); window.__verifyByTab = {};
+  window.__emitAgent({ tabId: "feed-1", kind: "result", payload: { success: true, text: "The price was read as big endian. All 48 tests pass.", inputTokens: 21000, outputTokens: 1400, turns: 5, costUsd: 0 } });
+}
+async function review(request) {
+  const say = (kind, payload) => window.__emit("review-event", { tabId: request.tabId, kind, payload });
+  for (const file of ["src/order_book.cpp", "include/order_book.hpp", "tests/test_book.cpp"]) {
+    await wait(430); say("activity", `Reading ${file}`);
+  }
+  await wait(500);
+  const done = { tabId: request.tabId, reviewer: request.reviewer, model: request.model, verdict: "looksRight", summary: "Orders with the same price keep their order.", notes: [], diffHash: "a", costUsd: 0.02, at: Date.now(), outdated: false };
+  window.__reviews = [done]; say("done", done);
+}
+const before = window.__TAURI_INTERNALS__.invoke;
 window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
-  if (cmd === "backlog_status") return { installed: true, initialized: true, statuses: ["To Do", "In Progress", "Done"] };
-  if (cmd === "backlog_tasks") return window.__tasks.map(({ description, acceptanceCriteria, ...rest }) => rest);
-  if (cmd === "backlog_task") return window.__tasks.find((task) => task.id === args.id);
-  if (cmd === "backlog_update") { const task = window.__tasks.find((t) => t.id === args.id); task.status = args.status; if (args.assignee) task.assignees = ["@" + args.assignee]; return null; }
-  if (cmd === "pull_plan") return { target: "main", branch: "agentic/" + args.tabId, remote: null, githubCli: false, identity: "Arthur <arthur@example.com>" };
-  if (cmd === "pull_history") return [];
-  if (cmd === "reviews_load") return { reviews: [], running: [] };
-  if (cmd === "undo_outside_scope") return [];
-  if (cmd === "start_agent") {
-    (window.__starts = window.__starts || []).push(args.args);
-    const tabId = args.args.tabId;
-    const stop = args.args.prompt.includes("stop-loss");
-    const say = (payload) => window.__emit("agent-event", { tabId, kind: "message", payload });
-    const tool = (name, input) => say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
-    (async () => {
-      await wait(500); tool("Read", { file_path: "include/order_book.hpp" });
-      await wait(700); tool("Read", { file_path: "src/order_book.cpp" });
-      await wait(800); tool("Edit", { file_path: stop ? "include/order_book.hpp" : "src/order_book.cpp" });
-      await wait(800); tool("Bash", { command: "cmake --build build && ctest --test-dir build" });
-      await wait(900);
-      window.__changesByTab[tabId] = stop
-        ? [{ path: "include/order_book.hpp", status: "modified", original: stopOld, modified: stopNew, too_large: false }]
-        : [{ path: "src/order_book.cpp", status: "modified", original: insertOld, modified: insertNew, too_large: false }];
-      say({ type: "result", subtype: "success", is_error: false, num_turns: 7, total_cost_usd: stop ? 0.38 : 0.21, usage: { input_tokens: 18400, output_tokens: 2100 },
-        result: stop ? "Orders now carry an optional stop price, and the book triggers them when the price falls below it. Added two tests; all pass." : "insert() now finds the place with lower_bound and inserts there, so the book stays sorted and the best price is the first element: O(1) instead of a sort on every insert. Tests pass." });
-    })();
-    return { worktree: "/tmp/order-book/.agentic_ide/worktrees/" + tabId };
+  const kept = (outcome, more) => ({ tabId: args.tabId, agent: args.agent, title: args.title, branch: "agentic/" + args.tabId, target: "main", outcome, commit: "", pushed: false, url: null, files: window.__changesByTab[args.tabId].map((change) => change.path), at: Date.now(), uncommitted: false, ...more });
+  switch (cmd) {
+    case "backlog_status": return { installed: true, initialized: true, statuses: ["To Do", "In Progress", "Done"] };
+    case "backlog_tasks": return window.__tasks.map(({ description, acceptanceCriteria, ...rest }) => rest);
+    case "backlog_update": window.__tasks.find((candidate) => candidate.id === args.id).status = args.status; return null;
+    case "pull_plan": return { target: "main", branch: "agentic/" + args.tabId, remote: "git@github.com:arthur/order-book.git", githubCli: true, identity: "Arthur <arthur@example.com>" };
+    case "pull_history": return window.__history.map((record) => ({ ...record }));
+    case "undo_outside_scope": return [];
+    case "start_agent": void (args.args.tabId === "lead-1" ? lead() : feed()); return { worktree: null };
+    case "review_start": void review(args.request); return null;
+    case "accept_agent": { const record = kept("accepted", { uncommitted: true }); window.__history.unshift(record); window.__changesByTab[args.tabId] = []; return { applied: record.files, conflicts: [] }; }
+    case "pull_merge": { const record = kept("merged", { commit: "9f3c2aa", pushed: args.push }); window.__history.unshift(record); window.__changesByTab[args.tabId] = []; return { record, pushError: null }; }
   }
-  if (cmd === "run_verification") {
-    const plan = [["build", "Build", "cmake --build"], ["test", "Tests", "ctest"], ["asan", "Sanitizers", "ASan + UBSan"], ["tidy", "clang-tidy", "clang-tidy"]].map(([id, name, caption]) => ({ key: `cpp::${id}`, group: "C/C++", name, caption, optional: false }));
-    window.__emit("verify-plan", { tabId: args.tabId, steps: plan });
-    const steps = [];
-    for (const entry of plan) {
-      await wait(450);
-      const step = { key: entry.key, group: entry.group, name: entry.name, status: "pass", summary: entry.name === "Tests" ? "48 passed" : "pass", detail: null };
-      steps.push(step);
-      window.__emit("verify-progress", { tabId: args.tabId, step });
-    }
-    return { needsTrust: null, steps, warnings: [] };
-  }
-  return original(cmd, args);
+  return before(cmd, args);
 };
-window.__TAURI_EVENT_PLUGIN_INTERNALS__ = window.__TAURI_EVENT_PLUGIN_INTERNALS__ || { unregisterListener() {} };
 """
 
 # A cursor drawn in the page (the recording has no real one), with a ring on every click.
@@ -169,6 +182,7 @@ def main():
             screencast.send("Page.startScreencast", {"format": "png", "everyNthFrame": 1})
             start = time.time()
             page.add_init_script(mock)
+            page.add_init_script(scenario)
             page.add_init_script(demo)
             page.add_init_script(cursor)
             position = [WIDTH * 0.62, HEIGHT * 0.78]
@@ -195,76 +209,83 @@ def main():
 
             def typing(locator, text, name):
                 mark(f"{name}:start", locator.bounding_box())
-                locator.press_sequentially(text, delay=55)
+                locator.press_sequentially(text, delay=30)
                 mark(f"{name}:end", locator.bounding_box())
 
+            # Not in the GIF: the project is open, with a file in the editor and one agent's tests failed.
             page.goto("http://localhost:4173/")
-            page.wait_for_timeout(600)
+            page.wait_for_timeout(900)
+            page.get_by_role("button", name="Add project").click()
+            page.wait_for_timeout(1500)
+            page.evaluate("window.__emitAgent({ tabId: 'feed-1', kind: 'result', payload: { success: true, text: 'ok', inputTokens: 1, outputTokens: 1, turns: 1, costUsd: 0 } })")
+            page.get_by_role("treeitem", name="src").click()
+            page.wait_for_timeout(200)
+            page.get_by_role("treeitem", name="order_book.cpp").click()
+            page.wait_for_timeout(2500)
             page.mouse.move(*position)
-            mark("welcome")
-            page.wait_for_timeout(1800)
+            page.wait_for_timeout(300)
 
-            # Open the project from the recent list.
-            click(page.get_by_title("/tmp/order-book", exact=True), "open-project", pause=0.6, steps=40)
-            page.wait_for_timeout(1900)
-            mark("project-open")
+            card = lambda key: page.locator(f'[data-card="{key}"]')
+            mark("start")
+            page.wait_for_timeout(700)
 
-            # A look at the code.
-            tree = page.get_by_role("tree")
-            click(tree.get_by_role("treeitem", name="src"), "open-src")
-            page.wait_for_timeout(400)
-            click(tree.get_by_role("treeitem", name="order_book.cpp"), "open-file")
-            page.wait_for_timeout(1600)
+            # The agent tree, and a task for Lead: it starts helpers.
+            click(page.locator("header").get_by_role("button", name="Agent tree"), "tree", pause=0.1, steps=16)
+            page.wait_for_timeout(900)
+            mark("lead", card("lead-1").bounding_box())
+            message = page.get_by_label("Message Lead", exact=True)
+            click(message, "message", pause=0.05, steps=16)
+            typing(message, "Reject every malformed message, and prove it", "message")
+            page.keyboard.press("Enter")
+            mark("lead-working")
+            page.wait_for_timeout(2300)
 
-            # Deploy an agent on src/ only.
-            click(page.locator("aside[aria-label=Agents]").get_by_role("button", name="Deploy agent"), "deploy")
+            # What another agent got wrong goes back to it.
+            click(card("feed-1").get_by_role("button", name="Ask it to fix this"), "fix", pause=0.1, steps=18)
+            page.wait_for_timeout(450)
+
+            # Docs reviews what Latency changed.
+            box = card("docs-1").bounding_box()
+            glide(box["x"] + 110, box["y"] + 26, 14)
+            mark("drag")
+            page.mouse.down()
+            target = card("latency-1").bounding_box()
+            glide(target["x"] + 130, target["y"] + 60, 26)
+            page.wait_for_timeout(450)
+            page.mouse.up()
+            mark("drop", target)
+            page.wait_for_timeout(500)
+
+            # What a helper is doing.
+            click(card("lead-1/a"), "helper", pause=0.05, steps=18)
+            page.wait_for_timeout(1700)
+            click(page.get_by_role("complementary").get_by_role("button", name="Close"), "helper-close", pause=0.05, steps=16)
+            page.wait_for_timeout(250)
+
+            # Accept one, merge the other.
+            click(card("latency-1").get_by_role("button", name="Accept", exact=True), "accept", pause=0.1, steps=18)
+            page.wait_for_timeout(500)
+            merge = card("lead-1").get_by_role("button", name="Merge", exact=True)
+            merge.wait_for(state="visible")
+            mark("lead-done")
+            page.wait_for_timeout(500)
+            click(merge, "merge", pause=0.1, steps=18)
             page.wait_for_timeout(500)
             dialog = page.get_by_role("dialog")
-            mark("deploy-dialog", dialog.bounding_box())
-            name = page.get_by_label("Name")
-            name.press("Control+a")
-            typing(name, "Optimizer", "name")
-            page.wait_for_timeout(300)
-            click(dialog.get_by_role("button", name="Choose files"), "choose-files")
-            page.wait_for_timeout(500)
-            scope = page.get_by_role("dialog", name="What Optimizer works on")
-            mark("scope-dialog", scope.bounding_box())
-            click(scope.get_by_role("radio", name="Only what I choose"), "only-chosen")
-            page.wait_for_timeout(300)
-            click(scope.get_by_label("src", exact=True), "check-src")
-            page.wait_for_timeout(500)
-            click(scope.get_by_role("button", name="Save"), "save-scope")
-            page.wait_for_timeout(600)
-            click(dialog.get_by_role("button", name="Deploy", exact=True), "deploy-confirm")
-            page.wait_for_timeout(900)
+            mark("merge-dialog", dialog.bounding_box())
+            click(dialog.get_by_role("button", name="Merge", exact=True), "merge-confirm", pause=0.35, steps=16)
+            page.wait_for_timeout(700)
 
-            # Give it a task in the chat; it works, its change is built and tested.
-            box = page.get_by_label("Message to Optimizer")
-            click(box, "message")
-            typing(box, "Keep the book sorted on insert, so the best price is O(1).", "message")
-            page.wait_for_timeout(300)
-            click(page.get_by_role("button", name="Send"), "send")
-            mark("agent-working")
-            page.wait_for_timeout(7200)
-            mark("agent-done")
-            page.wait_for_timeout(1200)
-
-            # Tasks from the backlog: give one to a new agent.
-            click(page.locator("header button[title^='Tasks and pull requests']"), "board")
-            page.wait_for_timeout(1300)
-            mark("board-open")
-            card = page.get_by_role("region", name="To do").get_by_role("article", name="Add stop-loss orders")
-            click(card.get_by_role("button", name="Give to agent"), "give")
-            page.wait_for_timeout(500)
-            menu = page.get_by_role("menu")
-            mark("give-menu", menu.bounding_box())
-            click(menu.get_by_role("menuitem", name="Sonnet 5.5 API key"), "give-new-agent", pause=0.5)
+            # The board knows.
+            click(page.locator("header button[title^='Tasks and pull requests']"), "board", pause=0.05, steps=18)
+            page.wait_for_timeout(700)
+            mark("board-done", page.get_by_role("region", name="Done").bounding_box())
             page.wait_for_timeout(1500)
-            mark("task-working")
-            page.wait_for_timeout(5600)
-            mark("task-done", page.get_by_role("region", name="Waiting for review").bounding_box())
-            glide(WIDTH * 0.62, HEIGHT * 0.86)
-            page.wait_for_timeout(2200)
+
+            # And back to the tree.
+            click(page.locator("header").get_by_role("button", name="Agent tree"), "tree-again", pause=0.05, steps=16)
+            glide(WIDTH * 0.62, HEIGHT * 0.8, 14)
+            page.wait_for_timeout(1300)
             mark("end")
             screencast.send("Page.stopScreencast")
             context.close()
