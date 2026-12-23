@@ -283,12 +283,100 @@ body {
     animation: spin 0.9s linear infinite;
   }
 
+  /* The agent tree: the dot of something working, its line to what started it, and new cards. */
+  .tree-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-signal-line);
+    animation: tree-pulse 1.6s ease-out infinite;
+  }
+  .tree-step {
+    animation: tree-step 0.25s ease-out;
+  }
+  .tree-card {
+    animation: tree-card 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .tree-line {
+    fill: none;
+    stroke-width: 1.5;
+    transition: d 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), stroke 0.3s, opacity 0.2s;
+  }
+  .tree-line-new {
+    stroke-dasharray: 1;
+    animation: tree-draw 0.45s ease-out;
+  }
+  .tree-line-flow {
+    stroke: var(--color-signal-line);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 2 12;
+    animation: tree-flow 0.7s linear infinite;
+  }
+  .tree-inspector {
+    animation: tree-inspector 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .tree-dots {
+    background-image: radial-gradient(color-mix(in srgb, var(--color-rule-strong) 45%, transparent) 1px, transparent 1px);
+  }
+
   .vertical-rule {
     width: 1px;
     height: 20px;
     flex-shrink: 0;
     margin: 0 6px;
     background: var(--color-rule);
+  }
+}
+
+@keyframes tree-pulse {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-signal-line) 55%, transparent);
+  }
+  70%,
+  to {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+@keyframes tree-step {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+@keyframes tree-card {
+  from {
+    transform: translateY(-8px) scale(0.96);
+    opacity: 0;
+  }
+}
+@keyframes tree-inspector {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@keyframes tree-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes tree-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-pulse,
+  .tree-step,
+  .tree-card,
+  .tree-inspector,
+  .tree-line-new,
+  .tree-line-flow {
+    animation: none;
   }
 }
 

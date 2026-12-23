@@ -479,6 +479,19 @@ async fn committed_bytes(worktree: &Path, path: &str, filters: bool) -> Option<V
     output.status.success().then_some(output.stdout)
 }
 
+/// Whether the project's copy of a file is what the agent's branch has (also when neither has it).
+pub async fn same_as_branch(root: &Path, worktree: &Path, path: &str) -> bool {
+    let current = tokio::fs::read(root.join(path)).await.ok();
+    for filters in [false, true] {
+        match (&current, committed_bytes(worktree, path, filters).await) {
+            (Some(current), Some(committed)) if same_content(current, &committed) => return true,
+            (None, None) => return !root.join(path).exists(),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Whether accepting this file would overwrite something of the user's: their copy is neither what
 /// the agent started from nor already what the agent made of it.
 async fn is_conflict(root: &Path, worktree: &Path, file: &ChangedFile) -> bool {
@@ -546,6 +559,8 @@ pub async fn apply_to_root(root: &Path, worktree: &Path, force: bool) -> Result<
     Ok(result)
 }
 
+/// Who commits what was accepted, on the agent's own branch.
+pub const COMMITTER_EMAIL: &str = "agentic-ide@localhost";
 const COMMITTER: [&str; 4] = ["-c", "user.name=AGENTCode", "-c", "user.email=agentic-ide@localhost"];
 
 /// Accepted changes become the agent's new starting point: they are committed on its branch, so

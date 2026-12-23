@@ -44,7 +44,7 @@ with sync_playwright() as p:
     board_button = page.locator("header button[title='Back to the editor']")
     todo = page.get_by_role("region", name="To do")
     waiting = page.get_by_role("region", name="Waiting for review")
-    merged = page.get_by_role("region", name="Merged")
+    merged = page.get_by_role("region", name="Done")
 
     # To do: hide a task. It leaves the board only, not the backlog.
     todo.get_by_role("article", name="Run the tests").hover()
@@ -80,7 +80,7 @@ with sync_playwright() as p:
 
     # Hidden cards stay hidden after the app restarts.
     open_board()
-    merged = page.get_by_role("region", name="Merged")
+    merged = page.get_by_role("region", name="Done")
     waiting = page.get_by_role("region", name="Waiting for review")
     check("still hidden after a restart", merged.get_by_role("article").count() == 0 and merged.get_by_role("button", name="Show 3 hidden").count() == 1)
     check("no page errors", not errors)

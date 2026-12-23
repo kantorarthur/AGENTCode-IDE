@@ -75,6 +75,7 @@ export function RunPanel({ width }: { width: number }) {
   const selectTab = useStore((state) => state.selectTab);
   const projectRoot = useStore((state) => state.projectRoot);
   const setDeployOpen = useUiStore((state) => state.setDeployOpen);
+  const setAgentTree = useUiStore((state) => state.setAgentTree);
   const [attentionOnly, setAttentionOnly] = useState(false);
   // The right-click menu of an agent, and the agent whose details are open.
   const [menu, setMenu] = useState<{ tabId: string; at: { x: number; y: number } } | null>(null);
@@ -109,6 +110,10 @@ export function RunPanel({ width }: { width: number }) {
         <button className="pane-button primary" disabled={!projectRoot} title={projectRoot ? undefined : "Open a project first"} onClick={() => setDeployOpen(true)}>
           <Icon name="plus" size={15} />
           Deploy agent
+        </button>
+        <button className="pane-button" disabled={tabs.length === 0} title="Every agent and its helpers, live" onClick={() => setAgentTree(true)}>
+          <Icon name="tree" size={15} />
+          Agent tree
         </button>
       </div>
       <GitNotice className="mx-4 mb-3" />

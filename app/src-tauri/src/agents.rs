@@ -12,7 +12,7 @@
 
 use crate::codex_agent;
 use crate::core_bridge::CoreBridge;
-use crate::{chatgpt, git, local_models, opencode_agent, process, secrets};
+use crate::{chatgpt, git, helpers, local_models, opencode_agent, process, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -76,6 +76,9 @@ pub struct StartAgentArgs {
     /// Claude: true after the first message, so the CLI continues the conversation.
     #[serde(default)]
     pub resume: bool,
+    /// Claude: what the CLI last said the conversation had cost, to tell what this message adds.
+    #[serde(default)]
+    pub session_cost_usd: Option<f64>,
     /// Codex: the thread to continue; reported back as a "session" event when it starts.
     #[serde(default)]
     pub thread_id: Option<String>,
@@ -103,7 +106,8 @@ pub struct StartedAgent {
 #[serde(rename_all = "camelCase")]
 struct AgentEvent {
     tab_id: String,
-    kind: String, // "message" (Claude stream-json), "activity", "result", "stderr", "exited", "stopped", "error"
+    /// "message" (Claude stream-json), "activity", "helper", "result", "session", "stderr", "exited", "stopped", "error"
+    kind: String,
     payload: Value,
 }
 
@@ -194,6 +198,84 @@ fn run_record(args: &StartAgentArgs, result: &Value) -> Value {
         "cost_usd": result.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
         "success": success,
     })
+}
+
+/// From this version on, `total_cost_usd` counts a conversation from its first message; before, a
+/// resumed one started again from zero.
+const COUNTS_CONVERSATION_SINCE: (u64, u64, u64) = (2, 1, 277);
+
+fn counts_conversation(version: &str) -> bool {
+    let mut parts = version.split(['.', '-', ' ']).map(|part| part.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor), Some(patch)) => (major, minor, patch) >= COUNTS_CONVERSATION_SINCE,
+        _ => false,
+    }
+}
+
+/// The answers of one run. A run gives several `result` messages when helpers work in the
+/// background: the agent answers, and again as each of them finishes. They become one, once the
+/// CLI has ended: until then its helpers may still change files.
+#[derive(Default)]
+struct ClaudeRun {
+    version: String,
+    results: Vec<Value>,
+}
+
+impl ClaudeRun {
+    /// Takes in what the run's end is made of; true for a `result`, which is kept until then.
+    fn read(&mut self, message: &Value) -> bool {
+        if let Some(version) = message["claude_code_version"].as_str() {
+            self.version = version.to_string();
+        }
+        let result = message["type"] == "result";
+        if result {
+            self.results.push(message.clone());
+        }
+        result
+    }
+
+    /// The conversation's cost as the CLI counts it, and what this run added to it.
+    fn costs(&self, args: &StartAgentArgs) -> Option<(f64, f64)> {
+        let total = self.results.iter().rev().find_map(|result| result["total_cost_usd"].as_f64())?;
+        let before = args.session_cost_usd.filter(|before| args.resume && counts_conversation(&self.version) && *before <= total);
+        Some((total, total - before.unwrap_or(0.0)))
+    }
+
+    fn text(&self) -> String {
+        let mut texts: Vec<&str> = Vec::new();
+        for text in self.results.iter().filter_map(|result| result["result"].as_str()).map(str::trim) {
+            if !text.is_empty() && !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        texts.join("\n\n")
+    }
+
+    /// One `result` for the whole run: every answer in order, their tokens and steps added up,
+    /// `total_cost_usd` what the run cost and `session_cost_usd` what the conversation has cost.
+    fn result(&self, args: &StartAgentArgs) -> Option<Value> {
+        let mut merged = self.results.last()?.clone();
+        let sum = |read: &dyn Fn(&Value) -> Option<u64>| self.results.iter().filter_map(read).sum::<u64>();
+        merged["result"] = json!(self.text());
+        merged["num_turns"] = json!(sum(&|result| result["num_turns"].as_u64()));
+        for key in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] {
+            merged["usage"][key] = json!(sum(&|result| result["usage"][key].as_u64()));
+        }
+        if let Some((conversation, run)) = self.costs(args) {
+            merged["total_cost_usd"] = json!(run);
+            merged["session_cost_usd"] = json!(conversation);
+        }
+        Some(merged)
+    }
+
+    /// What a stopped run had answered and cost, if it had got that far. The conversation's cost is
+    /// left out: the CLI saves it when it ends by itself, so the next message counts from before.
+    fn stopped(&self, args: &StartAgentArgs) -> Value {
+        match self.costs(args) {
+            Some((_, run)) => json!({ "text": self.text(), "costUsd": run }),
+            None => Value::Null,
+        }
+    }
 }
 
 impl AgentManager {
@@ -310,6 +392,8 @@ impl AgentManager {
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut stopped = false;
+            let mut run = ClaudeRun::default();
+            let mut helpers = helpers::ClaudeHelpers::default();
             loop {
                 tokio::select! {
                     line = lines.next_line() => {
@@ -318,13 +402,13 @@ impl AgentManager {
                             emit(&app, &args.tab_id, "stderr", Value::String(line));
                             continue;
                         };
-                        if !args.plan_only && message.get("type").and_then(Value::as_str) == Some("result") {
-                            let params = json!({ "root": args.project_root, "run": run_record(&args, &message) });
-                            if let Err(error) = core.call("runs.record", params).await {
-                                emit(&app, &args.tab_id, "error", Value::String(error));
-                            }
+                        for update in helpers.read(&message) {
+                            emit(&app, &args.tab_id, "helper", json!(update));
                         }
-                        emit(&app, &args.tab_id, "message", message);
+                        // The agent's own messages; its answer waits for the end.
+                        if !run.read(&message) && !helpers::is_from_helper(&message) {
+                            emit(&app, &args.tab_id, "message", message);
+                        }
                     }
                     _ = &mut stop_receiver => {
                         stopped = true;
@@ -342,7 +426,15 @@ impl AgentManager {
             let code = child.wait().await.ok().and_then(|status| status.code());
             manager.running.lock().await.remove(&args.tab_id);
             if stopped {
-                emit(&app, &args.tab_id, "stopped", Value::Null);
+                emit(&app, &args.tab_id, "stopped", run.stopped(&args));
+            } else if let Some(result) = run.result(&args) {
+                if !args.plan_only {
+                    let params = json!({ "root": args.project_root, "run": run_record(&args, &result) });
+                    if let Err(error) = core.call("runs.record", params).await {
+                        emit(&app, &args.tab_id, "error", Value::String(error));
+                    }
+                }
+                emit(&app, &args.tab_id, "message", result);
             } else {
                 emit(&app, &args.tab_id, "exited", json!({ "code": code }));
             }
@@ -377,6 +469,7 @@ impl AgentManager {
             let mut result = None;
             let report = |event| match event {
                 codex_agent::Event::Activity(line) => emit(&app, &args.tab_id, "activity", Value::String(line)),
+                codex_agent::Event::Helper(update) => emit(&app, &args.tab_id, "helper", json!(update)),
                 codex_agent::Event::Thread(thread_id) => emit(&app, &args.tab_id, "session", json!({ "threadId": thread_id })),
                 codex_agent::Event::Result { success, text, input_tokens, output_tokens, cost_usd, requests } => {
                     result = Some(json!({
@@ -483,6 +576,7 @@ mod tests {
             codex_path: None,
             session_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
             resume,
+            session_cost_usd: None,
             thread_id: None,
             instructions: "Use -O3.".to_string(),
             local_server: None,
@@ -527,6 +621,47 @@ mod tests {
         assert!(!tools.iter().any(|tool| tool.contains("rm") || tool.contains("x*")));
     }
 
+    fn claude_run(version: &str, results: &[Value]) -> ClaudeRun {
+        let mut run = ClaudeRun::default();
+        assert!(!run.read(&json!({ "type": "system", "subtype": "init", "claude_code_version": version })));
+        assert!(results.iter().all(|result| run.read(result)));
+        run
+    }
+
+    fn result(text: &str, tokens: u64, cost: f64) -> Value {
+        json!({ "type": "result", "subtype": "success", "is_error": false, "result": text, "num_turns": 1, "total_cost_usd": cost, "usage": { "input_tokens": tokens, "output_tokens": 100 } })
+    }
+
+    #[test]
+    fn several_results_are_one_answer_paid_once() {
+        // Two helpers in the background, as Claude Code 2.1.357 reports them.
+        let run = claude_run("2.1.357", &[result("Two helpers are on it.", 2000, 0.024), result("Both are done.", 1000, 0.024), result("Both are done.", 1000, 0.024)]);
+        let merged = run.result(&chat_args(false)).unwrap();
+        assert_eq!(merged["result"], "Two helpers are on it.\n\nBoth are done.");
+        assert_eq!((merged["total_cost_usd"].as_f64(), merged["session_cost_usd"].as_f64()), (Some(0.024), Some(0.024)));
+        assert_eq!((merged["usage"]["input_tokens"].as_u64(), merged["usage"]["output_tokens"].as_u64(), merged["num_turns"].as_u64()), (Some(4000), Some(300), Some(3)));
+        assert_eq!(run_record(&chat_args(false), &merged)["cost_usd"], 0.024);
+        assert!(claude_run("2.1.357", &[]).result(&chat_args(false)).is_none());
+    }
+
+    #[test]
+    fn a_message_costs_what_it_added_to_the_conversation() {
+        let args = |resume: bool, before: Option<f64>| StartAgentArgs { session_cost_usd: before, ..chat_args(resume) };
+        let cost = |version: &str, args: &StartAgentArgs| claude_run(version, &[result("Done.", 1000, 0.027)]).result(args).unwrap()["total_cost_usd"].as_f64().unwrap();
+        assert!((cost("2.1.357", &args(true, Some(0.024))) - 0.003).abs() < 1e-9);
+        assert_eq!(cost("2.1.276", &args(true, Some(0.024))), 0.027, "it counted each message alone");
+        assert_eq!(cost("2.1.357", &args(true, Some(0.5))), 0.027, "the conversation's cost was not kept");
+        assert_eq!(cost("2.1.357", &args(true, None)), 0.027);
+        assert_eq!(cost("2.1.357", &args(false, Some(0.024))), 0.027, "a new conversation");
+        assert!(counts_conversation("2.1.277") && counts_conversation("3.0.0") && !counts_conversation("2.0.999") && !counts_conversation(""));
+
+        // Stopped after a first answer: that much is paid.
+        let stopped = claude_run("2.1.357", &[result("Started two helpers.", 1000, 0.027)]).stopped(&args(true, Some(0.024)));
+        assert_eq!(stopped["text"], "Started two helpers.");
+        assert!((stopped["costUsd"].as_f64().unwrap() - 0.003).abs() < 1e-9);
+        assert_eq!(claude_run("2.1.357", &[]).stopped(&args(true, None)), Value::Null);
+    }
+
     #[test]
     fn result_message_becomes_run_record() {
         let args = StartAgentArgs {
@@ -541,6 +676,7 @@ mod tests {
             codex_path: None,
             session_id: None,
             resume: false,
+            session_cost_usd: None,
             thread_id: None,
             instructions: String::new(),
             local_server: None,

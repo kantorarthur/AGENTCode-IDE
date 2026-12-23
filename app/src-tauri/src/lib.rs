@@ -8,6 +8,7 @@ mod core_bridge;
 mod debug;
 mod files;
 mod git;
+mod helpers;
 mod inline;
 mod local_models;
 mod opencode_agent;
@@ -535,7 +536,7 @@ async fn cleanup_tab(root: &std::path::Path, tab_id: &str) -> Result<(), String>
 /// Copies an agent's changes into the project. The agent stays: its accepted changes become
 /// its starting point for the next message.
 #[tauri::command]
-async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Result<git::ApplyResult, String> {
+async fn accept_agent(project_root: String, tab_id: String, agent: String, title: String, force: bool) -> Result<git::ApplyResult, String> {
     let root = PathBuf::from(project_root);
     git::gather_commits(&root, &tab_id).await?;
     let worktree = git::worktree_path(&root, &tab_id);
@@ -543,6 +544,7 @@ async fn accept_agent(project_root: String, tab_id: String, force: bool) -> Resu
     if result.conflicts.is_empty() {
         git::commit_worktree(&worktree).await?;
         git::remember_starting_point(&root, &tab_id).await?;
+        pulls::accepted(&root, &tab_id, &agent, &title, result.applied.clone()).await?;
     }
     Ok(result)
 }
@@ -646,10 +648,10 @@ async fn backlog_update(project_root: String, id: String, status: String, assign
     backlog::update(&PathBuf::from(project_root), &id, &status, assignee.as_deref(), notes.as_deref(), summary.as_deref()).await
 }
 
-/// The pull requests merged or sent to GitHub, newest first.
+/// The pull requests merged, accepted or sent to GitHub, newest first.
 #[tauri::command]
-fn pull_history(project_root: String) -> Vec<pulls::Record> {
-    pulls::history(&PathBuf::from(project_root))
+async fn pull_history(project_root: String) -> Vec<pulls::Record> {
+    pulls::history_now(&PathBuf::from(project_root)).await
 }
 
 /// Throws away an agent's changes since the last accepted ones; the agent and its chat stay.

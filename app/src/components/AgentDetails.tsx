@@ -4,7 +4,7 @@ import { askFirst } from "../lib/confirm";
 import { CHATGPT_PROVIDER, formatTokens, formatUsd, LOCAL_PROVIDER, OPENCODE_PROVIDER, providerLabel } from "../lib/models";
 import { foldersOf, scopeLabel } from "../lib/scope";
 import { modelLabel, useStore, type AgentTab } from "../store";
-import { agentState, isBusy, lastActivityAt, timeAgo } from "./agentStatus";
+import { agentState, isBusy, lastActivityAt, openAgent, timeAgo } from "./agentStatus";
 import { Icon } from "./icons";
 import { MenuItem, MenuRule } from "./ui";
 
@@ -172,6 +172,16 @@ export function AgentDetails({ tab, onClose }: { tab: AgentTab; onClose: () => v
 /** The menu a right click on an agent opens, at the pointer. */
 export function AgentContextMenu({ tab, at, onDetails, onClose }: { tab: AgentTab; at: { x: number; y: number }; onDetails: () => void; onClose: () => void }) {
   const removeAgent = useStore((state) => state.removeAgent);
+  const stopAgent = useStore((state) => state.stopAgent);
+  const cancelVerification = useStore((state) => state.cancelVerification);
+  const sendMessage = useStore((state) => state.sendMessage);
+  const asked = tab.messages.filter((message) => message.role === "user").at(-1);
+  // Its last run was stopped or did not finish: the same message can be sent again.
+  const unanswered = !isBusy(tab) && asked !== undefined && tab.messages.filter((message) => message.role === "agent").at(-1)?.failed === true;
+  const pick = (action: () => unknown) => () => {
+    onClose();
+    void action();
+  };
   const menu = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(at);
   // The latest onClose, so a re-render of the list does not set the menu up again.
@@ -217,21 +227,24 @@ export function AgentContextMenu({ tab, at, onDetails, onClose }: { tab: AgentTa
       style={{ left: position.x, top: position.y }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <MenuItem
-        onClick={() => {
-          onClose();
-          onDetails();
-        }}
-      >
-        Show details
-      </MenuItem>
+      {isBusy(tab) && <MenuItem onClick={pick(() => (tab.status === "verifying" ? cancelVerification(tab.id) : stopAgent(tab.id)))}>{tab.status === "verifying" ? "Stop building and testing" : "Stop"}</MenuItem>}
+      {unanswered && (
+        <MenuItem detail={asked.text.split("\n")[0]} onClick={pick(() => sendMessage(tab.id, asked.text, asked.fromReview))}>
+          Try again
+        </MenuItem>
+      )}
+      {!isBusy(tab) && tab.changes.length > 0 && (
+        <MenuItem
+          onClick={pick(() => openAgent(tab.id, { path: null }))}
+        >
+          See its changes
+        </MenuItem>
+      )}
+      <MenuItem onClick={pick(onDetails)}>Show details</MenuItem>
       <MenuRule />
       <MenuItem
         danger
-        onClick={() => {
-          onClose();
-          void confirmDeleteAgent(tab, removeAgent);
-        }}
+        onClick={pick(() => confirmDeleteAgent(tab, removeAgent))}
       >
         Delete agent from project
       </MenuItem>

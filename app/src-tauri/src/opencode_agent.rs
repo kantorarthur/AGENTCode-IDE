@@ -13,6 +13,7 @@
 //! may neither edit nor run commands.
 
 use crate::codex_agent::Event;
+use crate::helpers::{answer, Status, Update};
 use crate::{process, secrets};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -286,6 +287,35 @@ async fn turn(mut command: Command, job: &Run, stop: &mut oneshot::Receiver<()>,
     Ok(())
 }
 
+/// A helper, from the `task` tool. OpenCode tells of it once it has finished, not while it works.
+fn describe_helper(part: &Value) -> Option<Update> {
+    if part["tool"] != "task" {
+        return None;
+    }
+    let state = &part["state"];
+    let status = match state["status"].as_str()? {
+        "completed" => Status::Done,
+        "error" => Status::Failed,
+        _ => return None,
+    };
+    let id = state["metadata"]["sessionId"].as_str().or(part["callID"].as_str())?;
+    let text = |key: &str| state["input"][key].as_str().map(str::to_string);
+    let model = &state["metadata"]["model"];
+    // The answer comes inside <task_result>.
+    let output = state["output"].as_str().or(state["error"].as_str()).unwrap_or("");
+    let result = output.split_once("<task_result>").map_or(output, |(_, rest)| rest.split("</task_result>").next().unwrap_or(rest));
+    Some(Update {
+        name: text("subagent_type"),
+        task: text("description"),
+        prompt: text("prompt"),
+        model: model["modelID"].as_str().map(|name| format!("{}/{name}", model["providerID"].as_str().unwrap_or("opencode"))),
+        started_at: state["time"]["start"].as_u64(),
+        ended_at: state["time"]["end"].as_u64(),
+        answer: answer(result),
+        ..Update::ended(id, status)
+    })
+}
+
 #[derive(Default)]
 struct TurnState {
     directory: PathBuf,
@@ -323,6 +353,9 @@ impl TurnState {
             "tool_use" => {
                 for line in self.describe_tool(part) {
                     report(Event::Activity(line));
+                }
+                if let Some(helper) = describe_helper(part) {
+                    report(Event::Helper(helper));
                 }
             }
             "step_finish" => {
@@ -468,6 +501,18 @@ openrouter/qwen/qwen3-embedding
         assert_eq!((state.input_tokens, state.output_tokens), (1300, 55));
         assert!((state.cost - 0.0032).abs() < 1e-9);
         assert_eq!(state.steps, 2);
+
+        // A helper, as OpenCode 1.19 reports it once it has finished.
+        events.clear();
+        state.read(
+            r#"{"type":"tool_use","sessionID":"ses_1","part":{"tool":"task","callID":"call_1","state":{"status":"completed","input":{"description":"Check a.txt","prompt":"Read a.txt","subagent_type":"general"},"output":"<task id=\"ses_2\" state=\"completed\">\n<task_result>\nLooks fine.\n</task_result>\n</task>","metadata":{"sessionId":"ses_2","model":{"modelID":"m1","providerID":"openrouter"}},"time":{"start":1000,"end":2700}}}}"#,
+            &mut |event| events.push(event),
+        );
+        assert!(matches!(&events[0], Event::Activity(line) if line == "helper: Check a.txt"));
+        let Event::Helper(helper) = &events[1] else { panic!("no helper in {events:?}") };
+        assert_eq!((helper.id.as_str(), helper.name.as_deref(), helper.task.as_deref()), ("ses_2", Some("general"), Some("Check a.txt")));
+        assert_eq!((helper.status, helper.started_at, helper.ended_at), (Some(Status::Done), Some(1000), Some(2700)));
+        assert_eq!((helper.answer.as_deref(), helper.model.as_deref()), (Some("Looks fine."), Some("openrouter/m1")));
 
         state.read(r#"{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"Cannot connect to API: ECONNREFUSED"}}}"#, &mut |event| events.push(event));
         assert_eq!(state.error.as_deref(), Some("Cannot connect to API: ECONNREFUSED"));

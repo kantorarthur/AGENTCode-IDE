@@ -2,6 +2,7 @@
 // the author's worktree; its notes stay with the pull request until it is merged or thrown away.
 // What the user does with a note goes back to the author as a chat message.
 
+import { useEffect } from "react";
 import { create } from "zustand";
 import { api, errorText, type PullRecord, type Review, type ReviewNote } from "./api";
 import { skillInstructions, useStore, type AgentTab, type ChatMessage } from "../store";
@@ -16,7 +17,7 @@ interface Running {
 
 interface ReviewState {
   reviews: Record<string, Review>;
-  /** Pull requests merged or sent to GitHub, newest first (pulls.json). */
+  /** Pull requests merged, accepted or sent to GitHub, newest first (pulls.json). */
   history: PullRecord[];
   loadHistory: () => Promise<void>;
   running: Record<string, Running>;
@@ -184,7 +185,9 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
       delete running[tabId];
       if (kind === "done") {
         const review = payload as Review;
-        return { running, reviews: { ...state.reviews, [tabId]: { ...review, outdated: false } } };
+        const failures = { ...state.failures };
+        delete failures[tabId];
+        return { running, failures, reviews: { ...state.reviews, [tabId]: { ...review, outdated: false } } };
       }
       if (kind === "failed") {
         return { running, failures: { ...state.failures, [tabId]: String(payload) } };
@@ -193,6 +196,31 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
     });
   },
 }));
+
+/** Keeps the history read while something shows it: also when the user comes back to the window, since
+ *  what was accepted may have been committed meanwhile. */
+export function useHistory(): PullRecord[] {
+  const projectRoot = useStore((state) => state.projectRoot);
+  const load = useReviewStore((state) => state.loadHistory);
+  useEffect(() => {
+    const reload = () => void load();
+    reload();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [load, projectRoot]);
+  return useReviewStore((state) => state.history);
+}
+
+/** Keeps the project's reviews read while something shows them: again whenever an agent's changes
+ *  change, since a review may no longer be of them. */
+export function useReviews(): void {
+  const projectRoot = useStore((state) => state.projectRoot);
+  const load = useReviewStore((state) => state.load);
+  const changes = useStore((state) => state.tabs.map((tab) => `${tab.id}:${tab.status}:${tab.changes.length}:${tab.changes.map((change) => change.modified.length).join(",")}`).join("|"));
+  useEffect(() => {
+    void load();
+  }, [load, projectRoot, changes]);
+}
 
 /** A pull request's review state, as the board and the detail show it. */
 export type ReviewStage = "none" | "running" | "outdated" | "problems" | "looksRight";

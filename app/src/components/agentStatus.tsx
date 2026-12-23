@@ -1,9 +1,22 @@
 // How an agent is doing, as the tabs, the agents list and the status bar show it.
 
-import type { AgentTab } from "../store";
+import { useEffect, useState } from "react";
+import { agentKey } from "../lib/editorGroups";
+import { withoutTaskId } from "../lib/tasks";
+import { useStore, type AgentTab } from "../store";
+import { useUiStore } from "../uiStore";
 import { Icon } from "./icons";
 
 export const isBusy = (tab: AgentTab) => tab.status === "starting" || tab.status === "running" || tab.status === "verifying";
+
+/** Shows an agent's chat in the editor, or its changes (one file, or all with a null path). */
+export function openAgent(tabId: string, diff?: { path: string | null }) {
+  const ui = useUiStore.getState();
+  ui.setPulls(null);
+  ui.setAgentTree(false);
+  ui.setDiffView(diff ? { tabId, path: diff.path } : null);
+  useStore.getState().showPane(agentKey(tabId));
+}
 
 export interface AgentState {
   kind: "busy" | "input" | "failed" | "review" | "stopped" | "idle";
@@ -61,14 +74,32 @@ export function lastTask(tab: AgentTab): string {
   for (let index = tab.messages.length - 1; index >= 0; --index) {
     const message = tab.messages[index]!;
     if (message.role === "user") {
-      return (message.text.split("\n").find((line) => line.trim() !== "")?.trim() ?? "").replace(/`/g, "");
+      return withoutTaskId(message.text.split("\n").find((line) => line.trim() !== "")?.trim() ?? "").replace(/`/g, "");
     }
   }
   return "";
 }
 
+/** When it was given what it works on now, or last did. */
+export function lastAskedAt(tab: AgentTab): number | null {
+  return tab.messages.filter((message) => message.role === "user").at(-1)?.at ?? null;
+}
+
 export function lastActivityAt(tab: AgentTab): number | null {
   return tab.messages.length > 0 ? tab.messages[tab.messages.length - 1]!.at : null;
+}
+
+/** The time, read again every second while something is working. */
+export function useNow(active: boolean): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
 }
 
 /** "now", "4m", "1h", "2d", "1w". */

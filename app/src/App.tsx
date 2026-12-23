@@ -22,6 +22,7 @@ import { SkillDialog } from "./components/SkillDialog";
 import { MissingToolsDialog, TrustDialog } from "./components/LanguageServers";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { Explorer } from "./components/Explorer";
+import { AgentTree } from "./components/AgentTree";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { PullRequests } from "./components/PullRequests";
 import { RunPanel } from "./components/RunPanel";
@@ -53,6 +54,7 @@ export function App() {
 function AppShell() {
   const layout = useUiStore((state) => state.layout);
   const pulls = useUiStore((state) => state.pulls);
+  const agentTree = useUiStore((state) => state.agentTree);
   const setLayout = useUiStore((state) => state.setLayout);
   const deployOpen = useUiStore((state) => state.deployOpen);
   const setDeployOpen = useUiStore((state) => state.setDeployOpen);
@@ -114,6 +116,10 @@ function AppShell() {
       if (matches(event, "file.quickOpen")) {
         take();
         useUiStore.getState().setQuickOpen(true);
+      } else if (matches(event, "agents.tree")) {
+        take();
+        const ui = useUiStore.getState();
+        ui.setAgentTree(!ui.agentTree);
       } else if (matches(event, "run.stop")) {
         take();
         void run.stop();
@@ -177,6 +183,8 @@ function AppShell() {
         <PaneSplitter label="Resize the left bar" side="left" value={layout.leftRail} onChange={(leftRail) => setLayout({ leftRail })} minimum={RAIL_WIDTH} maximum={RAIL_MAXIMUM} defaultValue={RAIL_WIDTH} />
         {pulls ? (
           <PullRequests />
+        ) : agentTree ? (
+          <AgentTree />
         ) : (
           <>
             {layout.projectOpen && (

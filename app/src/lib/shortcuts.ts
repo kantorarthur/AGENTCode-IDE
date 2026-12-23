@@ -78,6 +78,7 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: "file.quickOpen", label: "Go to file", group: "Files and project", scope: "app", defaultBinding: "Ctrl+P" },
   { id: "project.open", label: "Open a project", group: "Files and project", scope: "app", defaultBinding: "Ctrl+O" },
 
+  { id: "agents.tree", label: "Show or hide the agent tree", group: "Agents", scope: "app", defaultBinding: "Ctrl+Shift+A" },
   { id: "chat.send", label: "Send the message to the agent", group: "Agents", scope: "chat", defaultBinding: "Ctrl+Enter" },
 ];
 

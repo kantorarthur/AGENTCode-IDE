@@ -52,7 +52,7 @@ with sync_playwright() as p:
     screen = page.get_by_role("main", name="Tasks and pull requests")
     check("the screen replaces the editor and panels", screen.count() == 1 and page.get_by_role("navigation", name="Tools").count() == 1)
     waiting = page.get_by_role("region", name="Waiting for review")
-    merged = page.get_by_role("region", name="Merged")
+    merged = page.get_by_role("region", name="Done")
     text = waiting.inner_text()
     check("waiting pull requests listed with their agent", "Check the matching engine for races and missed fills." in text and "Changes by Optimizer" in text and "Reviewer" in text)
     check("files and lines counted", "3 files · +4 −1" in text.replace("\n", " ") or "3 files" in text)

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api, errorText, type BacklogTask, type PullPlan, type PullRecord, type Review, type ReviewNote } from "../lib/api";
 import { askFirst } from "../lib/confirm";
+import { acceptedNotCommitted, discardChanges, endedWithoutPull, lastError, mergeChanges, openOnGithub, pullSummary, pullTitle, useAccept } from "../lib/pulls";
 import { openTasks, useTaskStore, type Assignee } from "../lib/tasks";
 import { allModels, useStore, type AgentTab } from "../store";
-import { reviewStage, taskOf, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
+import { reviewStage, taskOf, useHistory, useReviews, useReviewStore, type Reviewer, type ReviewStage } from "../lib/reviews";
 import { formatUsd, providerLabel } from "../lib/models";
 import { Dropdown, MenuRule } from "./ui";
 import { useUiStore } from "../uiStore";
@@ -18,41 +20,6 @@ import { agentCardKey, mergedCardKey, taskCardKey, useBoardHidden, useHiddenKeys
 // project's branch with Merge, Merge and push, or as a pull request on GitHub.
 
 const BUSY = new Set(["starting", "running", "verifying"]);
-
-/** The pull request's title: the first line of what the agent was asked. */
-export function pullTitle(tab: AgentTab): string {
-  const first = taskOf(tab).split("\n").find((part) => part.trim())?.trim() ?? "";
-  // A Backlog.md task given to the agent: its title (the id is on the card).
-  const line = first.replace(/^Task \S+ from the project's backlog: /, "");
-  if (!line) {
-    return `Changes by ${tab.name}`;
-  }
-  return line.length > 90 ? `${line.slice(0, 89).trimEnd()}…` : line;
-}
-
-/** Why the agent's last run failed, when it did: it could not start (a model server that is not
- *  running, a missing key), or it stopped with an error. Null when it worked or is still working. */
-export function lastError(tab: AgentTab): string | null {
-  if (BUSY.has(tab.status)) {
-    return null;
-  }
-  const last = [...tab.messages].reverse().find((message) => message.role === "agent");
-  if (tab.status === "failed") {
-    return (tab.error || last?.text || "The agent stopped with an error.").trim();
-  }
-  return last?.failed ? last.text.trim() : null;
-}
-
-/** Agents given a task that ended without a pull request: the run failed, or it changed no file.
- *  They stay on the board until the user decides, so a task never just disappears. */
-function withoutPull(tabs: AgentTab[]): AgentTab[] {
-  return tabs.filter((tab) => tab.taskId && !BUSY.has(tab.status) && tab.changes.length === 0);
-}
-
-/** What the agent says it did: the result of the run that just ended, or its last answer in the chat. */
-function pullSummary(tab: AgentTab): string {
-  return (tab.resultText.trim() || [...tab.messages].reverse().find((message) => message.role === "agent" && !message.failed)?.text || "").trim();
-}
 
 function useDiffs(tab: AgentTab | undefined): Map<string, LineDiff> {
   return useMemo(() => {
@@ -364,15 +331,24 @@ function when(at: number): string {
   return days === 1 ? "yesterday" : `${days} days ago`;
 }
 
-function MergedCard({ record }: { record: PullRecord }) {
-  const where = record.outcome === "github" ? "pull request on GitHub" : `merged into ${record.target}${record.pushed ? " · pushed" : ""}`;
+function DoneCard({ record, onMerge }: { record: PullRecord; onMerge?: () => void }) {
+  const accepted = record.outcome === "accepted";
+  const where = accepted ? "accepted into your files" : record.outcome === "github" ? "pull request on GitHub" : `merged into ${record.target}${record.pushed ? " · pushed" : ""}`;
   return (
-    <article aria-label={record.title} className="flex flex-col gap-1.5 rounded-[7px] border border-rule bg-raised px-3.5 py-3 opacity-80">
-      <span className="text-[14.5px] leading-snug font-semibold">{record.title}</span>
-      <span className="text-[13px] text-soft">{record.agent}</span>
-      <span className="font-[family-name:var(--font-mono)] text-[11.5px] text-faint">
-        {where} · {record.commit} · {when(record.at)}
-      </span>
+    <article aria-label={record.title} className="flex flex-col gap-1.5 rounded-[7px] border border-rule bg-raised px-3.5 py-3">
+      <span className="text-[14.5px] leading-snug font-semibold text-soft">{record.title}</span>
+      <span className="text-[13px] text-muted">{record.agent}</span>
+      <span className="font-[family-name:var(--font-mono)] text-[11.5px] text-faint">{[where, record.commit, when(record.at)].filter(Boolean).join(" · ")}</span>
+      {accepted && record.uncommitted && (
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-warn">
+          Not committed yet
+          {onMerge && (
+            <button className="label !text-[11px] !text-signal hover:underline" onClick={onMerge}>
+              Merge into {record.target || "your branch"}
+            </button>
+          )}
+        </span>
+      )}
       {record.url && (
         <button className="self-start text-[12.5px] text-muted underline decoration-rule-strong underline-offset-2 hover:text-ink" onClick={() => void api.openGithubPage(record.url!).catch(() => undefined)}>
           Open on GitHub
@@ -579,13 +555,16 @@ function Board({ history }: { history: PullRecord[] }) {
   const hiddenKeys = useHiddenKeys(projectRoot);
   const hide = useBoardHidden((state) => state.hide);
   const [showing, setShowing] = useState<Partial<Record<BoardColumn, boolean>>>({});
+  // Accepted changes being merged after all.
+  const [merging, setMerging] = useState<string | null>(null);
+  const mergingTab = tabs.find((tab) => tab.id === merging);
   const hiddenOf = (column: BoardColumn, count: number): HiddenCards => ({ count, showing: !!showing[column], toggle: () => setShowing((current) => ({ ...current, [column]: !current[column] })) });
   const working = tabs.filter((tab) => BUSY.has(tab.status));
   const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0);
   const reviewed = open.filter((tab) => REVIEWED.includes(reviewStage(tab.id, reviewState)));
   const waiting = open.filter((tab) => !reviewed.includes(tab));
   // Tasks that ended without a pull request wait for the user too; failed ones first.
-  const outcomes = withoutPull(tabs).sort((left, right) => Number(lastError(right) !== null) - Number(lastError(left) !== null));
+  const outcomes = tabs.filter(endedWithoutPull).sort((left, right) => Number(lastError(right) !== null) - Number(lastError(left) !== null));
   // What is wrong comes first.
   reviewed.sort((left, right) => Number(reviewStage(right.id, reviewState) === "problems") - Number(reviewStage(left.id, reviewState) === "problems"));
 
@@ -594,7 +573,10 @@ function Board({ history }: { history: PullRecord[] }) {
   const waitingItems = [...outcomes.map((tab) => ({ tab, outcome: true })), ...waiting.map((tab) => ({ tab, outcome: false }))];
   const waitingCards = hideableCards(waitingItems, hiddenKeys, !!showing.waiting, (item) => agentCardKey("waiting", item.tab), (item) => pullTitle(item.tab), (item) => (item.outcome ? <OutcomeCard tab={item.tab} /> : <PullCard tab={item.tab} />));
   const reviewedCards = hideableCards(reviewed, hiddenKeys, !!showing.reviewed, (tab) => agentCardKey("reviewed", tab), pullTitle, (tab) => <PullCard tab={tab} />);
-  const mergedCards = hideableCards(history, hiddenKeys, !!showing.merged, mergedCardKey, (record) => record.title, (record) => <MergedCard record={record} />);
+  const mergedCards = hideableCards(history, hiddenKeys, !!showing.merged, mergedCardKey, (record) => record.title, (record) => {
+    const agent = record.uncommitted ? tabs.find((tab) => tab.id === record.tabId && !BUSY.has(tab.status)) : undefined;
+    return <DoneCard record={record} onMerge={agent && (() => setMerging(agent.id))} />;
+  });
   const mergedShown = history.filter((record) => !hiddenKeys.has(mergedCardKey(record)));
   return (
     <div className="grid min-h-0 flex-1 grid-cols-5 gap-3">
@@ -615,21 +597,22 @@ function Board({ history }: { history: PullRecord[] }) {
         {reviewedCards.cards}
       </Column>
       <Column
-        title="Merged"
+        title="Done"
         count={history.length - mergedCards.hidden}
         hidden={hiddenOf("merged", mergedCards.hidden)}
         action={
           projectRoot && mergedShown.length > 1 ? (
-            <button className="text-action !text-[11px]" title="Hide every merged card; the merge history stays" onClick={() => hide(projectRoot, mergedShown.map(mergedCardKey))}>
+            <button className="text-action !text-[11px]" title="Hide every card here; the history stays" onClick={() => hide(projectRoot, mergedShown.map(mergedCardKey))}>
               Hide all
             </button>
           ) : undefined
         }
       >
-        {history.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">Nothing merged yet.</p>}
+        {history.length === 0 && <p className="px-1.5 py-1 text-[13px] leading-relaxed text-faint">What you accept or merge shows here.</p>}
         {history.length > 0 && mergedCards.hidden === history.length && !showing.merged && <AllHidden count={history.length} />}
         {mergedCards.cards}
       </Column>
+      {mergingTab && <MergeDialog tab={mergingTab} onClose={() => setMerging(null)} />}
     </div>
   );
 }
@@ -938,12 +921,44 @@ function ReviewPanel({ tab }: { tab: AgentTab }) {
 
 type Confirming = { push: boolean } | null;
 
-/** Before anything runs: the commit message, the exact git commands, and what could go wrong. */
-function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; plan: PullPlan; push: boolean; onClose: () => void; onDone: (message: string) => void }) {
-  const mergePull = useStore((state) => state.mergePull);
-  const openPullOnGithub = useStore((state) => state.openPullOnGithub);
-  const [title, setTitle] = useState(() => pullTitle(tab).replace(/…$/, ""));
-  const [github, setGithub] = useState(false);
+type Way = "merge" | "push" | "github";
+
+/** Where an agent's changes can go; read again each time it is asked. */
+function usePlan(tabId: string, again: unknown): PullPlan | null {
+  const projectRoot = useStore((state) => state.projectRoot);
+  const [plan, setPlan] = useState<PullPlan | null>(null);
+  useEffect(() => {
+    if (!projectRoot) {
+      return;
+    }
+    let current = true;
+    api
+      .pullPlan(projectRoot, tabId)
+      .then((answer) => current && setPlan(answer))
+      .catch(() => current && setPlan(null));
+    return () => {
+      current = false;
+    };
+  }, [projectRoot, tabId, again]);
+  return plan;
+}
+
+/** Merging from outside the pull request's page: the dialog also asks whether to push. */
+export function MergeDialog({ tab, onClose }: { tab: AgentTab; onClose: () => void }) {
+  const plan = usePlan(tab.id, null);
+  const setNotice = useStore((state) => state.setNotice);
+  return plan ? createPortal(<ConfirmMerge tab={tab} plan={plan} onClose={onClose} onDone={(message) => (onClose(), setNotice(message))} />, document.body) : null;
+}
+
+/** Before anything runs: the commit message, the exact git commands, and what could go wrong.
+ *  Without `push`, the user chooses here where the changes go. */
+function ConfirmMerge({ tab, plan, push: asked, onClose, onDone }: { tab: AgentTab; plan: PullPlan; push?: boolean; onClose: () => void; onDone: (message: string) => void }) {
+  const history = useReviewStore((state) => state.history);
+  const accepted = acceptedNotCommitted(tab.id, history);
+  const [title, setTitle] = useState(() => (tab.changes.length === 0 && accepted[0] ? accepted[0].title : pullTitle(tab)).replace(/…$/, ""));
+  const [way, setWay] = useState<Way>(asked ? "push" : "merge");
+  const github = way === "github";
+  const push = way !== "merge";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const target = plan.target ?? "?";
@@ -959,22 +974,7 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
     setBusy(true);
     setError("");
     try {
-      if (github) {
-        const record = await openPullOnGithub(tab.id, title, pullSummary(tab));
-        await useTaskStore.getState().merged(tab.id, record);
-        if (record.url) {
-          await api.openGithubPage(record.url).catch(() => undefined);
-        }
-        onDone(record.url ? `Pushed ${record.branch}; the pull request opened in your browser.` : `Pushed ${record.branch} to origin.`);
-      } else {
-        const merged = await mergePull(tab.id, title, push);
-        await useTaskStore.getState().merged(tab.id, merged.record);
-        onDone(
-          merged.pushError
-            ? `Merged into ${merged.record.target} (${merged.record.commit}), but not pushed: ${merged.pushError}`
-            : `Merged into ${merged.record.target} (${merged.record.commit})${merged.record.pushed ? " and pushed" : ""}.`,
-        );
-      }
+      onDone(github ? await openOnGithub(tab.id, title) : await mergeChanges(tab.id, title, push));
     } catch (problem) {
       setError(errorText(problem));
       setBusy(false);
@@ -1014,13 +1014,30 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
             {commands.join("\n")}
           </pre>
         </div>
-        {push && (
+        {accepted.length > 0 && <p className="text-[13.5px] text-muted">What you accepted from {tab.name} and did not commit goes in too: the copies in your files become part of the merge.</p>}
+        {asked === undefined && (
+          <fieldset className="flex flex-col gap-1.5 text-[13.5px] text-soft">
+            <legend className="mb-1.5 text-[12.5px] text-muted">Where it goes</legend>
+            {([
+              ["merge", `Into ${target}, on this computer only`],
+              ["push", `Into ${target}, and push ${target} to origin`],
+              ["github", "To GitHub, as a pull request"],
+            ] as const).map(([value, label]) => (
+              <label key={value} className={`flex items-center gap-2.5 ${value !== "merge" && !plan.remote ? "text-faint" : ""}`}>
+                <input type="radio" name="way" checked={way === value} disabled={value !== "merge" && !plan.remote} onChange={() => setWay(value)} />
+                {label}
+              </label>
+            ))}
+            {!plan.remote && <span className="text-[13px] text-muted">This project has no remote named origin to push to.</span>}
+          </fieldset>
+        )}
+        {asked && (
           <label className={`flex items-center gap-2.5 text-[13.5px] ${plan.remote ? "text-soft" : "text-faint"}`}>
-            <input type="checkbox" checked={github} disabled={!plan.remote} onChange={(event) => setGithub(event.target.checked)} />
+            <input type="checkbox" checked={github} disabled={!plan.remote} onChange={(event) => setWay(event.target.checked ? "github" : "push")} />
             Open a pull request on GitHub instead of pushing to {target}
           </label>
         )}
-        {push && !plan.remote && <p className="text-[13px] text-muted">This project has no remote named origin: the merge will happen here only.</p>}
+        {asked && !plan.remote && <p className="text-[13px] text-muted">This project has no remote named origin: the merge will happen here only.</p>}
         {error && (
           <p role="alert" className="text-[13.5px] leading-relaxed whitespace-pre-wrap text-signal">
             {error}
@@ -1039,37 +1056,21 @@ function ConfirmMerge({ tab, plan, push, onClose, onDone }: { tab: AgentTab; pla
   );
 }
 
-function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
+function Detail({ tab }: { tab: AgentTab }) {
   const setPulls = useUiStore((state) => state.setPulls);
-  const projectRoot = useStore((state) => state.projectRoot);
-  const resetChanges = useStore((state) => state.resetChanges);
   const setNotice = useStore((state) => state.setNotice);
   const diffs = useDiffs(tab);
   const review = useReviewStore((state) => state.reviews[tab.id]);
-  const [plan, setPlan] = useState<PullPlan | null>(null);
   const [confirming, setConfirming] = useState<Confirming>(null);
+  const plan = usePlan(tab.id, confirming);
+  const { accept, accepting, conflicts, cancel } = useAccept(tab.id);
   const busy = BUSY.has(tab.status);
-
-  useEffect(() => {
-    if (!projectRoot) {
-      return;
-    }
-    let current = true;
-    api
-      .pullPlan(projectRoot, tab.id)
-      .then((answer) => current && setPlan(answer))
-      .catch(() => current && setPlan(null));
-    return () => {
-      current = false;
-    };
-  }, [projectRoot, tab.id, confirming]);
 
   const target = plan?.target ?? "main";
   const summary = pullSummary(tab);
   const discard = async () => {
     if (await askFirst(`Throw away what ${tab.name} changed? The agent and its chat stay.`)) {
-      await resetChanges(tab.id);
-      await useTaskStore.getState().released(tab.id);
+      await discardChanges(tab.id);
       setPulls({ pull: null });
     }
   };
@@ -1089,6 +1090,9 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
         <button className="ghost-button !text-signal" disabled={busy || tab.changes.length === 0} onClick={() => void discard()}>
           Discard
         </button>
+        <button className="ghost-button" disabled={busy || accepting || tab.changes.length === 0} title="Only copy the changes into your files, without a commit" onClick={() => void accept(false)}>
+          Accept
+        </button>
         <button className="ghost-button" disabled={busy || tab.changes.length === 0 || !plan?.target} title={plan && !plan.target ? "The project is not on a branch" : undefined} onClick={() => setConfirming({ push: false })}>
           Merge into {target}
         </button>
@@ -1096,9 +1100,22 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
           Merge and push
         </button>
       </div>
+      {conflicts.length > 0 && (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-signal-line/60 px-5 py-3 text-[14px] text-soft">
+          <span className="flex-1">
+            You changed these files since the agent started: <span className="text-signal">{conflicts.join(", ")}</span>
+          </span>
+          <button className="ghost-button !border-signal-line !text-signal" onClick={() => void accept(true)}>
+            Overwrite
+          </button>
+          <button className="ghost-button" onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+      )}
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1.35fr)_minmax(340px,1fr)]">
         <div aria-label="Code" className="min-h-0 overflow-y-auto border-r border-rule">
-          {tab.changes.length === 0 && <p className="px-5 py-4 text-[14px] text-muted">{busy ? "The agent is still working." : "Nothing left to merge: these changes were merged or thrown away."}</p>}
+          {tab.changes.length === 0 && <p className="px-5 py-4 text-[14px] text-muted">{busy ? "The agent is still working." : "Nothing left to decide: these changes were accepted, merged or thrown away."}</p>}
           {tab.changes.map((change) => (
             <FileDiff key={change.path} path={change.path} status={change.status} diff={diffs.get(change.path)} tooLarge={change.too_large} review={review} />
           ))}
@@ -1127,7 +1144,6 @@ function Detail({ tab, onMerged }: { tab: AgentTab; onMerged: () => void }) {
           onDone={(message) => {
             setConfirming(null);
             setNotice(message);
-            onMerged();
             setPulls({ pull: null });
           }}
         />
@@ -1142,14 +1158,8 @@ export function PullRequests() {
   const setPulls = useUiStore((state) => state.setPulls);
   const projectRoot = useStore((state) => state.projectRoot);
   const tabs = useStore((state) => state.tabs);
-  const history = useReviewStore((state) => state.history);
-  const loadHistory = useReviewStore((state) => state.loadHistory);
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory, projectRoot]);
-  // Reviews, and whether each still matches its changes: again whenever an agent's changes change.
-  const changeKey = tabs.map((tab) => `${tab.id}:${tab.status}:${tab.changes.length}:${tab.changes.map((change) => change.modified.length).join(",")}`).join("|");
-  const loadReviews = useReviewStore((state) => state.load);
+  const history = useHistory();
+  useReviews();
   const loadTasks = useTaskStore((state) => state.load);
   // Tasks can change outside the IDE too (Backlog.md's own board or command): read them again on focus.
   useEffect(() => {
@@ -1158,20 +1168,17 @@ export function PullRequests() {
     window.addEventListener("focus", reload);
     return () => window.removeEventListener("focus", reload);
   }, [loadTasks, projectRoot]);
-  useEffect(() => {
-    void loadReviews();
-  }, [loadReviews, projectRoot, changeKey]);
 
   const open = pulls?.pull ? tabs.find((tab) => tab.id === pulls.pull) : undefined;
   return (
     <main aria-label="Tasks and pull requests" className="panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {open ? (
-        <Detail tab={open} onMerged={() => void loadHistory()} />
+        <Detail key={open.id} tab={open} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 py-4">
           <div className="flex items-center gap-3">
             <h1 className="text-[21px] font-semibold">Tasks and pull requests</h1>
-            <span className="text-[13px] text-muted">tasks from Backlog.md go to agents; each agent works on its own branch, and its changes wait here until you merge them</span>
+            <span className="text-[13px] text-muted">tasks from Backlog.md go to agents; each agent works on its own branch, and its changes wait here until you accept or merge them</span>
             <span className="flex-1" />
             <button className="ghost-button" onClick={() => setPulls(null)}>
               Close
@@ -1192,7 +1199,7 @@ export function useWaitingPulls(): { count: number; problems: number } {
   const hiddenKeys = useHiddenKeys(projectRoot);
   // Cards hidden from the board are not counted either.
   const open = tabs.filter((tab) => !BUSY.has(tab.status) && tab.changes.length > 0 && !hiddenKeys.has(agentCardKey(REVIEWED.includes(reviewStage(tab.id, reviewState)) ? "reviewed" : "waiting", tab)));
-  const outcomes = withoutPull(tabs).filter((tab) => !hiddenKeys.has(agentCardKey("waiting", tab)));
+  const outcomes = tabs.filter(endedWithoutPull).filter((tab) => !hiddenKeys.has(agentCardKey("waiting", tab)));
   return {
     count: open.length + outcomes.length,
     problems: open.filter((tab) => reviewStage(tab.id, reviewState) === "problems").length + outcomes.filter((tab) => lastError(tab) !== null).length,

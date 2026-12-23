@@ -1,6 +1,6 @@
 // The project's tasks, from Backlog.md (backend: backlog.rs, which only runs Backlog.md's own
 // `backlog` command). A task given to an agent becomes its prompt and moves to the second status
-// ("In Progress"); when the agent's pull request is merged it moves to the last one ("Done").
+// ("In Progress"); when the agent's changes are accepted or merged it moves to the last one ("Done").
 
 import { create } from "zustand";
 import { api, errorText, type BacklogStatus, type BacklogTask, type PullRecord } from "./api";
@@ -15,12 +15,16 @@ interface TaskState {
   error: string;
   installing: boolean;
   load: () => Promise<void>;
+  /** Reads the backlog's status names if nothing has yet: a decision can come before the board is opened. */
+  know: () => Promise<void>;
   install: () => Promise<void>;
   setUp: () => Promise<void>;
   create: (title: string, description: string, criteria: string[], priority: string | null) => Promise<string>;
   give: (taskId: string, to: Assignee) => Promise<void>;
   /** The agent's pull request was merged: its task is done. */
   merged: (tabId: string, record: PullRecord) => Promise<void>;
+  /** The agent's changes were copied into the project's files: its task is done. */
+  accepted: (tabId: string, files: string[]) => Promise<void>;
   /** The agent's changes were thrown away, or the user took the task back: it waits again. */
   released: (tabId: string, note?: string) => Promise<void>;
   /** Sends the agent its task again, after a run that failed. */
@@ -48,6 +52,11 @@ export function taskPrompt(task: BacklogTask): string {
   return parts.join("\n\n");
 }
 
+/** The first line of a task's prompt without what only the agent needs: the task's title. */
+export function withoutTaskId(line: string): string {
+  return line.replace(/^Task \S+ from the project's backlog: /, "");
+}
+
 export const useTaskStore = create<TaskState>((set, get) => ({
   status: null,
   tasks: [],
@@ -68,6 +77,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       }
     } catch (error) {
       set({ error: errorText(error) });
+    }
+  },
+
+  know: async () => {
+    if (!get().status) {
+      await get().load();
     }
   },
 
@@ -139,11 +154,30 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return;
     }
     main.setAgentTask(tabId, null);
+    await get().know();
     const done = record.outcome === "merged";
     const summary = done ? `Merged into ${record.target} (${record.commit})${record.pushed ? " and pushed" : ""} from AGENTCode.` : undefined;
     const notes = done ? undefined : `Pull request opened on GitHub${record.url ? `: ${record.url}` : ""}.`;
     try {
       await api.backlogUpdate(main.projectRoot, taskId, done ? statuses(get()).done : statuses(get()).working, { summary, notes });
+    } catch (error) {
+      set({ error: errorText(error) });
+    }
+    await get().load();
+  },
+
+  accepted: async (tabId, files) => {
+    const main = useStore.getState();
+    const tab = main.tabs.find((candidate) => candidate.id === tabId);
+    if (!main.projectRoot || !tab?.taskId) {
+      return;
+    }
+    const taskId = tab.taskId;
+    main.setAgentTask(tabId, null);
+    await get().know();
+    const shown = files.length > 5 ? `${files.slice(0, 5).join(", ")} and ${files.length - 5} more` : files.join(", ");
+    try {
+      await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).done, { summary: `Accepted into the project's files from the agent ${tab.name} in AGENTCode: ${shown}.` });
     } catch (error) {
       set({ error: errorText(error) });
     }
@@ -157,6 +191,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return;
     }
     main.setAgentTask(tabId, null);
+    await get().know();
     try {
       await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).todo, { notes: note });
     } catch (error) {
@@ -188,6 +223,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     const taskId = tab.taskId;
     main.setAgentTask(tabId, null);
+    await get().know();
     try {
       await api.backlogUpdate(main.projectRoot, taskId, statuses(get()).done, { summary: `Done by the agent ${tab.name} in AGENTCode, without changing a file.` });
     } catch (error) {

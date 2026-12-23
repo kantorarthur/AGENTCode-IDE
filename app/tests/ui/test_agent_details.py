@@ -34,7 +34,7 @@ with sync_playwright() as p:
 
     panel.get_by_role("option", name="Books").click(button="right"); page.wait_for_timeout(200)
     menu = page.get_by_role("menu", name="Books actions")
-    check("right click opens the agent's menu", menu.count() == 1 and [t.strip() for t in menu.get_by_role("menuitem").all_inner_texts()] == ["Show details", "Delete agent from project"])
+    check("right click opens the agent's menu", menu.count() == 1 and [t.strip() for t in menu.get_by_role("menuitem").all_inner_texts()] == ["See its changes", "Show details", "Delete agent from project"])
     page.screenshot(path=f"{SHOTS}/agent_menu.png")
     page.keyboard.press("Escape"); page.wait_for_timeout(100)
     check("Escape closes it", menu.count() == 0)

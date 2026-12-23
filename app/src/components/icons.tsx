@@ -25,6 +25,16 @@ const paths: Record<string, ReactNode> = {
       <path d="M6 7v10M18 10c0 4-6 3-12 7" />
     </>
   ),
+  tree: (
+    <>
+      <rect x="9" y="3" width="6" height="5" rx="1" />
+      <rect x="3" y="16" width="6" height="5" rx="1" />
+      <rect x="15" y="16" width="6" height="5" rx="1" />
+      <path d="M12 8v4M6 16v-4h12v4" />
+    </>
+  ),
+  fit: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+  minus: <path d="M5 12h14" />,
   changes: (
     <>
       <circle cx="6" cy="6" r="2" />

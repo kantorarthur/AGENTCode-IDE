@@ -57,7 +57,7 @@ with sync_playwright() as p:
     screen = page.get_by_role("main", name="Tasks and pull requests")
     waiting = page.get_by_role("region", name="Waiting for review")
     reviewed = page.get_by_role("region", name="Reviewed")
-    check("four columns", [page.get_by_role("region", name=n).count() for n in ["Agent working", "Waiting for review", "Reviewed", "Merged"]] == [1, 1, 1, 1])
+    check("four columns", [page.get_by_role("region", name=n).count() for n in ["Agent working", "Waiting for review", "Reviewed", "Done"]] == [1, 1, 1, 1])
     check("a review that looks right goes to Reviewed, green", "ASan on every test" in reviewed.inner_text() and "Looks right" in reviewed.inner_text())
     check("an outdated review waits again", "Remove locks from the hot path." in waiting.inner_text() and "Changed after Reviewer's review" in waiting.inner_text())
     check("not reviewed shown", "Not reviewed yet" in waiting.inner_text())

@@ -30,6 +30,7 @@ import { restartLanguageServers } from "./lib/lsp";
 import { forgetProject, rememberProject } from "./lib/project";
 import { useSpend } from "./lib/spend";
 import * as groups from "./lib/editorGroups";
+import { applyHelper, endHelpers, type Helper, type HelperUpdate } from "./lib/helpers";
 import { foldersOf, normalizeScope, sameScope, scopeChangeMessage, scopeInstructions, scopeLabel } from "./lib/scope";
 import { agentKey, fileKey, parseKey, visibleKeys, type DropZone, type Layout, type PaneKey } from "./lib/editorGroups";
 import { ANTHROPIC_DRY_RUN_MODEL, ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, CHATGPT_PROVIDER, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, type ModelOption } from "./lib/models";
@@ -61,6 +62,8 @@ export interface AgentTab {
   skills: string[];
   /** Claude: the conversation id, chosen at deploy time and kept across messages. */
   sessionId: string;
+  /** Claude: what the CLI last said the whole conversation had cost. A message costs what it adds. */
+  sessionCostUsd: number | null;
   /** Codex: the thread, reported after the first message. */
   threadId: string | null;
   /** True after the first message: the next one continues the conversation. */
@@ -92,6 +95,8 @@ export interface AgentTab {
   turns: number;
   resultText: string;
   activity: string[];
+  /** The sub-agents it started for its last message. */
+  helpers: Helper[];
   /** The steps verification will run, from the "verify-plan" event; results fill in by key. */
   verifyPlan: PlanEntry[];
   verification: StepResult[];
@@ -242,7 +247,8 @@ interface State {
   /** Puts skills taken off an agent's list back on it (all of them when no id is given). */
   showSkillsForAgent: (tabId: string, skillId?: string) => void;
   newChat: (tabId: string) => void;
-  resetChanges: (tabId: string) => Promise<void>;
+  /** True when they were thrown away. */
+  resetChanges: (tabId: string) => Promise<boolean>;
   removeAgent: (tabId: string) => Promise<void>;
   runDryRun: () => Promise<void>;
   stopAgent: (tabId: string) => Promise<void>;
@@ -277,7 +283,8 @@ interface State {
   handleVerifyPlan: (event: VerifyPlanEvent) => void;
   handleVerifyProgress: (event: VerifyProgressEvent) => void;
   loadToolchain: () => Promise<void>;
-  acceptTab: (tabId: string, force: boolean) => Promise<string[]>;
+  /** Decisions about changes go through lib/pulls.ts, which also tells the task and the history. */
+  acceptTab: (tabId: string, title: string, force: boolean) => Promise<string[]>;
   discardTab: (tabId: string) => Promise<void>;
   /** Links an agent to the Backlog.md task it was given. */
   setAgentTask: (tabId: string, taskId: string | null) => void;
@@ -330,6 +337,7 @@ interface SavedAgent {
   model: string;
   skills: string[];
   sessionId: string;
+  sessionCostUsd?: number | null;
   threadId: string | null;
   started: boolean;
   skillsSent?: string[];
@@ -350,6 +358,8 @@ interface SavedAgent {
 function newTab(agent: SavedAgent): AgentTab {
   return {
     ...agent,
+    // Before this was kept, a reply's cost was the total as the CLI gave it.
+    sessionCostUsd: agent.sessionCostUsd !== undefined ? agent.sessionCostUsd : ([...agent.messages].reverse().find((message) => message.role === "agent" && message.costUsd != null)?.costUsd ?? null),
     pullSince: agent.pullSince ?? 0,
     taskId: agent.taskId ?? null,
     skillsSent: agent.skillsSent ?? (agent.started ? agent.skills : []),
@@ -368,6 +378,7 @@ function newTab(agent: SavedAgent): AgentTab {
     turns: 0,
     resultText: "",
     activity: [],
+    helpers: [],
     verifyPlan: [],
     verification: [],
     verifyWarnings: [],
@@ -389,8 +400,8 @@ function newSessionId(): string {
 }
 
 function savedAgent(tab: AgentTab): SavedAgent {
-  const { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId } = tab;
-  return { id, name, provider, model, skills, sessionId, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId };
+  const { id, name, provider, model, skills, sessionId, sessionCostUsd, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId } = tab;
+  return { id, name, provider, model, skills, sessionId, sessionCostUsd, threadId, started, skillsSent, scope, scopeSent, hiddenSkills, undoneOutside, createdAt, totalInputTokens, totalOutputTokens, runs, messages, costUsd, pullSince, taskId };
 }
 
 /** Skills turned on or off during a conversation: the agent is told with the next message, since
@@ -446,7 +457,10 @@ interface StreamMessage {
   subtype?: string;
   is_error?: boolean;
   result?: string;
+  /** What this run cost. */
   total_cost_usd?: number;
+  /** What the whole conversation has cost, as the CLI counts it. */
+  session_cost_usd?: number;
   num_turns?: number;
   usage?: Record<string, number>;
   message?: { content?: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown>; is_error?: boolean; content?: unknown }> };
@@ -470,6 +484,9 @@ function describeMessage(message: StreamMessage): string | null {
     return null;
   }
   for (const block of message.message?.content ?? []) {
+    if (block.type === "tool_use" && (block.name === "Agent" || block.name === "Task")) {
+      return `helper: ${String(block.input?.description ?? "")}`.trim();
+    }
     if (block.type === "tool_use") {
       const target = block.input?.file_path ?? block.input?.command ?? block.input?.pattern ?? "";
       return `${block.name ?? "tool"} ${String(target)}`.trim();
@@ -980,6 +997,7 @@ export const useStore = create<State>((set, get) => {
         prompt: text,
         error: null,
         activity: [],
+        helpers: [],
         skillsSent: current.skills,
         scopeSent: current.scope,
         undoneOutside: [],
@@ -1005,6 +1023,7 @@ export const useStore = create<State>((set, get) => {
           codexPath: settings.codexPath || null,
           sessionId: tab.provider === ANTHROPIC_PROVIDER ? tab.sessionId : null,
           resume: tab.started,
+          sessionCostUsd: tab.provider === ANTHROPIC_PROVIDER ? tab.sessionCostUsd : null,
           threadId: tab.threadId,
           instructions: [skillInstructions(tab.skills, skillCatalog), scopeInstructions(tab.scope, folders)].filter(Boolean).join("\n"),
           localServer: settings.localServer || null,
@@ -1042,21 +1061,23 @@ export const useStore = create<State>((set, get) => {
     },
 
     newChat: (tabId) => {
-      updateTab(tabId, () => ({ sessionId: newSessionId(), threadId: null, started: false, skillsSent: [], scopeSent: [], undoneOutside: [], messages: [], resultText: "", activity: [], error: null }));
+      updateTab(tabId, () => ({ sessionId: newSessionId(), sessionCostUsd: null, threadId: null, started: false, skillsSent: [], scopeSent: [], undoneOutside: [], messages: [], resultText: "", activity: [], helpers: [], error: null }));
       saveAgents();
     },
 
     resetChanges: async (tabId) => {
       const { projectRoot } = get();
       if (!projectRoot) {
-        return;
+        return false;
       }
       try {
         await api.resetAgentChanges(projectRoot, tabId);
         updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
         saveAgents();
+        return true;
       } catch (error) {
         set({ alert: errorText(error) });
+        return false;
       }
     },
 
@@ -1110,7 +1131,7 @@ export const useStore = create<State>((set, get) => {
       const status = findTab(tabId)?.status;
       if (!stopped && (status === "starting" || status === "running")) {
         // Nothing runs for it any more, so no event will say that it ended.
-        updateTab(tabId, () => ({ status: "stopped" }));
+        updateTab(tabId, (tab) => ({ status: "stopped", helpers: endHelpers(tab.helpers) }));
         saveAgents(tabId);
       }
     },
@@ -1426,12 +1447,13 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    acceptTab: async (tabId, force) => {
+    acceptTab: async (tabId, title, force) => {
       const { projectRoot } = get();
-      if (!projectRoot) {
+      const agent = get().tabs.find((tab) => tab.id === tabId);
+      if (!projectRoot || !agent) {
         return [];
       }
-      const result = await api.acceptAgent(projectRoot, tabId, force);
+      const result = await api.acceptAgent(projectRoot, tabId, agent.name, title, force);
       if (result.conflicts.length === 0) {
         // The agent stays; what it changed is its new starting point.
         updateTab(tabId, () => ({ changes: [], selectedFile: null, verification: [], verifyPlan: [], verifyWarnings: [], status: "idle", pullSince: Date.now() }));
@@ -1524,6 +1546,10 @@ export const useStore = create<State>((set, get) => {
         saveAgents(event.tabId);
         return;
       }
+      if (event.kind === "helper") {
+        updateTab(event.tabId, (tab) => ({ helpers: applyHelper(tab.helpers, event.payload as HelperUpdate) }));
+        return;
+      }
       if (event.kind === "result") {
         const result = event.payload as RunResult;
         // OpenCode's models are billed; the ChatGPT plan and the user's own server are not.
@@ -1538,6 +1564,7 @@ export const useStore = create<State>((set, get) => {
           runs: tab.runs + 1,
           turns: result.turns,
           resultText: result.text,
+          helpers: endHelpers(tab.helpers),
           status: result.success ? (verify ? "verifying" : "done") : "failed",
         }));
         void enforceScope(event.tabId).then(() => {
@@ -1555,8 +1582,10 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       if (event.kind === "stopped") {
-        agentReply(event.tabId, "Stopped.", null, true);
-        updateTab(event.tabId, () => ({ status: "stopped" }));
+        // It may have answered while its helpers were still working, which cost something.
+        const partial = event.payload as { text: string; costUsd: number } | null;
+        agentReply(event.tabId, partial?.text ? `${partial.text}\n\nStopped.` : "Stopped.", partial?.costUsd ?? null, true);
+        updateTab(event.tabId, (tab) => ({ status: "stopped", helpers: endHelpers(tab.helpers) }));
         void enforceScope(event.tabId).then(() => refreshChanges(event.tabId));
         return;
       }
@@ -1565,7 +1594,7 @@ export const useStore = create<State>((set, get) => {
         if (tab && (tab.status === "running" || tab.status === "starting")) {
           const reason = tab.activity.at(-1) ?? "";
           agentReply(event.tabId, `The agent exited before finishing.${reason ? ` ${reason}` : ""}`, null, true);
-          updateTab(event.tabId, () => ({ status: "failed", error: "The agent exited before finishing." }));
+          updateTab(event.tabId, (current) => ({ status: "failed", error: "The agent exited before finishing.", helpers: endHelpers(current.helpers) }));
           void enforceScope(event.tabId).then(() => refreshChanges(event.tabId));
         }
         return;
@@ -1585,6 +1614,8 @@ export const useStore = create<State>((set, get) => {
           runs: tab.runs + 1,
           turns: message.num_turns ?? 0,
           resultText: message.result ?? "",
+          sessionCostUsd: message.session_cost_usd ?? message.total_cost_usd ?? tab.sessionCostUsd,
+          helpers: endHelpers(tab.helpers),
           status: message.is_error ? "failed" : verify ? "verifying" : "done",
         }));
         void enforceScope(event.tabId).then(() => {

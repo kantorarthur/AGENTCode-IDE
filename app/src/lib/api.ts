@@ -401,19 +401,21 @@ export interface PullPlan {
   identity: string | null;
 }
 
-/** A pull request merged into the project, or opened on GitHub. */
+/** A pull request merged into the project, accepted into its files, or opened on GitHub. */
 export interface PullRecord {
   tabId: string;
   agent: string;
   title: string;
   branch: string;
   target: string;
-  outcome: "merged" | "github";
+  outcome: "merged" | "accepted" | "github";
   commit: string;
   pushed: boolean;
   url: string | null;
   files: string[];
   at: number;
+  /** Accepted: some of its files are not committed yet, so it can still be merged. */
+  uncommitted: boolean;
 }
 
 export interface PullMerged {
@@ -429,7 +431,7 @@ export interface ApplyResult {
 
 export interface AgentEvent {
   tabId: string;
-  kind: "message" | "activity" | "result" | "stderr" | "exited" | "stopped" | "error" | "session";
+  kind: "message" | "activity" | "helper" | "result" | "stderr" | "exited" | "stopped" | "error" | "session";
   payload: unknown;
 }
 
@@ -499,6 +501,8 @@ export interface StartAgentArgs {
   /** Claude: the agent's conversation; resume after its first message. */
   sessionId?: string | null;
   resume?: boolean;
+  /** Claude: what the conversation had cost before this message, as the CLI counts it. */
+  sessionCostUsd?: number | null;
   /** Codex: the thread to continue. */
   threadId?: string | null;
   /** The agent's skills, added to its system prompt. */
@@ -591,8 +595,8 @@ export const api = {
   terminalWrite: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: number) => invoke<void>("terminal_close", { id }),
-  acceptAgent: (projectRoot: string, tabId: string, force: boolean) =>
-    invoke<ApplyResult>("accept_agent", { projectRoot, tabId, force }),
+  acceptAgent: (projectRoot: string, tabId: string, agent: string, title: string, force: boolean) =>
+    invoke<ApplyResult>("accept_agent", { projectRoot, tabId, agent, title, force }),
   discardAgent: (projectRoot: string, tabId: string) => invoke<void>("discard_agent", { projectRoot, tabId }),
   pullPlan: (projectRoot: string, tabId: string) => invoke<PullPlan>("pull_plan", { projectRoot, tabId }),
   pullMerge: (projectRoot: string, tabId: string, agent: string, title: string, push: boolean) => invoke<PullMerged>("pull_merge", { projectRoot, tabId, agent, title, push }),

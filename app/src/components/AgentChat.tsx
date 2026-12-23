@@ -6,11 +6,12 @@ import { colorLanguageForPath, languageColor } from "../lib/fileColors";
 import { diffLines, previewLines, type LineDiff } from "../lib/lineDiff";
 import { CHATGPT_PROVIDER, contextTooShort, formatTokens, formatUsd, LOCAL_PROVIDER, OPENCODE_PROVIDER, OPENCODE_SERVICES, providerLabel, smallModel, stuckReason } from "../lib/models";
 import { languageForPath } from "../lib/monaco";
+import { discardChanges, useAccept } from "../lib/pulls";
 import { matches, useBinding, useShortcutLabel } from "../lib/shortcuts";
 import { editorTheme } from "../lib/theme";
 import { modelLabel, useStore, type AgentTab } from "../store";
 import { useUiStore } from "../uiStore";
-import { formatDuration, isBusy } from "./agentStatus";
+import { formatDuration, isBusy, useNow } from "./agentStatus";
 import { Icon } from "./icons";
 import { Dropdown, MenuItem } from "./ui";
 import { VerificationPanel } from "./VerificationPanel";
@@ -23,30 +24,15 @@ function useDiffs(changes: ChangedFile[]): Map<string, LineDiff> {
   return useMemo(() => new Map(changes.filter((change) => !change.too_large).map((change) => [change.path, diffLines(change.original, change.modified)])), [changes]);
 }
 
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) {
-      return;
-    }
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
-}
-
 /** The agent on screen: its worktree and actions, the conversation, and the message box. */
 export function AgentChat({ tab }: { tab: AgentTab }) {
-  const acceptTab = useStore((state) => state.acceptTab);
-  const resetChanges = useStore((state) => state.resetChanges);
   const stopAgent = useStore((state) => state.stopAgent);
   const cancelVerification = useStore((state) => state.cancelVerification);
   const newChat = useStore((state) => state.newChat);
   const removeAgent = useStore((state) => state.removeAgent);
   const diffView = useUiStore((state) => state.diffView);
   const setDiffView = useUiStore((state) => state.setDiffView);
-  const [conflicts, setConflicts] = useState<string[]>([]);
-  const [accepting, setAccepting] = useState(false);
+  const { accept, accepting, conflicts, cancel } = useAccept(tab.id);
   const diffs = useDiffs(tab.changes);
   // The selected agent's message box is the one the suggestions and the cost estimate are for.
   const selected = useStore((state) => state.activeTabId === tab.id);
@@ -61,16 +47,7 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
   const startNewChat = async () => (await askFirst(`Start a new chat with ${tab.name}? It forgets this conversation; its changes stay.`)) && newChat(tab.id);
   const remove = async () => (await askFirst(`Remove ${tab.name}? Its chat and the changes you have not accepted are deleted.`)) && void removeAgent(tab.id);
   const stop = () => void (tab.status === "verifying" ? cancelVerification(tab.id) : stopAgent(tab.id));
-  const discard = async () => (await askFirst(`Discard the changes ${tab.name} made since you last accepted?`)) && void resetChanges(tab.id);
-
-  const accept = async (force: boolean) => {
-    setAccepting(true);
-    try {
-      setConflicts(await acceptTab(tab.id, force));
-    } finally {
-      setAccepting(false);
-    }
-  };
+  const discard = async () => (await askFirst(`Discard the changes ${tab.name} made since you last accepted?`)) && void discardChanges(tab.id);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -148,7 +125,7 @@ export function AgentChat({ tab }: { tab: AgentTab }) {
           <button className="ghost-button !border-signal-line !text-signal" onClick={() => void accept(true)}>
             Overwrite
           </button>
-          <button className="ghost-button" onClick={() => setConflicts([])}>
+          <button className="ghost-button" onClick={cancel}>
             Cancel
           </button>
         </div>
@@ -200,12 +177,13 @@ export function MessageText({ text }: { text: string }) {
   );
 }
 
-/** "Read 4 files, ran 2 commands" from the agent's tool calls; "12 steps" when they are not recognised. */
+/** "Read 4 files, ran 2 commands, started 3 helpers" from the agent's tool calls; "12 steps" when they are not recognised. */
 function summarizeSteps(activity: string[]): string {
   const read = new Set<string>();
   const edited = new Set<string>();
   let commands = 0;
   let searches = 0;
+  let helpers = 0;
   let failed = 0;
   for (const line of activity) {
     const [tool, ...rest] = line.split(" ");
@@ -223,6 +201,8 @@ function summarizeSteps(activity: string[]): string {
       edited.add(target);
     } else if (tool === "Bash") {
       ++commands;
+    } else if (tool === "helper:") {
+      ++helpers;
     } else if (tool === "Grep" || tool === "Glob" || tool === "LS") {
       ++searches;
     }
@@ -233,6 +213,7 @@ function summarizeSteps(activity: string[]): string {
     searches > 0 ? `searched ${plural(searches, "time", "times")}` : "",
     edited.size > 0 ? `edited ${plural(edited.size, "file", "files")}` : "",
     commands > 0 ? `ran ${plural(commands, "command", "commands")}` : "",
+    helpers > 0 ? `started ${plural(helpers, "helper", "helpers")}` : "",
     failed > 0 ? `${failed} failed` : "",
   ].filter(Boolean);
   if (parts.length === 0) {

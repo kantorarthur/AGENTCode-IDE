@@ -24,6 +24,12 @@ Deploy as many agents as you like, each with a name, a model and its own git wor
 
 ![Five agents on one project: the Reviewer's chat with the files it changed, and every agent's status on the right](docs/screenshots/agents.png)
 
+### See who is doing what
+
+The agent tree shows every agent, the helpers it started and the review of its changes, live, on one screen. Give an agent its next task, stop it, send a failed test back to it or accept its changes right on its card, and drag an agent onto another one's changes to have it review them.
+
+![The agent tree: one agent with three helpers at work, one with changes to accept and a review of them, one whose tests failed](docs/screenshots/agent-tree.png)
+
 ### Watch them work, approve what they change
 
 See every step an agent takes. When it finishes, its changes are built, tested and linted automatically, and nothing reaches your code until you accept it.
@@ -34,7 +40,7 @@ See every step an agent takes. When it finishes, its changes are built, tested a
 
 Give tasks from your Backlog.md backlog to agents, get each one back as a pull request, let another agent review it, then merge it or push it to GitHub.
 
-![The board: tasks to do, agents working, pull requests waiting for review, reviewed and merged](docs/screenshots/tasks-and-pull-requests.png)
+![The board: tasks to do, agents working, pull requests waiting for review, reviewed and done](docs/screenshots/tasks-and-pull-requests.png)
 
 ### You decide what an agent may touch
 

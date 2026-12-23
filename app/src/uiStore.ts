@@ -76,6 +76,13 @@ interface UiState {
   draggingPane: boolean;
   setDraggingPane: (dragging: boolean) => void;
 
+  /** The agent tree, in place of the editor and the side panels. */
+  agentTree: boolean;
+  setAgentTree: (open: boolean) => void;
+  /** Agents and helpers folded in it, by node key. */
+  foldedAgents: string[];
+  setAgentFolded: (key: string, folded: boolean) => void;
+
   deployOpen: boolean;
   setDeployOpen: (open: boolean) => void;
   /** Tasks and pull requests, in place of the editor and the side panels; `pull` is the pull
@@ -120,10 +127,15 @@ export const useUiStore = create<UiState>((set) => ({
   draggingPane: false,
   setDraggingPane: (draggingPane) => set({ draggingPane }),
 
+  agentTree: false,
+  setAgentTree: (agentTree) => set(agentTree ? { agentTree, pulls: null } : { agentTree }),
+  foldedAgents: [],
+  setAgentFolded: (key, folded) => set((state) => ({ foldedAgents: folded ? [...state.foldedAgents.filter((other) => other !== key), key] : state.foldedAgents.filter((other) => other !== key) })),
+
   deployOpen: false,
   setDeployOpen: (deployOpen) => set({ deployOpen }),
   pulls: null,
-  setPulls: (pulls) => set({ pulls }),
+  setPulls: (pulls) => set(pulls ? { pulls, agentTree: false } : { pulls }),
   newSkillOpen: false,
   setNewSkillOpen: (newSkillOpen) => set({ newSkillOpen }),
   quickOpen: false,

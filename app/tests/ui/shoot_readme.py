@@ -73,6 +73,38 @@ def fresh_project():
         file.write(ORDER_BOOK_CPP)
 
 
+def tree_shot(browser):
+    """The agent tree has its own scenario: agents in every state, one with helpers at work."""
+    page = browser.new_page(viewport={"width": WIDTH, "height": 900}, device_scale_factor=1.5, color_scheme="light")
+    for script in (mock, open(os.path.join(HERE, "scenario_tree.js")).read()):
+        page.add_init_script(script)
+    page.goto("http://localhost:4173/")
+    page.wait_for_timeout(1500)
+    page.get_by_role("button", name="Add project").click()
+    page.wait_for_timeout(1500)
+    page.locator("header").get_by_role("button", name="Agent tree").click()
+    page.wait_for_timeout(500)
+    helper = lambda **update: page.evaluate("(update) => window.__helper('lead-1', update)", update)
+    page.evaluate("window.__verifyByTab = { 'feed-1': 'fail' }; window.__changesByTab['feed-1'] = window.__changesByTab['latency-1']")
+    page.evaluate("window.__emitAgent({ tabId: 'feed-1', kind: 'result', payload: { success: true, text: 'ok', inputTokens: 1, outputTokens: 1, turns: 1, costUsd: 0 } })")
+    page.get_by_label("Message Lead", exact=True).fill("Make the parser reject every malformed message, and prove it with tests.")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    helper(id="a", name="general-purpose", task="Fuzz the message parser", prompt="Write a fuzz target for src/parser.cpp and run it for a minute.", status="running", model="claude-sonnet-5-5")
+    helper(id="b", name="Explore", task="List every place that reads a length field", prompt="Find them.", status="running", model="claude-haiku-5-5")
+    helper(id="c", parent="a", name="Explore", task="Collect sample messages", status="running", model="claude-haiku-5-5")
+    for step in ("Reading src/parser.cpp", "Writing tests/fuzz_parser.cpp", "Running cmake --build build --target fuzz_parser", "Running ./build/fuzz_parser -max_total_time=60"):
+        helper(id="a", step=step, tokens=31200)
+    helper(id="c", step="Reading tools/feed.go", tokens=8400)
+    helper(id="b", status="done", answer="Four places, and two of them trust the length without checking it.", tokens=12900)
+    page.evaluate("window.__step('lead-1', 'Edit', { file_path: 'src/parser.cpp' })")
+    page.mouse.move(WIDTH - 5, 895)
+    page.wait_for_timeout(9000)
+    page.screenshot(path=os.path.join(OUT, "agent-tree.png"))
+    print("saved agent-tree")
+    page.close()
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     fresh_project()
@@ -81,6 +113,7 @@ def main():
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
+            tree_shot(browser)
             page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1.5, color_scheme="light")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))

@@ -10,8 +10,10 @@
 //! (~/.codex/config.toml) are not changed. The app-server speaks newline-delimited JSON-RPC on
 //! stdin/stdout.
 
+use crate::helpers::{self, Status, Update};
 use crate::process::{own_tree, Tree};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -43,13 +45,14 @@ pub struct Run {
     pub override_instructions: Option<String>,
 }
 
-/// What the runner reports back to the agent manager.
-/// What a Codex or OpenCode turn reports.
+/// What a Codex or OpenCode turn reports to the agent manager.
 #[derive(Debug)]
 pub enum Event {
     Activity(String),
     /// The conversation's id, to continue it with the next message.
     Thread(String),
+    /// Something about a helper the agent started.
+    Helper(Update),
     /// `cost_usd`: what the turn cost; zero on the ChatGPT plan and on the user's own server.
     /// `requests`: how many requests the model answered, when known (OpenCode's steps), else 1.
     Result { success: bool, text: String, input_tokens: u64, output_tokens: u64, cost_usd: f64, requests: u32 },
@@ -183,6 +186,12 @@ fn describe_item(item: &Value) -> Option<String> {
         }
         "webSearch" => Some(format!("search {}", item["query"].as_str().unwrap_or(""))),
         "agentMessage" => item["text"].as_str().and_then(|text| text.lines().next()).map(|line| line.chars().take(140).collect()),
+        "collabAgentToolCall" => match item["tool"].as_str()? {
+            "spawnAgent" => Some(format!("helper: {}", helpers::first_line(item["prompt"].as_str().unwrap_or("")).unwrap_or_default())),
+            "wait" => Some("waiting for its helpers".to_string()),
+            _ => None,
+        },
+        "subAgentActivity" if item["kind"] == "started" => Some(format!("helper: {}", helper_name(item)?)),
         _ => None,
     }
 }
@@ -209,7 +218,7 @@ fn describe_failure(item: &Value) -> Option<String> {
 
 /// The tokens of one turn. Codex counts a thread's tokens from its first turn on, so a turn's are the
 /// thread's now less what it had before the turn: before the turn's first request (`last`).
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct TurnUsage {
     before: Option<(u64, u64)>,
     input_tokens: u64,
@@ -224,6 +233,96 @@ impl TurnUsage {
         let before = *self.before.get_or_insert(if usage["last"].is_object() { (total.0.saturating_sub(last.0), total.1.saturating_sub(last.1)) } else { (0, 0) });
         self.input_tokens = total.0.saturating_sub(before.0);
         self.output_tokens = total.1.saturating_sub(before.1);
+    }
+}
+
+/// What the agent called a helper: the last part of its path ("/root/check_tests").
+fn helper_name(item: &Value) -> Option<String> {
+    item["agentPath"].as_str()?.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_string)
+}
+
+/// The agent's helpers. Each is a thread of its own whose events come on the same connection. The
+/// thread that starts one says so with a `collabAgentToolCall` or, with Codex's newer helpers, a
+/// `subAgentActivity`; its own events can come before that.
+#[derive(Default)]
+struct Helpers {
+    threads: HashMap<String, TurnUsage>,
+}
+
+impl Helpers {
+    /// What an event says about helpers; `main` is the agent's own thread.
+    fn read(&mut self, method: &str, params: &Value, main: &str) -> Vec<Update> {
+        let thread = params["threadId"].as_str().unwrap_or(main);
+        let item = &params["item"];
+        if method == "thread/started" {
+            let thread = &params["thread"];
+            let (Some(id), Some(parent)) = (thread["id"].as_str(), thread["parentThreadId"].as_str()) else { return Vec::new() };
+            let name = thread["agentNickname"].as_str().or(thread["agentRole"].as_str()).map(str::to_string);
+            return vec![Update { parent: (parent != main).then(|| parent.to_string()), name, ..self.start(id) }];
+        }
+        let mut updates = Vec::new();
+        match (method, item["type"].as_str()) {
+            ("item/completed", Some("collabAgentToolCall")) if item["tool"] == "spawnAgent" => {
+                let parent = item["senderThreadId"].as_str().filter(|sender| *sender != main).map(str::to_string);
+                for id in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let prompt = item["prompt"].as_str().filter(|prompt| !prompt.is_empty());
+                    updates.push(Update {
+                        parent: parent.clone(),
+                        task: prompt.and_then(helpers::first_line),
+                        prompt: prompt.map(str::to_string),
+                        model: item["model"].as_str().filter(|model| !model.is_empty()).map(str::to_string),
+                        ..self.start(id)
+                    });
+                }
+            }
+            ("item/started", Some("subAgentActivity")) if item["kind"] == "started" => {
+                if let Some(id) = item["agentThreadId"].as_str() {
+                    let parent = (thread != main).then(|| thread.to_string());
+                    updates.push(Update { parent, name: helper_name(item), model: item["model"].as_str().map(str::to_string), ..self.start(id) });
+                }
+            }
+            _ => {}
+        }
+        if thread != main {
+            updates.extend(self.read_own(method, params, thread));
+        }
+        updates
+    }
+
+    /// The first time a helper is heard of, it starts running.
+    fn start(&mut self, id: &str) -> Update {
+        let known = self.threads.insert(id.to_string(), self.threads.get(id).copied().unwrap_or_default());
+        if known.is_some() { Update::of(id) } else { Update::started(id) }
+    }
+
+    /// An event of the helper's own thread.
+    fn read_own(&mut self, method: &str, params: &Value, thread: &str) -> Option<Update> {
+        let item = &params["item"];
+        let first = self.start(thread);
+        let update = match method {
+            // Also when it is given more to do after it finished.
+            "turn/started" => Update { status: Some(Status::Running), ..first.clone() },
+            "item/started" if item["type"] != "agentMessage" => Update { step: describe_item(item), ..first.clone() },
+            "item/completed" if item["type"] == "agentMessage" => Update { step: describe_item(item), answer: item["text"].as_str().and_then(helpers::answer), ..first.clone() },
+            "item/completed" => Update { step: describe_failure(item), ..first.clone() },
+            "error" => Update { step: params["error"]["message"].as_str().map(|text| format!("error: {text}")), ..first.clone() },
+            "thread/tokenUsage/updated" => {
+                let usage = self.threads.entry(thread.to_string()).or_default();
+                usage.update(&params["tokenUsage"]);
+                Update { tokens: Some(usage.input_tokens + usage.output_tokens), ..first.clone() }
+            }
+            "turn/completed" => {
+                let turn = &params["turn"];
+                let status = match turn["status"].as_str() {
+                    Some("completed") => Status::Done,
+                    Some("interrupted") => Status::Stopped,
+                    _ => Status::Failed,
+                };
+                Update { answer: turn["error"]["message"].as_str().and_then(helpers::answer), started_at: first.started_at, ..Update::ended(thread, status) }
+            }
+            _ => first.clone(),
+        };
+        (update != Update::of(thread)).then_some(update)
     }
 }
 
@@ -278,6 +377,7 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
         let turn_id = started["turn"]["id"].clone();
         let mut final_text = String::new();
         let mut usage = TurnUsage::default();
+        let mut helpers = Helpers::default();
         loop {
             let message = connection.next_message().await?;
             if message.get("id").is_some() {
@@ -285,7 +385,15 @@ pub async fn run(job: Run, mut stop: oneshot::Receiver<()>, mut report: impl FnM
                 continue;
             }
             let params = &message["params"];
-            match message["method"].as_str().unwrap_or("") {
+            let method = message["method"].as_str().unwrap_or("");
+            for update in helpers.read(method, params, &thread_id) {
+                report(Event::Helper(update));
+            }
+            // What a helper does or answers is not the agent's, and its end is not the agent's end.
+            if params["threadId"].as_str().is_some_and(|thread| thread != thread_id) {
+                continue;
+            }
+            match method {
                 "item/started" => {
                     if let Some(line) = describe_item(&params["item"]).filter(|_| params["item"]["type"] != "agentMessage") {
                         report(Event::Activity(line));
@@ -440,6 +548,63 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    /// The events of codex-cli 0.172 for one helper, with its older and its newer way to start one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_helper_that_finishes_does_not_end_the_agent() {
+        if crate::toolchain::find_tool("python3").is_none() {
+            return;
+        }
+        let script = r#"
+def item(method, thread, **item): say({"method": f"item/{method}", "params": {"threadId": thread, "item": item}})
+def usage(thread, total, last): say({"method": "thread/tokenUsage/updated", "params": {"threadId": thread, "turnId": "turn-2" if thread == "thread-1" else "x", "tokenUsage": {"total": {"inputTokens": total, "outputTokens": 10}, "last": {"inputTokens": last, "outputTokens": 10}}}})
+def turn(method, thread, **turn): say({"method": f"turn/{method}", "params": {"threadId": thread, "turn": turn}})
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize": say({"id": request["id"], "result": {}})
+    elif method == "thread/resume": say({"id": request["id"], "result": {"thread": {"id": "thread-1"}}})
+    elif method == "turn/start":
+        say({"id": request["id"], "result": {"turn": {"id": "turn-2"}}})
+        item("started", "thread-1", type="collabAgentToolCall", tool="spawnAgent", senderThreadId="thread-1", receiverThreadIds=[], prompt="Check a.txt\nand say how it is", model="")
+        turn("started", "child-1", id="x")
+        item("completed", "thread-1", type="collabAgentToolCall", tool="spawnAgent", senderThreadId="thread-1", receiverThreadIds=["child-1"], prompt="Check a.txt\nand say how it is", model="gpt-5.5")
+        item("started", "child-1", type="subAgentActivity", kind="started", agentThreadId="child-2", agentPath="/root/check_git", model="gpt-5.5")
+        item("started", "child-1", type="commandExecution", command="cat a.txt")
+        usage("child-1", 4000, 4000)
+        item("completed", "child-1", type="agentMessage", text="Helper says fine.")
+        turn("completed", "child-1", id="x", status="completed")
+        turn("completed", "child-2", id="x", status="failed", error={"message": "No git here."})
+        usage("thread-1", 9000, 1000)
+        item("completed", "thread-1", type="agentMessage", text="All checked.")
+        turn("completed", "thread-1", id="turn-2", status="completed")
+"#;
+        let (directory, job) = fake_codex("helpers", script);
+        let (_keep, stop_receiver) = oneshot::channel();
+        let (mut result, mut steps, mut updates) = (None, Vec::new(), Vec::new());
+        run(job, stop_receiver, |event| match event {
+            Event::Result { success, text, input_tokens, .. } => result = Some((success, text, input_tokens)),
+            Event::Activity(line) => steps.push(line),
+            Event::Helper(update) => updates.push(update),
+            Event::Thread(_) => {}
+        })
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(directory);
+        assert_eq!(result, Some((true, "All checked.".to_string(), 1_000)));
+        assert_eq!(steps, ["helper: Check a.txt", "All checked."], "the helper's steps are its own");
+        let last = |id: &str, field: fn(&Update) -> Option<String>| updates.iter().filter(|update| update.id == id).filter_map(field).next_back();
+        assert_eq!(last("child-1", |update| update.task.clone()).as_deref(), Some("Check a.txt"));
+        assert_eq!(last("child-1", |update| update.answer.clone()).as_deref(), Some("Helper says fine."));
+        assert_eq!(last("child-1", |update| update.tokens.map(|tokens| tokens.to_string())).as_deref(), Some("4010"));
+        assert_eq!(last("child-1", |update| update.status.map(|status| format!("{status:?}"))).as_deref(), Some("Done"));
+        assert!(updates.iter().any(|update| update.step.as_deref() == Some("$ cat a.txt")));
+        assert_eq!(updates.iter().filter(|update| update.id == "child-1" && update.started_at.is_some()).count(), 1, "it starts once");
+        let second = updates.iter().find(|update| update.id == "child-2").unwrap();
+        assert_eq!((second.parent.as_deref(), second.name.as_deref()), (Some("child-1"), Some("check_git")));
+        assert_eq!(last("child-2", |update| update.answer.clone()).as_deref(), Some("No git here."));
+    }
+
     #[test]
     fn failed_commands_and_edits_get_a_line() {
         let failed = json!({ "type": "commandExecution", "command": "python heapsort.py", "status": "failed", "exitCode": 1, "aggregatedOutput": "\n  File \"heapsort.py\", line 3\nSyntaxError" });
@@ -487,6 +652,7 @@ mod live_tests {
             Event::Result { success, text, input_tokens, output_tokens, .. } => result = Some((success, text, input_tokens, output_tokens)),
             Event::Thread(id) => thread = Some(id),
             Event::Activity(line) => println!("activity: {line}"),
+            Event::Helper(helper) => println!("helper: {helper:?}"),
         }))
         .await
         .expect("the turn did not finish in time");

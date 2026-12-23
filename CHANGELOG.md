@@ -5,8 +5,24 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Agent tree (the button next to Tasks and pull requests, or Ctrl+Shift+A): the project, its agents side by side and, under each, the helpers (sub-agents) it started for its last message, their own helpers, and the review of its changes, live. Every card shows the task, the current step, time, tokens and cost, and what it needs from you is done on the card: give the next task, stop the agent, trust or leave out a project's commands, send failed checks back, accept or merge changes. Click a card for everything it did and answered; drag an agent onto another one's changes to have it review them. Move with the mouse or the arrow keys, zoom, fold branches, and light up only what works, needs you or failed. Claude and ChatGPT agents show helpers live; OpenCode reports a helper only once it has finished.
+- Accept or merge in the agent tree, in Tasks and pull requests and in an agent's chat (Merge is in the first two). Accept only copies the changes into your files; Merge commits them and merges into your branch, and asks first whether to push or to open a pull request on GitHub. What you accepted can still be merged later: the copies in your files become part of the merge.
+- Right-click an agent to stop it, try again after it was stopped or failed, or see its changes.
+
+### Changed
+
+- The last column of Tasks and pull requests is called Done (it was Merged): it also shows what you accepted, and whether you have committed it yet.
+- Changes that were accepted before a merge go into it as one commit in your name, with the message you give, instead of a separate "Changes accepted in AGENTCode".
+
 ### Fixed
 
+- Accepting an agent's changes finishes its task in the backlog, as merging does, wherever you accept. Before, the task stayed on the board as "Finished without changing a file", and accepted changes left no trace there. Discarding changes in the chat gives the task back too.
+- Merging after you accepted changes no longer stops because the accepted copies are not committed, or conflicts with them after you committed them yourself.
+- Claude: a message in a conversation costs what that message added. Since Claude Code 2.1.277 the program reports the whole conversation's cost each time, and AGENTCode added it all again with every message, so an agent's cost, the session, today's total and the cost forecast were too high. Totals already saved are not corrected.
+- Claude: when helpers work in the background, the agent gives one answer, paid once, when all of them have finished. Before, the chat showed several answers with the full cost added for each, and changes were checked while helpers could still be editing.
+- ChatGPT and open-source agents (Codex): a helper that finishes no longer ends the agent's own work, with the helper's answer taken for the agent's.
 - macOS: opened from the Finder or the Dock, AGENTCode now finds the programs on your shell's PATH (Homebrew, python.org's Python, `~/.cargo/bin`); before, it saw only `/usr/bin`. The Python language tools take the first Python 3.10 or newer, also when Apple's Python 3.9 comes first, and when there is none the message gives the install command for your system (it showed the Windows one everywhere).
 
 ## [0.1.2]

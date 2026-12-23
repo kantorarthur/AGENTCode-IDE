@@ -231,7 +231,7 @@ pub fn parse(answer: &str) -> Result<(String, String, Vec<Note>), String> {
 }
 
 /// "Reading src/book.cpp", from a Claude stream-json assistant message.
-fn activity(message: &Value) -> Option<String> {
+pub(crate) fn activity(message: &Value) -> Option<String> {
     let tool = message["message"]["content"].as_array()?.iter().rev().find(|part| part["type"] == "tool_use")?;
     let input = &tool["input"];
     let target = input["file_path"].as_str().or_else(|| input["path"].as_str()).or_else(|| input["pattern"].as_str()).unwrap_or("");
@@ -338,7 +338,7 @@ async fn run_codex(request: &ReviewRequest, directory: &Path, system: &str, text
     codex_agent::run(job, stop, |event| match event {
         codex_agent::Event::Activity(line) => report(line),
         codex_agent::Event::Result { text, .. } => answer = Some(text),
-        codex_agent::Event::Thread(_) => {}
+        codex_agent::Event::Thread(_) | codex_agent::Event::Helper(_) => {}
     })
     .await?;
     // Included in the ChatGPT plan, or free on the user's own model server.
@@ -361,7 +361,7 @@ async fn run_opencode(request: &ReviewRequest, directory: &Path, system: &str, t
     opencode_agent::run(job, stop, |event| match event {
         codex_agent::Event::Activity(line) => report(line),
         codex_agent::Event::Result { success, text, cost_usd, .. } => answer = Some((success, text, cost_usd)),
-        codex_agent::Event::Thread(_) => {}
+        codex_agent::Event::Thread(_) | codex_agent::Event::Helper(_) => {}
     })
     .await?;
     match answer {

@@ -54,7 +54,7 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Add project").click(); page.wait_for_timeout(2000)
     page.locator("header").get_by_role("button", name="Tasks and pull requests").click(); page.wait_for_timeout(700)
     todo = page.get_by_role("region", name="To do")
-    check("five columns, To do first", page.evaluate("[...document.querySelectorAll('main[aria-label=\"Tasks and pull requests\"] section > h2')].map(h => h.firstChild.textContent.trim())") == ["To do", "Agent working", "Waiting for review", "Reviewed", "Merged"])
+    check("five columns, To do first", page.evaluate("[...document.querySelectorAll('main[aria-label=\"Tasks and pull requests\"] section > h2')].map(h => h.firstChild.textContent.trim())") == ["To do", "Agent working", "Waiting for review", "Reviewed", "Done"])
     check("without Backlog.md: what it is and Install", "Tasks come from Backlog.md" in todo.inner_text() and todo.get_by_role("button", name="Install Backlog.md").count() == 1)
     todo.get_by_role("button", name="Install Backlog.md").click(); page.wait_for_timeout(100)
     check("installing shown", "installing backlog.md" in todo.inner_text().lower())

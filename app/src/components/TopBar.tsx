@@ -4,6 +4,7 @@ import { formatUsd } from "../lib/models";
 import { chooseProject } from "../lib/project";
 import { useStore } from "../store";
 import { useUiStore } from "../uiStore";
+import { isBusy } from "./agentStatus";
 import { Icon } from "./icons";
 import { useInlineStore } from "../lib/inline";
 import { useShortcutLabel } from "../lib/shortcuts";
@@ -56,7 +57,7 @@ export function Logo({ size = 24 }: { size?: number }) {
 const chip = "flex h-8 shrink-0 items-center gap-2 rounded-[6px] px-2.5 text-[14.5px] whitespace-nowrap text-ink transition hover:bg-raised";
 
 /** The project's git branch; read again when the window gets focus, since it changes outside the app. */
-function useBranch(projectRoot: string | null): string | null {
+export function useBranch(projectRoot: string | null): string | null {
   const [branch, setBranch] = useState<string | null>(null);
   // Read again after a switch from the branch menu.
   const version = useStore((state) => state.branchVersion);
@@ -103,6 +104,26 @@ function PullsButton() {
           className={`rounded-full px-[7px] font-[family-name:var(--font-mono)] text-[11.5px] leading-[18px] ${problems > 0 ? "bg-signal-line text-white" : "bg-ink text-paper"}`}
         >
           {waiting}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** Opens the agent tree; the number is how many agents and helpers are working. */
+function TreeButton() {
+  const open = useUiStore((state) => state.agentTree);
+  const setAgentTree = useUiStore((state) => state.setAgentTree);
+  const working = useStore((state) => state.tabs.reduce((sum, tab) => sum + (isBusy(tab) ? 1 : 0) + tab.helpers.filter((helper) => helper.status === "running").length, 0));
+  const label = useShortcutLabel("agents.tree", "Agent tree: what every agent and its helpers are doing");
+  return (
+    <button className={`${chip} border ${open ? "border-ink bg-raised" : "border-rule"}`} aria-pressed={open} title={open ? "Back to the editor" : label} onClick={() => setAgentTree(!open)}>
+      <Icon name="tree" size={16} />
+      <span className="hidden min-[1600px]:inline">Agent tree</span>
+      {working > 0 && (
+        <span aria-label={`${working} working`} className="flex items-center gap-1.5 font-[family-name:var(--font-mono)] text-[12.5px]">
+          <span className="spinner !h-[11px] !w-[11px] !border-[1.5px]" />
+          {working}
         </span>
       )}
     </button>
@@ -161,6 +182,7 @@ export function TopBar() {
       {branch && projectRoot && <BranchMenu projectRoot={projectRoot} branch={branch} />}
 
       {projectRoot && <PullsButton />}
+      {projectRoot && <TreeButton />}
 
       <div data-tauri-drag-region className="min-w-4 flex-1 self-stretch" />
 
