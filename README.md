@@ -12,6 +12,12 @@ Every agent works in its own git worktree: you give it a task, watch how it work
 
 ## Highlights
 
+### See who is doing what
+
+The agent tree shows every agent, the helpers it started and the review of its changes, live, on one screen. Give an agent its next task, stop it, send a failed test back to it, accept its changes or merge them right on its card, and drag an agent onto another one's changes to have it review them.
+
+![The agent tree: one agent with three helpers at work, one with changes to accept and a review of them, one whose tests failed](docs/screenshots/agent-tree.png)
+
 ### Open-source agents, free and private
 
 Run coding agents on Qwen, DeepSeek, gpt-oss or Llama on your own computer through Ollama or LM Studio, with no account and no key. No graphics card? Use open-source models in the cloud through OpenCode, with an OpenRouter or DeepSeek key.
@@ -23,12 +29,6 @@ Run coding agents on Qwen, DeepSeek, gpt-oss or Llama on your own computer throu
 Deploy as many agents as you like, each with a name, a model and its own git worktree: they never touch each other's files or yours. The list on the right shows what each one is doing and what is waiting for you.
 
 ![Five agents on one project: the Reviewer's chat with the files it changed, and every agent's status on the right](docs/screenshots/agents.png)
-
-### See who is doing what
-
-The agent tree shows every agent, the helpers it started and the review of its changes, live, on one screen. Give an agent its next task, stop it, send a failed test back to it, accept its changes or merge them right on its card, and drag an agent onto another one's changes to have it review them.
-
-![The agent tree: one agent with three helpers at work, one with changes to accept and a review of them, one whose tests failed](docs/screenshots/agent-tree.png)
 
 ### Watch them work, approve what they change
 
